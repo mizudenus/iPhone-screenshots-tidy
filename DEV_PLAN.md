@@ -529,7 +529,7 @@ already sync-ready.
 ## 17. Immediate next actions
 
 1. Confirm the open decisions above, especially Mode A vs B and the five languages.
-2. Export 50–100 screenshots to `/Users/deechiang/qwen-dev/samples/`:
+2. Export 50–100 screenshots to `samples/`:
    - 20–30 Duolingo screenshots where the word is visible
    - at least 10 per language across the five languages
    - a mix of receipts, chats, articles, code, shopping, travel, memes, settings

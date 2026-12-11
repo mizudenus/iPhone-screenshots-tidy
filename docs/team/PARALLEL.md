@@ -20,7 +20,7 @@ only updated by Atlas (or the user) after review.
 Create the worktrees once (already done in this repo):
 
 ```sh
-cd /Users/deechiang/qwen-dev
+cd "$(git rev-parse --show-toplevel)"
 for name in iris echo nova vera sentinel; do
   git worktree add -b "agent/$name" ".worktrees/$name" main
 done
@@ -29,15 +29,15 @@ done
 One writer per path. Reviewers may read any branch. A reviewer never edits another
 agent's branch; findings go back to the writer or to Atlas.
 
-Generated evidence is not committed: `.gitignore` excludes `reports/`, `samples/`,
-`samples-smoke/`, `.venv/`, `.worktrees/`, and `.locks/`. Keep only aggregate,
+Generated evidence is not committed: `.gitignore` excludes `reports/`, `samples`,
+`smoke` output, `.venv`, `.scratch/`, `.worktrees/`, and `.locks/`. Keep only aggregate,
 non-identifying evidence, and copy it to the main checkout when it must be shared.
 
 ## Daily loop
 
 ```sh
 # Writer: start from current main, then work only in your worktree.
-cd /Users/deechiang/qwen-dev/.worktrees/iris
+cd "$(git rev-parse --show-toplevel)/.worktrees/iris"
 git merge main                   # bring in accepted integration work
 git status
 # ... edit only your owned paths ...
@@ -49,7 +49,7 @@ Handoff to Atlas uses the `AGENTS.md` format: task, status, changed paths, evide
 
 ```sh
 # Atlas: review, then integrate one branch at a time.
-cd /Users/deechiang/qwen-dev
+cd "$(git rev-parse --show-toplevel)"
 git status                       # must be clean
 git log --oneline --graph --all --decorate -20
 git checkout main
@@ -69,7 +69,7 @@ next branch until `main` is green.
   run there. Create them with:
 
 ```sh
-cd /Users/deechiang/qwen-dev
+cd "$(git rev-parse --show-toplevel)"
 for d in iris echo nova vera sentinel; do
   ln -sfn ../../samples ".worktrees/$d/samples"
   ln -sfn ../../.venv ".worktrees/$d/.venv"
@@ -77,8 +77,8 @@ done
 ```
 
 - Worktree gate output stays in that worktree's untracked `reports/`. When evidence
-  must be shared, copy only the aggregate file (for example `gate.json`) to
-  `/Users/deechiang/qwen-dev/reports/phase1/...` through Vera.
+  must be shared, copy only the aggregate file (for example `gate.json`) to the main
+  checkout's `reports/phase1/...` through Vera.
 
 ## Task brief template
 
