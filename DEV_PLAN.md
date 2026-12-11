@@ -588,3 +588,28 @@ locally; it outputs a report without uploading anything.
   exception is `reports/governance/`. Signing team ID remains in the local-only project file
   (W1) pending a decision.
 
+
+### 2026-12-12 — device gate wave 2
+
+- Device-gate evidence trap fixed (`9d287f0`): the script accepted a `gate.json` up to two
+  minutes older than the launch, so the 1,100 run collected the previous 5-asset smoke's
+  report while the real scan was still running. The script now remembers the pre-launch
+  report's date, requires the collected report to be strictly newer, and tightens the clock
+  tolerance to 15 s.
+- Capped 1,100-asset device run completed (aggregate evidence archived in
+  `reports/phase1/device/run-2026-12-12-1100/`): args/reset worked (1,100 attempted,
+  0 pending in batch), but 552 indexed / 548 failed / 13,878 pending, 17,250 OCR lines,
+  50 hits, `backupExcluded: true`, worst p95 3.49 ms. Failure cause unknown; error text stays
+  in the on-device DB.
+- Iris added DEBUG aggregate failure buckets (`6c85e38`) so the next gate reports counts per
+  bucket (`photoKitNetwork`, `imageUnavailable`, `photoMissing`, `database`, `vision`,
+  `cancelled`, `other`) with no error strings exported.
+- Nova's spec ruling merged (`d4e879d`): system search-bar hint accepted as a Phase 1
+  limitation; S0 copy, results identifier, and one-per-settle VoiceOver announcement merged
+  from Iris (`80e90fc`). Vera re-ran the simulator gate on merged main: PASS, 23/23, 0 failed,
+  939 lines, 23 hits, `backupExcluded: true`, worst p95 0.45 ms.
+- S0 runtime screenshot blocked on this host (no XCUITest; accessibility input denied).
+  Iris adding a DEBUG `-initial-tab` launch argument so Vera can capture the empty-query
+  state without input tooling.
+- Blocker: the physical iPhone was locked again at the next launch attempt; the diagnostic
+  device run needs the phone unlocked and awake for its duration.
