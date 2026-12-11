@@ -21,10 +21,20 @@ final class VaultDatabase: @unchecked Sendable {
                 for: .applicationSupportDirectory,
                 in: .userDomainMask
             )[0].appendingPathComponent("ScreenshotVault", isDirectory: true)
-            try FileManager.default.createDirectory(
-                at: base,
-                withIntermediateDirectories: true
-            )
+            do {
+                try FileManager.default.createDirectory(
+                    at: base,
+                    withIntermediateDirectories: true
+                )
+                // The OCR index holds filenames and local PhotoKit identifiers.
+                // Keep it out of iCloud/iTunes backup; never copy it off-device.
+                var excludedBase = base
+                var values = URLResourceValues()
+                values.isExcludedFromBackup = true
+                try excludedBase.setResourceValues(values)
+            } catch {
+                throw DatabaseError(message: "Cannot prepare the local index.")
+            }
             databaseURL = base.appendingPathComponent("vault.sqlite")
         }
 
@@ -32,7 +42,7 @@ final class VaultDatabase: @unchecked Sendable {
         let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX
         guard sqlite3_open_v2(databaseURL.path, &opened, flags, nil) == SQLITE_OK,
               let opened else {
-            throw DatabaseError(message: "Cannot open database at \(databaseURL.path)")
+            throw DatabaseError(message: "Cannot open the local index.")
         }
         handle = opened
 
@@ -374,7 +384,6 @@ final class VaultDatabase: @unchecked Sendable {
 
     private struct SearchRow {
         let assetID: String
-        let filename: String
         let createdAt: Date?
         let text: String
     }
@@ -383,7 +392,7 @@ final class VaultDatabase: @unchecked Sendable {
         guard !expression.isEmpty else { return [] }
         let statement = try prepare(
             """
-            SELECT a.id, a.filename, a.created_at, l.text
+            SELECT a.id, a.created_at, l.text
             FROM \(table)
             JOIN ocr_line l ON l.id = \(table).rowid
             JOIN asset a ON a.id = l.asset_id
@@ -400,9 +409,8 @@ final class VaultDatabase: @unchecked Sendable {
             rows.append(
                 SearchRow(
                     assetID: text(statement, 0),
-                    filename: text(statement, 1),
-                    createdAt: date(statement, 2),
-                    text: text(statement, 3)
+                    createdAt: date(statement, 1),
+                    text: text(statement, 2)
                 )
             )
         }
@@ -419,7 +427,7 @@ final class VaultDatabase: @unchecked Sendable {
 
         let statement = try prepare(
             """
-            SELECT a.id, a.filename, a.created_at, l.text
+            SELECT a.id, a.created_at, l.text
             FROM ocr_line l
             JOIN asset a ON a.id = l.asset_id
             WHERE l.normalized LIKE ? ESCAPE '\\'
@@ -435,9 +443,8 @@ final class VaultDatabase: @unchecked Sendable {
             rows.append(
                 SearchRow(
                     assetID: text(statement, 0),
-                    filename: text(statement, 1),
-                    createdAt: date(statement, 2),
-                    text: text(statement, 3)
+                    createdAt: date(statement, 1),
+                    text: text(statement, 2)
                 )
             )
         }
@@ -463,7 +470,6 @@ final class VaultDatabase: @unchecked Sendable {
             guard let row = first[assetID] else { return nil }
             return SearchHit(
                 assetID: row.assetID,
-                filename: row.filename,
                 createdAt: row.createdAt,
                 snippet: Self.snippet(text: row.text, query: query),
                 matchCount: counts[assetID] ?? 1
