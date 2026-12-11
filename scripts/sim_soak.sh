@@ -14,7 +14,7 @@ trap 'rm -rf "$DBTMP"' EXIT
 
 UDID=$(xcrun simctl list devices available | grep -E "iPhone 16 Pro \(" | grep -oE '[0-9A-F-]{36}' | head -1)
 [ -n "$UDID" ] || { echo "no iPhone 16 Pro simulator" >&2; exit 1; }
-echo "device: $UDID"
+echo "device: iPhone 16 Pro simulator"
 
 rm -rf "$MEDIA"; mkdir -p "$MEDIA"
 SAMPLES=("$REPO"/samples/duolingo/*.PNG)
@@ -56,7 +56,7 @@ xcrun simctl launch --terminate-running-process "$UDID" "$BUNDLE" \
   -gate -gate-timeout 3600 -scan-limit "$COUNT" -ocr-concurrency 2
 
 DATA=$(xcrun simctl get_app_container "$UDID" "$BUNDLE" data)
-echo "container: $DATA"
+echo "container: app sandbox"
 
 for _ in $(seq 1 1800); do
   if [ -f "$DATA/Documents/gate.json" ]; then break; fi
