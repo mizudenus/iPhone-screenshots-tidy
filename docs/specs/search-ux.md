@@ -233,8 +233,9 @@ Dynamic Type:
 - Header, footer, and both S4/S5 actions must remain reachable without horizontal scrolling.
 
 VoiceOver:
-- Search field: label **Search text inside screenshots**; hint **Searches text read from every
-  scanned screenshot on this iPhone.**
+- Search field: the system search bar announces its placeholder
+  **Search text inside screenshots**. The full label and hint are deferred to Phase 2; see
+  §11.1.
 - Results header: "23 screenshots" (or "50 plus screenshots").
 - Row (single element): "Match in screenshot, 12 December 2026. {snippet}. 3 matching lines.
   Double-tap to open." The word "Match" conveys the highlight without color.
@@ -254,9 +255,19 @@ Visual:
 
 Stable identifiers for QA:
 
+### 11.1 Known Phase 1 limitation — system search bar
+
+SwiftUI's `.searchable` on the current deployment target cannot attach an
+`accessibilityHint` or an `accessibilityIdentifier` to the system search bar. Phase 1 keeps
+the system field (native cancel, focus, keyboard, and Dynamic Type behavior) and relies on
+its placeholder **Search text inside screenshots** for scope. Accepted consequences:
+VoiceOver hears the placeholder and the "Search" navigation title, not the full hint; QA
+cannot address the field by `search.field` and must assert the placeholder instead. A custom
+field is deferred to Phase 2 unless native search-bar accessibility improves.
+
 | Identifier | Element |
 |---|---|
-| `search.field` | searchable field |
+| `search.field` | not exposed — system search bar, assert placeholder instead (§11.1) |
 | `search.state.empty` | S0 container |
 | `search.state.loading` | S1 progress |
 | `search.state.results` | S3 list |
@@ -301,8 +312,9 @@ only. Each criterion names the expected observable.
 - AC8 S4: exact copy, both actions present; Open Library changes tab; Search again re-runs.
 - AC9 S5: inject a read failure in DEBUG; S5 appears with Try Again, no error text, no query,
   no filename; Try Again re-runs.
-- AC10 VoiceOver: field label/hint correct; row reads as one element with "Match in screenshot";
-  thumbnails skipped; announce fires once per settled search.
+- AC10 VoiceOver: the search bar exposes the placeholder **Search text inside screenshots**
+  (full hint and `search.field` are out of scope per §11.1); row reads as one element with
+  "Match in screenshot"; thumbnails skipped; announce fires once per settled search.
 - AC11 Dynamic Type AX3 and AX5: no clipped primary snippet, header and actions reachable.
 - AC12 Boundaries audit: no delete, share, or upload affordance in the Search tab.
 - AC13 Privacy: relaunch leaves the field empty; no query history surface exists.
