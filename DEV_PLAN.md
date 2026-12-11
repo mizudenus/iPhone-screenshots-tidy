@@ -557,3 +557,30 @@ locally; it outputs a report without uploading anything.
 | [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR) | High-accuracy OCR, layout/table extraction, PaddleOCR-VL | Apache-2.0 |
 | [Docling](https://github.com/docling-project/docling) | Layout/table → Markdown | MIT |
 | [GRDB.swift](https://github.com/groue/GRDB.swift) | SQLite + FTS5 on iOS | MIT |
+
+---
+
+## 19. Work log
+
+### 2026-12-12 — parallel wave 1
+
+- Local-only git on `main`; writers use one worktree each under `.worktrees/` (see
+  `docs/team/PARALLEL.md`). Qoder Team object is still unpublished; direct supervised agent
+  sessions are the working mechanism.
+- Merged: Nova's search UX spec (`docs/specs/search-ux.md`); Sentinel's aggregate audit
+  (`reports/governance/audit-2026-12-12.md`); sanitized gate logging; Echo's reproducible
+  1,000-asset latency harness (`benchmarks/latency_1000/`, measured worst p95 14.3 ms against
+  the 30 ms gate, synthetic data only) and the aggregate token-recall script (460/460 on the
+  current Phase 0 index); Iris's search failure state, creation-date metadata, full
+  token/prefix highlighting, vault backup exclusion, and removal of path/error text from
+  `gate.json`.
+- In flight: Phase 0 detailed artifacts move to gitignored `.scratch/phase0` (Sentinel B1);
+  remaining search-spec deltas (50+ cap, partial-index footer, zero-result copy, S1/S2
+  loading, accessibility IDs, `backupExcluded` gate field).
+- Next: Vera reruns the simulator gate on merged `main`, then the capped 1,100-asset device
+  run. Phase 1 exit still requires 1,000 screenshots indexed on device, the on-device
+  Duolingo query, p95 < 30 ms, and visible/retryable failures.
+- Governance: `.scratch/` is gitignored; `reports/` stays aggregate-only; the tracked
+  exception is `reports/governance/`. Signing team ID remains in the local-only project file
+  (W1) pending a decision.
+
