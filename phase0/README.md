@@ -11,7 +11,7 @@ normalized boxes, and paths back to your images.
 
 ## Setup
 
-Run from the repository root (`/Users/deechiang/qwen-dev`):
+Run from the repository root:
 
 ```bash
 python3 -m venv .venv
