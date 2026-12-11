@@ -44,6 +44,51 @@ final class AppModel: ObservableObject {
     private var searchTask: Task<Void, Never>?
     private var searchProgressTask: Task<Void, Never>?
 
+    #if DEBUG
+    /// Aggregate-only failure classification for the device gate. Fixed buckets;
+    /// no error strings are stored or exported. MainActor-isolated, so concurrent
+    /// indexing tasks update it safely.
+    enum FailureBucket: String, CaseIterable {
+        case cancelled
+        case photoKitNetwork
+        case imageUnavailable
+        case photoMissing
+        case database
+        case vision
+        case other
+    }
+
+    private var failureCounts: [FailureBucket: Int] = [:]
+
+    /// Read-only snapshot for gate.json: fixed camelCase names, integers only.
+    var failureBuckets: [String: Int] {
+        var counts: [String: Int] = [:]
+        for bucket in FailureBucket.allCases {
+            counts[bucket.rawValue] = failureCounts[bucket, default: 0]
+        }
+        return counts
+    }
+
+    private func recordFailure(_ bucket: FailureBucket) {
+        failureCounts[bucket, default: 0] += 1
+    }
+
+    private func bucket(for error: Error) -> FailureBucket {
+        if error is CancellationError { return .cancelled }
+        if let photoError = error as? PhotoLibraryError {
+            switch photoError {
+            case .imageUnavailable: return .imageUnavailable
+            case .assetMissing: return .photoMissing
+            case .accessDenied: return .other
+            }
+        }
+        if error is DatabaseError { return .database }
+        if error is OCRError { return .vision }
+        if (error as NSError).domain == PHPhotosErrorDomain { return .photoKitNetwork }
+        return .other
+    }
+    #endif
+
     private static func intArgument(after flag: String) -> Int? {
         let args = ProcessInfo.processInfo.arguments
         guard let index = args.firstIndex(of: flag), index + 1 < args.count else {
@@ -209,6 +254,10 @@ final class AppModel: ObservableObject {
 
     private func performScan() async {
         bannerError = nil
+        #if DEBUG
+        // Each gate run reports only its own failures.
+        failureCounts.removeAll()
+        #endif
 
         if authorization == .notDetermined {
             scanState = .requestingAccess
@@ -335,6 +384,9 @@ final class AppModel: ObservableObject {
         guard let database else { return .failed }
         guard let photo = photoLibrary.asset(id: assetID) else {
             try? database.markFailed(assetID, error: "Screenshot is no longer in Photos.")
+            #if DEBUG
+            recordFailure(.photoMissing)
+            #endif
             return .failed
         }
 
@@ -361,6 +413,10 @@ final class AppModel: ObservableObject {
             try? database.resetForRetry(assetID)
             return .cancelled
         } catch {
+            #if DEBUG
+            // Classify the same error handed to markFailed; never store its text.
+            recordFailure(bucket(for: error))
+            #endif
             try? database.markFailed(assetID, error: error.localizedDescription)
             return .failed
         }

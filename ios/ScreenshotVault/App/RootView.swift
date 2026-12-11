@@ -99,6 +99,7 @@ struct RootView: View {
             "query": "duolingo",
             "searchHits": model.searchResults.count,
             "latencyMs": latency,
+            "failBuckets": model.failureBuckets,
         ]
         // Boolean only: proves the backup exclusion ran, without exposing any path.
         if let backupExcluded = model.backupExcluded {
