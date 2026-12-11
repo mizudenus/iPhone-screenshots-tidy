@@ -10,11 +10,13 @@ struct DatabaseError: LocalizedError {
 
 final class VaultDatabase: @unchecked Sendable {
     private let handle: OpaquePointer
+    private let backupDirectoryURL: URL?
     private let queue = DispatchQueue(label: "com.deechiang.ScreenshotVault.database")
 
     init(url: URL? = nil) throws {
         let databaseURL: URL
         if let url {
+            backupDirectoryURL = nil
             databaseURL = url
         } else {
             let base = FileManager.default.urls(
@@ -35,6 +37,7 @@ final class VaultDatabase: @unchecked Sendable {
             } catch {
                 throw DatabaseError(message: "Cannot prepare the local index.")
             }
+            backupDirectoryURL = base
             databaseURL = base.appendingPathComponent("vault.sqlite")
         }
 
@@ -55,6 +58,15 @@ final class VaultDatabase: @unchecked Sendable {
 
     deinit {
         sqlite3_close(handle)
+    }
+
+    /// Whether the default vault directory is excluded from device backup.
+    /// Nil for explicit-URL databases (tests), which have no app-support directory.
+    var backupExcluded: Bool? {
+        guard let backupDirectoryURL else { return nil }
+        return (try? backupDirectoryURL.resourceValues(
+            forKeys: [.isExcludedFromBackupKey]
+        ))?.isExcludedFromBackup
     }
 
     // MARK: - Ingestion

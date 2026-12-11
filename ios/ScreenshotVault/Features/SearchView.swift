@@ -13,8 +13,15 @@ struct SearchView: View {
                 } else if !model.searchResults.isEmpty {
                     resultsList
                 } else if model.isSearching {
-                    ProgressView("Searching indexed text…")
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    if model.showsSearchProgress {
+                        ProgressView("Searching indexed text…")
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .accessibilityIdentifier("search.state.loading")
+                    } else {
+                        // Fast searches resolve before the 150 ms spinner threshold.
+                        Color.clear
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
                 } else {
                     noMatches
                 }
@@ -52,24 +59,95 @@ struct SearchView: View {
                     }
                 }
             } header: {
-                Text(
-                    model.searchResults.count == 1
-                        ? "1 screenshot"
-                        : "\(model.searchResults.count) screenshots"
-                )
-                .accessibilityIdentifier("search.resultsHeader")
+                resultsHeader
+            } footer: {
+                resultsFooter
             }
         }
         .listStyle(.plain)
+    }
+
+    private var resultsHeaderText: String {
+        let count = model.searchResults.count
+        if count >= 50 {
+            return "50+ screenshots"
+        }
+        if count == 1 {
+            return "1 screenshot"
+        }
+        return "\(count) screenshots"
+    }
+
+    /// S2: keep the list visible and show inline progress while refining.
+    @ViewBuilder
+    private var resultsHeader: some View {
+        if model.isSearching {
+            HStack(spacing: 6) {
+                Text("Searching…")
+                ProgressView()
+                    .controlSize(.small)
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("search.resultsHeader")
+        } else {
+            Text(resultsHeaderText)
+                .accessibilityIdentifier("search.resultsHeader")
+        }
+    }
+
+    /// Footers below the last row: partial index (S3f) and provenance.
+    private var resultsFooter: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if model.stats.pending > 0 {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Still scanning — \(model.stats.pending) screenshots aren't searchable yet.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Button("View scan") {
+                        model.selectedTab = 2
+                    }
+                    .font(.caption.weight(.semibold))
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("search.partialIndex")
+            }
+
+            Text("Matches come from this iPhone's own index.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .accessibilityIdentifier("search.provenance")
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var noMatches: some View {
         ContentUnavailableView {
             Label("No text matches", systemImage: "text.magnifyingglass")
         } description: {
-            Text(
-                "If you can see this text in a screenshot, open Library and re-index that screenshot. Apple Photos text search is not used here."
-            )
+            VStack(spacing: 8) {
+                Text(
+                    "No indexed screenshot contains “\(trimmedQuery)”. If you can see this text in a screenshot, it may not be scanned yet."
+                )
+                if model.stats.pending > 0 {
+                    Text("\(model.stats.pending) screenshots are still waiting to be scanned.")
+                }
+                if trimmedQuery.count <= 2 {
+                    Text("Short terms match more loosely; try a full word.")
+                }
+            }
+        } actions: {
+            Button("Open Library") {
+                model.selectedTab = 0
+            }
+            .buttonStyle(.borderedProminent)
+            .accessibilityIdentifier("search.openLibrary")
+
+            Button("Search again") {
+                model.search(model.query)
+            }
         }
         .accessibilityIdentifier("search.state.noResults")
     }
@@ -134,6 +212,7 @@ struct SearchView: View {
             .padding(.horizontal, 20)
         }
         .background(Color(.systemGroupedBackground))
+        .accessibilityIdentifier("search.state.empty")
     }
 }
 
