@@ -15,6 +15,7 @@ BUNDLE=com.deechiang.ScreenshotVault
 COUNT=${COUNT:-1100}
 GATE_TIMEOUT=${GATE_TIMEOUT:-5400}
 OCR_CONCURRENCY=${OCR_CONCURRENCY:-2}
+RESET_INDEX=${RESET_INDEX:-1}
 DEVICE_ID=${VAULT_DEVICE_ID:-}
 
 usage() {
@@ -34,6 +35,9 @@ Environment:
                     Default 1100. Cap: 1100 (values above are rejected).
   GATE_TIMEOUT      App-side gate timeout in seconds. Default 5400 (90 min).
   OCR_CONCURRENCY   OCR worker count passed to the app. Default 2 (allowed 1-4).
+  RESET_INDEX       1 (default) clears the app's local OCR index before scanning so
+                    `indexed == COUNT` is reproducible; 0 keeps the existing index.
+                    Never touches Photos.
 
 Safety:
   - Never copies vault.sqlite, WAL files, or screenshots off the device.
@@ -64,6 +68,7 @@ is_int "$OCR_CONCURRENCY" || { echo "error: OCR_CONCURRENCY must be an integer" 
 [ "$COUNT" -ge 1 ] && [ "$COUNT" -le 1100 ] || { echo "error: COUNT must be 1..1100 (cap 1100)" >&2; exit 2; }
 [ "$GATE_TIMEOUT" -ge 60 ] || { echo "error: GATE_TIMEOUT must be >= 60" >&2; exit 2; }
 [ "$OCR_CONCURRENCY" -ge 1 ] && [ "$OCR_CONCURRENCY" -le 4 ] || { echo "error: OCR_CONCURRENCY must be 1..4" >&2; exit 2; }
+[ "$RESET_INDEX" = "0" ] || [ "$RESET_INDEX" = "1" ] || { echo "error: RESET_INDEX must be 0 or 1" >&2; exit 2; }
 
 command -v xcrun >/dev/null || { echo "error: xcrun not found" >&2; exit 2; }
 xcrun devicectl help >/dev/null 2>&1 || { echo "error: devicectl unavailable; install Xcode device support" >&2; exit 2; }
@@ -126,10 +131,11 @@ say "install: OK"
 
 START_ISO=$("$PY" -c 'import datetime as d;print(d.datetime.now(d.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))')
 say "== launch (gate arguments) =="
+LAUNCH_ARGS=(-gate -gate-timeout "$GATE_TIMEOUT" -scan-limit "$COUNT" \
+             -ocr-concurrency "$OCR_CONCURRENCY")
+[ "$RESET_INDEX" = "1" ] && LAUNCH_ARGS+=(-reset-index)
 if ! xcrun devicectl --quiet device process launch --device "$DEVICE_ID" \
-      --terminate-existing "$BUNDLE" -- \
-      -gate -gate-timeout "$GATE_TIMEOUT" -scan-limit "$COUNT" \
-      -ocr-concurrency "$OCR_CONCURRENCY" >>"$RAW" 2>&1; then
+      --terminate-existing "$BUNDLE" -- "${LAUNCH_ARGS[@]}" >>"$RAW" 2>&1; then
   echo "error: launch failed. Sanitized tail:" >&2
   tail -20 "$RAW" | redact /dev/stdin >&2
   say "gate: FAIL (launch)"
