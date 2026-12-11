@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 
-REPO=/Users/deechiang/qwen-dev
+REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 DD=/tmp/vault-dd
 OUT="$REPO/reports/phase1/simulator"
 BUNDLE=com.deechiang.ScreenshotVault

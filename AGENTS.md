@@ -37,7 +37,7 @@ Duolingo case), so this app owns its OCR and its own full-text index.
 
 | Call sign | Role | Owns (write access) | Never touches |
 |---|---|---|---|
-| **Atlas** | Coordinator / tech lead (main session) | `AGENTS.md`, `DEV_PLAN.md`, integration decisions | Nothing is exclusive; final say on merges |
+| **Atlas** | Coordinator / tech lead (main session or Team leader) | `AGENTS.md`, `DEV_PLAN.md`, `docs/team/**`, integration decisions | Nothing is exclusive; final say on merges |
 | **Iris** | iOS engineer | `ios/**` | `phase0/**` harness logic, product guardrails |
 | **Echo** | OCR & retrieval engineer | `phase0/**`, `benchmarks/**` | `ios/**` UI, deletion UX |
 | **Nova** | Product / UX designer | `docs/specs/**`, Canvas artifacts, `design/**` | production Swift/Python code |
@@ -60,9 +60,11 @@ writer as long as they do not edit the same files.
 5. **Record.** Decisions that outlive the task go into `DEV_PLAN.md`, an engine memo, or a
    spec. Chat history is not a durable record.
 
-Parallelism rule: with no version control yet, do not run two writers over the same path.
-Once the repository is under git with an initial commit, use worktrees or branches per
-writer. Atlas must confirm that setup before enabling concurrent writers.
+Parallelism rule: the repository now has a local-only git history (no remote). Writers use
+one branch and worktree each: `agent/iris`, `agent/echo`, `agent/nova`, `agent/vera`,
+`agent/sentinel` under `.worktrees/`. Atlas integrates on `main` one branch at a time after
+review. Never run two writers over the same path. The mechanical procedure, shared-hardware
+rules, and merge commands are in `docs/team/PARALLEL.md`.
 
 ### Handoff format
 
