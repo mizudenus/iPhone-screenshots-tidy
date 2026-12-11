@@ -269,6 +269,39 @@ final class VaultDatabase: @unchecked Sendable {
         }
     }
 
+    /// DEBUG gate helper: clear every OCR line and FTS row, then reset all
+    /// asset rows to pending. Asset identity rows are kept (PhotoKit local IDs
+    /// and filenames survive) so the next scan re-enqueues them. Never touches
+    /// Photos.
+    func resetIndex() throws {
+        try queue.sync {
+            try exec("BEGIN IMMEDIATE")
+            do {
+                for table in ["search_fts", "search_trigram", "ocr_line"] {
+                    let statement = try prepare("DELETE FROM \(table)")
+                    defer { sqlite3_finalize(statement) }
+                    guard sqlite3_step(statement) == SQLITE_DONE else { throw lastError() }
+                }
+
+                let statement = try prepare(
+                    """
+                    UPDATE asset
+                    SET state = 'pending', error = NULL, ocr_engine = NULL,
+                        ocr_language = NULL, ocr_at = NULL, updated_at = ?
+                    """
+                )
+                defer { sqlite3_finalize(statement) }
+                sqlite3_bind_double(statement, 1, Date().timeIntervalSince1970)
+                guard sqlite3_step(statement) == SQLITE_DONE else { throw lastError() }
+
+                try exec("COMMIT")
+            } catch {
+                try? exec("ROLLBACK")
+                throw error
+            }
+        }
+    }
+
     // MARK: - Reading
 
     func stats() throws -> VaultStats {

@@ -224,6 +224,20 @@ final class AppModel: ObservableObject {
             return
         }
 
+        #if DEBUG
+        // Deterministic gate runs: wipe text/FTS and re-enqueue every known
+        // asset. Identity rows (PhotoKit IDs, filenames) are kept.
+        if ProcessInfo.processInfo.arguments.contains("-reset-index") {
+            do {
+                try database.resetIndex()
+            } catch {
+                scanState = .failed("Could not reset the local index.")
+                return
+            }
+            refresh()
+        }
+        #endif
+
         scanState = .enumerating
         processed = 0
         progress = 0
