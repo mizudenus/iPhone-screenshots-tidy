@@ -16,8 +16,19 @@ from .search import load_queries, search
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_SAMPLES = REPO_ROOT / "samples"
-DEFAULT_OUT = REPO_ROOT / "reports" / "phase0"
+# Detailed artifacts (database, per-sample/per-line CSV/JSON, rendered HTML) contain
+# OCR text, filenames, and absolute paths. They belong under the gitignored scratch
+# tree, never in reports/, which is reserved for aggregate-only evidence.
+DEFAULT_OUT = REPO_ROOT / ".scratch" / "phase0"
 DEFAULT_QUERIES = Path(__file__).resolve().parent / "queries.json"
+
+
+def _display_path(path: Path) -> str:
+    """Repo-relative path for help text; avoids leaking absolute local paths."""
+    try:
+        return str(path.relative_to(REPO_ROOT))
+    except ValueError:
+        return str(path)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -78,13 +89,17 @@ def add_common_args(parser: argparse.ArgumentParser) -> None:
         "--samples",
         type=Path,
         default=DEFAULT_SAMPLES,
-        help=f"screenshot folder (default: {DEFAULT_SAMPLES})",
+        help=f"screenshot folder (default: {_display_path(DEFAULT_SAMPLES)})",
     )
     parser.add_argument(
         "--out",
         type=Path,
         default=DEFAULT_OUT,
-        help=f"output folder (default: {DEFAULT_OUT})",
+        help=(
+            "output folder for detailed artifacts (database, OCR text, paths); "
+            "reports/ is reserved for aggregate evidence "
+            f"(default: {_display_path(DEFAULT_OUT)})"
+        ),
     )
     parser.add_argument(
         "--db",
@@ -114,7 +129,7 @@ def add_common_args(parser: argparse.ArgumentParser) -> None:
         "--queries",
         type=Path,
         default=DEFAULT_QUERIES,
-        help=f"query suite JSON (default: {DEFAULT_QUERIES})",
+        help=f"query suite JSON (default: {_display_path(DEFAULT_QUERIES)})",
     )
     parser.add_argument(
         "--duolingo-term",

@@ -49,7 +49,6 @@ twice. PNG, JPEG, HEIC/HEIF, TIFF, BMP, and WebP are supported.
 # Index raw images with Vision and RapidOCR, plus a 2x sharpened variant:
 .venv/bin/python -m phase0 run \
   --samples samples \
-  --out reports/phase0 \
   --engines vision,rapidocr \
   --preprocess
 ```
@@ -67,29 +66,37 @@ Other useful commands:
 
 # Query the index:
 .venv/bin/python -m phase0 search \
-  --db reports/phase0/phase0.sqlite \
+  --db .scratch/phase0/phase0.sqlite \
   --query duolingo
 
 # Regenerate reports without rerunning OCR:
-.venv/bin/python -m phase0 report --samples samples --out reports/phase0
+.venv/bin/python -m phase0 report --samples samples
 ```
 
-Defaults: `samples/` at the repository root, output in `reports/phase0/`, and the query
-suite in `phase0/queries.json`. Re-running skips successful OCR runs; use `--force` to
-redo them. `--limit 5` is useful for a quick smoke test.
+Defaults: `samples/` at the repository root, detailed output in `.scratch/phase0/`, and
+the query suite in `phase0/queries.json`. Re-running skips successful OCR runs; use
+`--force` to redo them. `--limit 5` is useful for a quick smoke test. `--out` still
+accepts an explicit path, but detailed artifacts must not be written under `reports/`.
 
 ## Outputs
 
+All generated files below land in the detailed output directory (`.scratch/phase0/` by
+default). They contain OCR text, filenames, or paths and are **not** aggregate evidence.
+
 | File | Contents |
 |---|---|
-| `reports/phase0/report.html` | Human-readable gate, per-engine summary, query results, OCR text, failures |
-| `reports/phase0/report.json` | Same data for automation |
-| `reports/phase0/runs.csv` | One row per screenshot/engine/variant, including OCR text |
-| `reports/phase0/queries.csv` | One row per query/engine/variant with hits and recall |
-| `reports/phase0/phase0.sqlite` | `asset`, `run`, `ocr_line`, `search_fts`, `search_trigram` |
+| `.scratch/phase0/report.html` | Human-readable gate, per-engine summary, query results, OCR text, failures |
+| `.scratch/phase0/report.json` | Same data for automation |
+| `.scratch/phase0/runs.csv` | One row per screenshot/engine/variant, including OCR text |
+| `.scratch/phase0/queries.csv` | One row per query/engine/variant with hits and recall |
+| `.scratch/phase0/phase0.sqlite` | `asset`, `run`, `ocr_line`, `search_fts`, `search_trigram` |
 
 The HTML report links thumbnails to the original local files by `file://` URI. It does not
 embed copies.
+
+`reports/phase0/` is reserved for aggregate-only deliverables such as the engine decision
+memo: counts, recall percentages, and latency. Never copy the database, per-sample CSV,
+or the HTML/JSON reports there — they carry OCR text, filenames, and absolute paths.
 
 ## Reading the gate
 
