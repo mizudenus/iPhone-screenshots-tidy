@@ -98,6 +98,14 @@ final class AppModel: ObservableObject {
     }
 
     init() {
+        #if DEBUG
+        // UI-evidence helper (-initial-tab 0|1|2); out-of-range or missing
+        // values keep the default Library tab. Never starts a scan by itself.
+        if let tab = Self.intArgument(after: "-initial-tab"), (0...2).contains(tab) {
+            selectedTab = tab
+        }
+        #endif
+
         authorization = PhotoLibrary.authorizationStatus
         do {
             database = try VaultDatabase()
