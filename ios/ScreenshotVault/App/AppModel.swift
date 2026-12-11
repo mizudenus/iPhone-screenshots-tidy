@@ -1,0 +1,320 @@
+import Foundation
+import Photos
+import SwiftUI
+import UIKit
+
+@MainActor
+final class AppModel: ObservableObject {
+    enum ScanState: Equatable {
+        case idle
+        case requestingAccess
+        case enumerating
+        case indexing
+        case finished(String)
+        case failed(String)
+    }
+
+    @Published var authorization: PHAuthorizationStatus
+    @Published var stats = VaultStats.empty
+    @Published var scanState: ScanState = .idle
+    @Published var progress = 0.0
+    @Published var processed = 0
+    @Published var queueCount = 0
+    @Published var currentFilename: String?
+    @Published var assets: [VaultAsset] = []
+    @Published var searchResults: [SearchHit] = []
+    @Published var query = ""
+    @Published var isSearching = false
+    @Published var bannerError: String?
+
+    private let database: VaultDatabase?
+    private let photoLibrary = PhotoLibrary()
+    private let scanLimit = AppModel.intArgument(after: "-scan-limit").flatMap {
+        $0 > 0 ? $0 : nil
+    } ?? Int.max
+    private let ocrConcurrency = max(1, AppModel.intArgument(after: "-ocr-concurrency") ?? 3)
+    private var scanTask: Task<Void, Never>?
+    private var searchTask: Task<Void, Never>?
+
+    private static func intArgument(after flag: String) -> Int? {
+        let args = ProcessInfo.processInfo.arguments
+        guard let index = args.firstIndex(of: flag), index + 1 < args.count else {
+            return nil
+        }
+        return Int(args[index + 1])
+    }
+
+    init() {
+        authorization = PhotoLibrary.authorizationStatus
+        do {
+            database = try VaultDatabase()
+        } catch {
+            database = nil
+            bannerError = "Database could not be opened: \(error.localizedDescription)"
+        }
+        refresh()
+    }
+
+    var hasPhotoAccess: Bool {
+        authorization == .authorized || authorization == .limited
+    }
+
+    var isScanning: Bool {
+        scanState == .enumerating || scanState == .indexing || scanState == .requestingAccess
+    }
+
+    func refresh() {
+        authorization = PhotoLibrary.authorizationStatus
+        guard let database else { return }
+        if let freshStats = try? database.stats() {
+            stats = freshStats
+        }
+        if let freshAssets = try? database.recentAssets(limit: 120) {
+            assets = freshAssets
+        }
+    }
+
+    func requestAccessAndScan() {
+        guard scanTask == nil else { return }
+        scanTask = Task { [weak self] in
+            guard let self else { return }
+            await self.performScan()
+            self.scanTask = nil
+        }
+    }
+
+    func pauseScan() {
+        scanTask?.cancel()
+    }
+
+    func retry(_ assetID: String) {
+        guard let database else { return }
+        try? database.resetForRetry(assetID)
+        requestAccessAndScan()
+    }
+
+    func retryFailed() {
+        guard let database else { return }
+        if let ids = try? database.failedIDs(limit: 500) {
+            for id in ids {
+                try? database.resetForRetry(id)
+            }
+        }
+        requestAccessAndScan()
+    }
+
+    func search(_ query: String) {
+        searchTask?.cancel()
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let database else {
+            searchResults = []
+            isSearching = false
+            return
+        }
+
+        isSearching = true
+        searchTask = Task { [weak self] in
+            let hits: [SearchHit]
+            do {
+                hits = try await Task.detached(priority: .userInitiated) {
+                    try database.search(trimmed)
+                }.value
+            } catch {
+                hits = []
+            }
+            guard !Task.isCancelled, let self else { return }
+            self.searchResults = hits
+            self.isSearching = false
+        }
+    }
+
+    func asset(id: String) -> VaultAsset? {
+        guard let database else { return nil }
+        return try? database.asset(id: id)
+    }
+
+    func lines(for assetID: String) -> [OCRLine] {
+        guard let database else { return [] }
+        return (try? database.lines(assetID: assetID)) ?? []
+    }
+
+    #if DEBUG
+    func benchmarkSearch(
+        _ queries: [String], iterations: Int = 20
+    ) async -> [String: [String: Double]] {
+        guard let database else { return [:] }
+        var report: [String: [String: Double]] = [:]
+        for query in queries {
+            _ = try? await Task.detached(priority: .userInitiated) {
+                try database.search(query)
+            }.value
+            var samples: [Double] = []
+            samples.reserveCapacity(iterations)
+            for _ in 0..<iterations {
+                let start = CFAbsoluteTimeGetCurrent()
+                _ = try? await Task.detached(priority: .userInitiated) {
+                    try database.search(query)
+                }.value
+                samples.append((CFAbsoluteTimeGetCurrent() - start) * 1000)
+            }
+            samples.sort()
+            report[query] = [
+                "p50": samples[samples.count / 2],
+                "p95": samples[Int(Double(samples.count - 1) * 0.95)],
+            ]
+        }
+        return report
+    }
+    #endif
+
+    private func performScan() async {
+        bannerError = nil
+
+        if authorization == .notDetermined {
+            scanState = .requestingAccess
+            authorization = await PhotoLibrary.requestAuthorization()
+        }
+
+        guard hasPhotoAccess else {
+            scanState = .failed("Allow Photos access in Settings to index screenshots.")
+            return
+        }
+        guard let database else {
+            scanState = .failed(bannerError ?? "Database unavailable.")
+            return
+        }
+
+        scanState = .enumerating
+        processed = 0
+        progress = 0
+        currentFilename = nil
+        UIApplication.shared.isIdleTimerDisabled = true
+        defer { UIApplication.shared.isIdleTimerDisabled = false }
+
+        let screenshots = await photoLibrary.screenshotAssets()
+        let metas = screenshots.map(photoLibrary.meta)
+        do {
+            try database.register(metas)
+        } catch {
+            scanState = .failed("Could not register screenshots: \(error.localizedDescription)")
+            return
+        }
+        refresh()
+
+        let ids: [String]
+        do {
+            ids = try database.pendingIDs(limit: scanLimit)
+        } catch {
+            scanState = .failed("Could not read the work queue: \(error.localizedDescription)")
+            return
+        }
+
+        queueCount = ids.count
+        guard !ids.isEmpty else {
+            scanState = .finished("Everything is already indexed.")
+            refresh()
+            return
+        }
+
+        scanState = .indexing
+        var failures = 0
+        var processedCount = 0
+        var cancelled = false
+
+        await withTaskGroup(of: IndexOutcome.self) { group in
+            var next = 0
+            var stopped = false
+
+            while next < ids.count, next < ocrConcurrency {
+                let assetID = ids[next]
+                next += 1
+                group.addTask { await self.index(assetID) }
+            }
+
+            while let outcome = await group.next() {
+                processedCount += 1
+                switch outcome {
+                case .indexed: break
+                case .failed: failures += 1
+                case .cancelled:
+                    cancelled = true
+                    group.cancelAll()
+                }
+
+                if Task.isCancelled {
+                    cancelled = true
+                    group.cancelAll()
+                }
+
+                await MainActor.run {
+                    self.processed = processedCount
+                    self.progress = Double(processedCount) / Double(ids.count)
+                    if processedCount % 5 == 0 || processedCount == ids.count {
+                        self.refresh()
+                    }
+                }
+
+                if next < ids.count, !Task.isCancelled {
+                    let assetID = ids[next]
+                    next += 1
+                    group.addTask { await self.index(assetID) }
+                }
+            }
+        }
+
+        currentFilename = nil
+        refresh()
+
+        if cancelled {
+            scanState = .finished("Paused after \(processedCount) of \(ids.count) screenshots.")
+        } else if failures > 0 {
+            scanState = .finished(
+                "Indexed \(processedCount - failures) of \(ids.count); \(failures) failed and can be retried."
+            )
+        } else {
+            scanState = .finished("Indexed \(processedCount) screenshots.")
+        }
+    }
+
+    private func index(_ assetID: String) async -> IndexOutcome {
+        if Task.isCancelled { return .cancelled }
+        guard let database else { return .failed }
+        guard let photo = photoLibrary.asset(id: assetID) else {
+            try? database.markFailed(assetID, error: "Screenshot is no longer in Photos.")
+            return .failed
+        }
+
+        currentFilename = photoLibrary.meta(for: photo).filename
+
+        do {
+            try database.markIndexing(assetID)
+            let image = try await photoLibrary.image(for: photo)
+            if Task.isCancelled { throw CancellationError() }
+            let result = try await Task.detached(priority: .userInitiated) {
+                try VisionOCR().recognize(image)
+            }.value
+            try database.saveOCR(
+                assetID: assetID,
+                lines: result.lines.map {
+                    ($0.text, $0.confidence, $0.x, $0.y, $0.width, $0.height)
+                },
+                engine: "vision",
+                languages: result.languages
+            )
+            try database.markIndexed(assetID)
+            return .indexed
+        } catch is CancellationError {
+            try? database.resetForRetry(assetID)
+            return .cancelled
+        } catch {
+            try? database.markFailed(assetID, error: error.localizedDescription)
+            return .failed
+        }
+    }
+}
+
+private enum IndexOutcome {
+    case indexed
+    case failed
+    case cancelled
+}

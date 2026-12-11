@@ -1,0 +1,661 @@
+import Foundation
+import SQLite3
+
+private let sqliteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+
+struct DatabaseError: LocalizedError {
+    let message: String
+    var errorDescription: String? { message }
+}
+
+final class VaultDatabase: @unchecked Sendable {
+    private let handle: OpaquePointer
+    private let queue = DispatchQueue(label: "com.deechiang.ScreenshotVault.database")
+
+    init(url: URL? = nil) throws {
+        let databaseURL: URL
+        if let url {
+            databaseURL = url
+        } else {
+            let base = FileManager.default.urls(
+                for: .applicationSupportDirectory,
+                in: .userDomainMask
+            )[0].appendingPathComponent("ScreenshotVault", isDirectory: true)
+            try FileManager.default.createDirectory(
+                at: base,
+                withIntermediateDirectories: true
+            )
+            databaseURL = base.appendingPathComponent("vault.sqlite")
+        }
+
+        var opened: OpaquePointer?
+        let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX
+        guard sqlite3_open_v2(databaseURL.path, &opened, flags, nil) == SQLITE_OK,
+              let opened else {
+            throw DatabaseError(message: "Cannot open database at \(databaseURL.path)")
+        }
+        handle = opened
+
+        try exec("PRAGMA journal_mode = WAL;")
+        try exec("PRAGMA synchronous = NORMAL;")
+        try exec("PRAGMA foreign_keys = ON;")
+        try createSchema()
+        try exec("UPDATE asset SET state = 'pending', error = NULL WHERE state = 'indexing';")
+    }
+
+    deinit {
+        sqlite3_close(handle)
+    }
+
+    // MARK: - Ingestion
+
+    func register(_ metas: [AssetMeta]) throws {
+        try queue.sync {
+            let statement = try prepare(
+                """
+                INSERT INTO asset
+                  (id, filename, created_at, pixel_width, pixel_height, state, updated_at)
+                VALUES (?, ?, ?, ?, ?, 'pending', ?)
+                ON CONFLICT(id) DO UPDATE SET
+                  filename = excluded.filename,
+                  created_at = excluded.created_at,
+                  pixel_width = excluded.pixel_width,
+                  pixel_height = excluded.pixel_height
+                """
+            )
+            defer { sqlite3_finalize(statement) }
+
+            let now = Date().timeIntervalSince1970
+            for meta in metas {
+                sqlite3_reset(statement)
+                sqlite3_clear_bindings(statement)
+                bind(statement, 1, meta.id)
+                bind(statement, 2, meta.filename)
+                if let createdAt = meta.createdAt {
+                    sqlite3_bind_double(statement, 3, createdAt.timeIntervalSince1970)
+                } else {
+                    sqlite3_bind_null(statement, 3)
+                }
+                sqlite3_bind_int(statement, 4, Int32(meta.pixelWidth))
+                sqlite3_bind_int(statement, 5, Int32(meta.pixelHeight))
+                sqlite3_bind_double(statement, 6, now)
+                guard sqlite3_step(statement) == SQLITE_DONE else {
+                    throw lastError()
+                }
+            }
+        }
+    }
+
+    func pendingIDs(limit: Int) throws -> [String] {
+        try queue.sync {
+            let statement = try prepare(
+                """
+                SELECT id FROM asset
+                WHERE state = 'pending'
+                ORDER BY created_at DESC
+                LIMIT ?
+                """
+            )
+            defer { sqlite3_finalize(statement) }
+            sqlite3_bind_int64(statement, 1, Int64(limit))
+            var ids: [String] = []
+            while sqlite3_step(statement) == SQLITE_ROW {
+                ids.append(text(statement, 0))
+            }
+            return ids
+        }
+    }
+
+    func markIndexing(_ assetID: String) throws {
+        try queue.sync {
+            let statement = try prepare(
+                "UPDATE asset SET state = 'indexing', error = NULL, updated_at = ? WHERE id = ?"
+            )
+            defer { sqlite3_finalize(statement) }
+            sqlite3_bind_double(statement, 1, Date().timeIntervalSince1970)
+            bind(statement, 2, assetID)
+            guard sqlite3_step(statement) == SQLITE_DONE else { throw lastError() }
+        }
+    }
+
+    func markIndexed(_ assetID: String) throws {
+        try queue.sync {
+            let statement = try prepare(
+                """
+                UPDATE asset
+                SET state = 'indexed', error = NULL, ocr_at = ?, updated_at = ?
+                WHERE id = ?
+                """
+            )
+            defer { sqlite3_finalize(statement) }
+            let now = Date().timeIntervalSince1970
+            sqlite3_bind_double(statement, 1, now)
+            sqlite3_bind_double(statement, 2, now)
+            bind(statement, 3, assetID)
+            guard sqlite3_step(statement) == SQLITE_DONE else { throw lastError() }
+        }
+    }
+
+    func markFailed(_ assetID: String, error: String) throws {
+        try queue.sync {
+            let statement = try prepare(
+                "UPDATE asset SET state = 'failed', error = ?, updated_at = ? WHERE id = ?"
+            )
+            defer { sqlite3_finalize(statement) }
+            sqlite3_bind_double(statement, 2, Date().timeIntervalSince1970)
+            bind(statement, 1, String(error.prefix(500)))
+            bind(statement, 3, assetID)
+            guard sqlite3_step(statement) == SQLITE_DONE else { throw lastError() }
+        }
+    }
+
+    func saveOCR(
+        assetID: String,
+        lines: [(text: String, confidence: Float, x: Double, y: Double, width: Double, height: Double)],
+        engine: String,
+        languages: String
+    ) throws {
+        try queue.sync {
+            try exec("BEGIN IMMEDIATE")
+            do {
+                try deleteIndexedLines(assetID: assetID)
+
+                let insertLine = try prepare(
+                    """
+                    INSERT INTO ocr_line
+                      (asset_id, line_index, text, normalized, confidence, x, y, width, height)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """
+                )
+                defer { sqlite3_finalize(insertLine) }
+
+                let insertWord = try prepare(
+                    "INSERT INTO search_fts (rowid, text, asset_id) VALUES (?, ?, ?)"
+                )
+                defer { sqlite3_finalize(insertWord) }
+
+                let insertTrigram = try prepare(
+                    "INSERT INTO search_trigram (rowid, text, asset_id) VALUES (?, ?, ?)"
+                )
+                defer { sqlite3_finalize(insertTrigram) }
+
+                for (index, line) in lines.enumerated() {
+                    let trimmed = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !trimmed.isEmpty else { continue }
+
+                    sqlite3_reset(insertLine)
+                    sqlite3_clear_bindings(insertLine)
+                    bind(insertLine, 1, assetID)
+                    sqlite3_bind_int(insertLine, 2, Int32(index))
+                    bind(insertLine, 3, trimmed)
+                    bind(insertLine, 4, Self.normalize(trimmed))
+                    sqlite3_bind_double(insertLine, 5, Double(line.confidence))
+                    sqlite3_bind_double(insertLine, 6, line.x)
+                    sqlite3_bind_double(insertLine, 7, line.y)
+                    sqlite3_bind_double(insertLine, 8, line.width)
+                    sqlite3_bind_double(insertLine, 9, line.height)
+                    guard sqlite3_step(insertLine) == SQLITE_DONE else { throw lastError() }
+
+                    let rowID = sqlite3_last_insert_rowid(handle)
+                    for statement in [insertWord, insertTrigram] {
+                        sqlite3_reset(statement)
+                        sqlite3_clear_bindings(statement)
+                        sqlite3_bind_int64(statement, 1, rowID)
+                        bind(statement, 2, trimmed)
+                        bind(statement, 3, assetID)
+                        guard sqlite3_step(statement) == SQLITE_DONE else { throw lastError() }
+                    }
+                }
+
+                let update = try prepare(
+                    """
+                    UPDATE asset
+                    SET ocr_engine = ?, ocr_language = ?, updated_at = ?
+                    WHERE id = ?
+                    """
+                )
+                defer { sqlite3_finalize(update) }
+                bind(update, 1, engine)
+                bind(update, 2, languages)
+                sqlite3_bind_double(update, 3, Date().timeIntervalSince1970)
+                bind(update, 4, assetID)
+                guard sqlite3_step(update) == SQLITE_DONE else { throw lastError() }
+
+                try exec("COMMIT")
+            } catch {
+                try? exec("ROLLBACK")
+                throw error
+            }
+        }
+    }
+
+    func resetForRetry(_ assetID: String) throws {
+        try queue.sync {
+            try deleteIndexedLines(assetID: assetID)
+            let statement = try prepare(
+                """
+                UPDATE asset
+                SET state = 'pending', error = NULL, ocr_engine = NULL,
+                    ocr_language = NULL, updated_at = ?
+                WHERE id = ?
+                """
+            )
+            defer { sqlite3_finalize(statement) }
+            sqlite3_bind_double(statement, 1, Date().timeIntervalSince1970)
+            bind(statement, 2, assetID)
+            guard sqlite3_step(statement) == SQLITE_DONE else { throw lastError() }
+        }
+    }
+
+    // MARK: - Reading
+
+    func stats() throws -> VaultStats {
+        try queue.sync {
+            var stats = VaultStats()
+            let counts = try prepare(
+                """
+                SELECT COUNT(*),
+                  SUM(CASE WHEN state = 'indexed' THEN 1 ELSE 0 END),
+                  SUM(CASE WHEN state = 'failed' THEN 1 ELSE 0 END),
+                  SUM(CASE WHEN state IN ('pending', 'indexing') THEN 1 ELSE 0 END)
+                FROM asset
+                """
+            )
+            defer { sqlite3_finalize(counts) }
+            if sqlite3_step(counts) == SQLITE_ROW {
+                stats.total = Int(sqlite3_column_int(counts, 0))
+                stats.indexed = Int(sqlite3_column_int(counts, 1))
+                stats.failed = Int(sqlite3_column_int(counts, 2))
+                stats.pending = Int(sqlite3_column_int(counts, 3))
+            }
+
+            let lineCount = try prepare("SELECT COUNT(*) FROM ocr_line")
+            defer { sqlite3_finalize(lineCount) }
+            if sqlite3_step(lineCount) == SQLITE_ROW {
+                stats.lines = Int(sqlite3_column_int(lineCount, 0))
+            }
+            return stats
+        }
+    }
+
+    func recentAssets(limit: Int) throws -> [VaultAsset] {
+        try queue.sync {
+            let statement = try prepare(
+                """
+                SELECT a.id, a.filename, a.created_at, a.pixel_width, a.pixel_height,
+                  a.state, a.error,
+                  (SELECT COUNT(*) FROM ocr_line l WHERE l.asset_id = a.id)
+                FROM asset a
+                ORDER BY a.created_at DESC
+                LIMIT ?
+                """
+            )
+            defer { sqlite3_finalize(statement) }
+            sqlite3_bind_int64(statement, 1, Int64(limit))
+
+            var assets: [VaultAsset] = []
+            while sqlite3_step(statement) == SQLITE_ROW {
+                assets.append(asset(from: statement))
+            }
+            return assets
+        }
+    }
+
+    func asset(id: String) throws -> VaultAsset? {
+        try queue.sync {
+            let statement = try prepare(
+                """
+                SELECT a.id, a.filename, a.created_at, a.pixel_width, a.pixel_height,
+                  a.state, a.error,
+                  (SELECT COUNT(*) FROM ocr_line l WHERE l.asset_id = a.id)
+                FROM asset a
+                WHERE a.id = ?
+                """
+            )
+            defer { sqlite3_finalize(statement) }
+            bind(statement, 1, id)
+            guard sqlite3_step(statement) == SQLITE_ROW else { return nil }
+            return asset(from: statement)
+        }
+    }
+
+    func lines(assetID: String) throws -> [OCRLine] {
+        try queue.sync {
+            let statement = try prepare(
+                """
+                SELECT id, line_index, text, confidence, x, y, width, height
+                FROM ocr_line
+                WHERE asset_id = ?
+                ORDER BY line_index
+                """
+            )
+            defer { sqlite3_finalize(statement) }
+            bind(statement, 1, assetID)
+
+            var lines: [OCRLine] = []
+            while sqlite3_step(statement) == SQLITE_ROW {
+                lines.append(
+                    OCRLine(
+                        id: sqlite3_column_int64(statement, 0),
+                        index: Int(sqlite3_column_int(statement, 1)),
+                        text: text(statement, 2),
+                        confidence: Float(sqlite3_column_double(statement, 3)),
+                        x: sqlite3_column_double(statement, 4),
+                        y: sqlite3_column_double(statement, 5),
+                        width: sqlite3_column_double(statement, 6),
+                        height: sqlite3_column_double(statement, 7)
+                    )
+                )
+            }
+            return lines
+        }
+    }
+
+    // MARK: - Search
+
+    func search(_ rawQuery: String, limit: Int = 50) throws -> [SearchHit] {
+        let query = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return [] }
+
+        return try queue.sync {
+            var rows = try ftsRows(table: "search_fts", expression: ftsExpression(query))
+            if rows.isEmpty, query.unicodeScalars.count >= 3 {
+                rows = try ftsRows(
+                    table: "search_trigram",
+                    expression: "\"\(query.replacingOccurrences(of: "\"", with: "\"\""))\""
+                )
+            }
+            if rows.isEmpty {
+                rows = try likeRows(query)
+            }
+            return groupedHits(rows, query: query, limit: limit)
+        }
+    }
+
+    private struct SearchRow {
+        let assetID: String
+        let filename: String
+        let createdAt: Date?
+        let text: String
+    }
+
+    private func ftsRows(table: String, expression: String) throws -> [SearchRow] {
+        guard !expression.isEmpty else { return [] }
+        let statement = try prepare(
+            """
+            SELECT a.id, a.filename, a.created_at, l.text
+            FROM \(table)
+            JOIN ocr_line l ON l.id = \(table).rowid
+            JOIN asset a ON a.id = l.asset_id
+            WHERE \(table) MATCH ?
+            ORDER BY bm25(\(table)), l.line_index
+            LIMIT 200
+            """
+        )
+        defer { sqlite3_finalize(statement) }
+        bind(statement, 1, expression)
+
+        var rows: [SearchRow] = []
+        while sqlite3_step(statement) == SQLITE_ROW {
+            rows.append(
+                SearchRow(
+                    assetID: text(statement, 0),
+                    filename: text(statement, 1),
+                    createdAt: date(statement, 2),
+                    text: text(statement, 3)
+                )
+            )
+        }
+        return rows
+    }
+
+    private func likeRows(_ query: String) throws -> [SearchRow] {
+        let normalized = Self.normalize(query)
+        guard !normalized.isEmpty else { return [] }
+        let escaped = normalized
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "%", with: "\\%")
+            .replacingOccurrences(of: "_", with: "\\_")
+
+        let statement = try prepare(
+            """
+            SELECT a.id, a.filename, a.created_at, l.text
+            FROM ocr_line l
+            JOIN asset a ON a.id = l.asset_id
+            WHERE l.normalized LIKE ? ESCAPE '\\'
+            ORDER BY a.created_at DESC, l.line_index
+            LIMIT 200
+            """
+        )
+        defer { sqlite3_finalize(statement) }
+        bind(statement, 1, "%\(escaped)%")
+
+        var rows: [SearchRow] = []
+        while sqlite3_step(statement) == SQLITE_ROW {
+            rows.append(
+                SearchRow(
+                    assetID: text(statement, 0),
+                    filename: text(statement, 1),
+                    createdAt: date(statement, 2),
+                    text: text(statement, 3)
+                )
+            )
+        }
+        return rows
+    }
+
+    private func groupedHits(
+        _ rows: [SearchRow], query: String, limit: Int
+    ) -> [SearchHit] {
+        var order: [String] = []
+        var counts: [String: Int] = [:]
+        var first: [String: SearchRow] = [:]
+
+        for row in rows {
+            if counts[row.assetID] == nil {
+                order.append(row.assetID)
+                first[row.assetID] = row
+            }
+            counts[row.assetID, default: 0] += 1
+        }
+
+        return order.prefix(limit).compactMap { assetID in
+            guard let row = first[assetID] else { return nil }
+            return SearchHit(
+                assetID: row.assetID,
+                filename: row.filename,
+                createdAt: row.createdAt,
+                snippet: Self.snippet(text: row.text, query: query),
+                matchCount: counts[assetID] ?? 1
+            )
+        }
+    }
+
+    private func ftsExpression(_ query: String) -> String {
+        query
+            .split(whereSeparator: { $0.isWhitespace })
+            .map { token in
+                let escaped = token.replacingOccurrences(of: "\"", with: "\"\"")
+                return "\"\(escaped)\"*"
+            }
+            .joined(separator: " AND ")
+    }
+
+    // MARK: - Helpers
+
+    private func createSchema() throws {
+        try exec(
+            """
+            CREATE TABLE IF NOT EXISTS asset (
+              id TEXT PRIMARY KEY,
+              filename TEXT NOT NULL,
+              created_at REAL,
+              pixel_width INTEGER NOT NULL DEFAULT 0,
+              pixel_height INTEGER NOT NULL DEFAULT 0,
+              state TEXT NOT NULL DEFAULT 'pending',
+              error TEXT,
+              ocr_engine TEXT,
+              ocr_language TEXT,
+              ocr_at REAL,
+              updated_at REAL NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS ocr_line (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              asset_id TEXT NOT NULL REFERENCES asset(id) ON DELETE CASCADE,
+              line_index INTEGER NOT NULL,
+              text TEXT NOT NULL,
+              normalized TEXT NOT NULL,
+              confidence REAL,
+              x REAL, y REAL, width REAL, height REAL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_ocr_line_asset ON ocr_line(asset_id);
+
+            CREATE VIRTUAL TABLE IF NOT EXISTS search_fts USING fts5(
+              text,
+              asset_id UNINDEXED,
+              tokenize = 'unicode61 remove_diacritics 2'
+            );
+
+            CREATE VIRTUAL TABLE IF NOT EXISTS search_trigram USING fts5(
+              text,
+              asset_id UNINDEXED,
+              tokenize = 'trigram'
+            );
+
+            CREATE TABLE IF NOT EXISTS meta (
+              key TEXT PRIMARY KEY,
+              value TEXT NOT NULL
+            );
+            """
+        )
+    }
+
+    private func deleteIndexedLines(assetID: String) throws {
+        for table in ["search_fts", "search_trigram"] {
+            let statement = try prepare(
+                "DELETE FROM \(table) WHERE rowid IN (SELECT id FROM ocr_line WHERE asset_id = ?)"
+            )
+            bind(statement, 1, assetID)
+            guard sqlite3_step(statement) == SQLITE_DONE else {
+                sqlite3_finalize(statement)
+                throw lastError()
+            }
+            sqlite3_finalize(statement)
+        }
+
+        let deleteLines = try prepare("DELETE FROM ocr_line WHERE asset_id = ?")
+        bind(deleteLines, 1, assetID)
+        guard sqlite3_step(deleteLines) == SQLITE_DONE else {
+            sqlite3_finalize(deleteLines)
+            throw lastError()
+        }
+        sqlite3_finalize(deleteLines)
+    }
+
+    private func asset(from statement: OpaquePointer) -> VaultAsset {
+        VaultAsset(
+            id: text(statement, 0),
+            filename: text(statement, 1),
+            createdAt: date(statement, 2),
+            pixelWidth: Int(sqlite3_column_int(statement, 3)),
+            pixelHeight: Int(sqlite3_column_int(statement, 4)),
+            state: AssetState(rawValue: text(statement, 5)) ?? .pending,
+            error: sqlite3_column_type(statement, 6) == SQLITE_NULL ? nil : text(statement, 6),
+            lineCount: Int(sqlite3_column_int(statement, 7))
+        )
+    }
+
+    private func prepare(_ sql: String) throws -> OpaquePointer {
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, sql, -1, &statement, nil) == SQLITE_OK,
+              let statement else {
+            throw lastError()
+        }
+        return statement
+    }
+
+    private func exec(_ sql: String) throws {
+        var errorMessage: UnsafeMutablePointer<Int8>?
+        guard sqlite3_exec(handle, sql, nil, nil, &errorMessage) == SQLITE_OK else {
+            let message = errorMessage.map { String(cString: $0) } ?? "SQLite error"
+            sqlite3_free(errorMessage)
+            throw DatabaseError(message: message)
+        }
+    }
+
+    private func bind(_ statement: OpaquePointer, _ index: Int32, _ value: String) {
+        _ = value.withCString {
+            sqlite3_bind_text(statement, index, $0, -1, sqliteTransient)
+        }
+    }
+
+    private func text(_ statement: OpaquePointer, _ index: Int32) -> String {
+        guard let pointer = sqlite3_column_text(statement, index) else { return "" }
+        return String(cString: pointer)
+    }
+
+    private func date(_ statement: OpaquePointer, _ index: Int32) -> Date? {
+        guard sqlite3_column_type(statement, index) != SQLITE_NULL else { return nil }
+        let seconds = sqlite3_column_double(statement, index)
+        return seconds > 0 ? Date(timeIntervalSince1970: seconds) : nil
+    }
+
+    private func lastError() -> DatabaseError {
+        DatabaseError(message: String(cString: sqlite3_errmsg(handle)))
+    }
+
+    static func normalize(_ text: String) -> String {
+        let folded = text.folding(
+            options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive],
+            locale: nil
+        )
+        return folded.replacingOccurrences(
+            of: "\\s+", with: "", options: .regularExpression
+        )
+    }
+
+    static func snippet(text: String, query: String, limit: Int = 180) -> String {
+        let collapsed = text
+            .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard collapsed.count > limit else { return collapsed }
+
+        let lowered = collapsed.lowercased()
+        let needle = query.lowercased()
+        guard let match = lowered.range(of: needle) else {
+            return String(collapsed.prefix(limit)) + "…"
+        }
+        let matchIndex = lowered.distance(from: lowered.startIndex, to: match.lowerBound)
+        let start = max(0, matchIndex - 40)
+        let end = min(collapsed.count, start + limit)
+        let startIndex = collapsed.index(collapsed.startIndex, offsetBy: start)
+        let endIndex = collapsed.index(collapsed.startIndex, offsetBy: end)
+        let prefix = start > 0 ? "…" : ""
+        let suffix = end < collapsed.count ? "…" : ""
+        return prefix + String(collapsed[startIndex..<endIndex]) + suffix
+    }
+}
+
+extension VaultDatabase {
+    func failedIDs(limit: Int) throws -> [String] {
+        try queue.sync {
+            let statement = try prepare(
+                """
+                SELECT id FROM asset
+                WHERE state = 'failed'
+                ORDER BY updated_at DESC
+                LIMIT ?
+                """
+            )
+            defer { sqlite3_finalize(statement) }
+            sqlite3_bind_int64(statement, 1, Int64(limit))
+            var ids: [String] = []
+            while sqlite3_step(statement) == SQLITE_ROW {
+                ids.append(text(statement, 0))
+            }
+            return ids
+        }
+    }
+}

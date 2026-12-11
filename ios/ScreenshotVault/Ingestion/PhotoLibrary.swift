@@ -1,0 +1,171 @@
+import CoreGraphics
+import Foundation
+import Photos
+import UIKit
+
+enum PhotoLibraryError: LocalizedError {
+    case accessDenied
+    case assetMissing
+    case imageUnavailable
+
+    var errorDescription: String? {
+        switch self {
+        case .accessDenied: "Photos access is required to read screenshots."
+        case .assetMissing: "This screenshot is no longer in the photo library."
+        case .imageUnavailable: "The screenshot image could not be loaded."
+        }
+    }
+}
+
+final class PhotoLibrary {
+    static let imageManager = PHCachingImageManager()
+
+    // PhotoKit's only read-capable level is .readWrite; the app never calls
+    // performChanges and declares no add-usage string, so it cannot modify the library.
+    static func requestAuthorization() async -> PHAuthorizationStatus {
+        await withCheckedContinuation { continuation in
+            PHPhotoLibrary.requestAuthorization(for: .readWrite) { status in
+                continuation.resume(returning: status)
+            }
+        }
+    }
+
+    static var authorizationStatus: PHAuthorizationStatus {
+        PHPhotoLibrary.authorizationStatus(for: .readWrite)
+    }
+
+    func screenshotAssets() async -> [PHAsset] {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let options = PHFetchOptions()
+                options.sortDescriptors = [
+                    NSSortDescriptor(key: "creationDate", ascending: false)
+                ]
+                let fetched = PHAsset.fetchAssets(with: .image, options: options)
+                var assets: [PHAsset] = []
+                fetched.enumerateObjects { asset, _, _ in
+                    if asset.mediaSubtypes.contains(.photoScreenshot) {
+                        assets.append(asset)
+                    }
+                }
+                continuation.resume(returning: assets)
+            }
+        }
+    }
+
+    func asset(id: String) -> PHAsset? {
+        PHAsset.fetchAssets(withLocalIdentifiers: [id], options: nil).firstObject
+    }
+
+    func meta(for asset: PHAsset) -> AssetMeta {
+        let filename = PHAssetResource.assetResources(for: asset)
+            .first?.originalFilename ?? "Screenshot"
+        return AssetMeta(
+            id: asset.localIdentifier,
+            filename: filename,
+            createdAt: asset.creationDate,
+            pixelWidth: asset.pixelWidth,
+            pixelHeight: asset.pixelHeight
+        )
+    }
+
+    func image(for asset: PHAsset, maxDimension: CGFloat = 2048) async throws -> CGImage {
+        let longest = CGFloat(max(asset.pixelWidth, asset.pixelHeight))
+        let scale = longest > maxDimension ? maxDimension / longest : 1
+        let target = CGSize(
+            width: max(1, CGFloat(asset.pixelWidth) * scale),
+            height: max(1, CGFloat(asset.pixelHeight) * scale)
+        )
+
+        let options = PHImageRequestOptions()
+        options.deliveryMode = .highQualityFormat
+        options.resizeMode = .none
+        options.version = .current
+        options.isNetworkAccessAllowed = true
+
+        return try await withCheckedThrowingContinuation { continuation in
+            var finished = false
+
+            Self.imageManager.requestImage(
+                for: asset,
+                targetSize: target,
+                contentMode: .aspectFit,
+                options: options
+            ) { image, info in
+                guard !finished else { return }
+
+                if let cancelled = info?[PHImageCancelledKey] as? Bool, cancelled {
+                    finished = true
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                if let error = info?[PHImageErrorKey] as? Error {
+                    finished = true
+                    continuation.resume(throwing: error)
+                    return
+                }
+                if let degraded = info?[PHImageResultIsDegradedKey] as? Bool, degraded {
+                    return
+                }
+                guard let cgImage = image?.cgImage else {
+                    finished = true
+                    continuation.resume(throwing: PhotoLibraryError.imageUnavailable)
+                    return
+                }
+                finished = true
+                continuation.resume(returning: cgImage)
+            }
+        }
+    }
+
+    func thumbnail(
+        assetID: String, size: CGSize, scale: CGFloat = 2
+    ) async -> UIImage? {
+        await requestImage(
+            assetID: assetID,
+            target: CGSize(width: size.width * scale, height: size.height * scale),
+            contentMode: .aspectFill
+        )
+    }
+
+    func preview(assetID: String, maxDimension: CGFloat = 1000) async -> UIImage? {
+        guard let asset = asset(id: assetID) else { return nil }
+        let longest = CGFloat(max(asset.pixelWidth, asset.pixelHeight))
+        let scale = longest > maxDimension ? maxDimension / longest : 1
+        return await requestImage(
+            assetID: assetID,
+            target: CGSize(
+                width: CGFloat(asset.pixelWidth) * scale,
+                height: CGFloat(asset.pixelHeight) * scale
+            ),
+            contentMode: .aspectFit
+        )
+    }
+
+    private func requestImage(
+        assetID: String, target: CGSize, contentMode: PHImageContentMode
+    ) async -> UIImage? {
+        guard let asset = asset(id: assetID) else { return nil }
+        let options = PHImageRequestOptions()
+        options.deliveryMode = .highQualityFormat
+        options.resizeMode = .fast
+        options.isNetworkAccessAllowed = true
+
+        return await withCheckedContinuation { continuation in
+            var finished = false
+            Self.imageManager.requestImage(
+                for: asset,
+                targetSize: target,
+                contentMode: contentMode,
+                options: options
+            ) { image, info in
+                guard !finished else { return }
+                if let degraded = info?[PHImageResultIsDegradedKey] as? Bool, degraded {
+                    return
+                }
+                finished = true
+                continuation.resume(returning: image)
+            }
+        }
+    }
+}

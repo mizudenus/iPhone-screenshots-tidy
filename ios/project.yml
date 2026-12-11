@@ -1,0 +1,66 @@
+name: ScreenshotVault
+options:
+  bundleIdPrefix: com.deechiang
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+  groupSortPosition: top
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+    TARGETED_DEVICE_FAMILY: "1"
+    CODE_SIGN_STYLE: Automatic
+    DEVELOPMENT_TEAM: UY6VJXV34B
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+targets:
+  ScreenshotVault:
+    type: application
+    platform: iOS
+    sources:
+      - path: ScreenshotVault
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.deechiang.ScreenshotVault
+        PRODUCT_NAME: ScreenshotVault
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Screenshot Vault
+        INFOPLIST_KEY_NSPhotoLibraryUsageDescription: "Screenshot Vault reads your screenshots on this device to index their text. Nothing is uploaded."
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
+        ENABLE_PREVIEWS: YES
+        SWIFT_EMIT_LOC_STRINGS: NO
+      configs:
+        Debug:
+          SWIFT_OPTIMIZATION_LEVEL: "-Onone"
+        Release:
+          SWIFT_OPTIMIZATION_LEVEL: "-O"
+    dependencies:
+      - sdk: Photos.framework
+      - sdk: Vision.framework
+      - sdk: libsqlite3.tbd
+  ScreenshotVaultUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: ScreenshotVaultUITests
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.deechiang.ScreenshotVaultUITests
+        GENERATE_INFOPLIST_FILE: YES
+    dependencies:
+      - target: ScreenshotVault
+schemes:
+  ScreenshotVault:
+    build:
+      targets:
+        ScreenshotVault: all
+        ScreenshotVaultUITests: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - ScreenshotVaultUITests
+    archive:
+      config: Release

@@ -1,0 +1,6 @@
+# Phase 0 local OCR benchmark — macOS only for the Vision engine.
+pyobjc-framework-Vision>=10.3
+pyobjc-framework-Quartz>=10.3
+rapidocr-onnxruntime>=1.4
+pillow>=10.0
+pillow-heif>=0.18

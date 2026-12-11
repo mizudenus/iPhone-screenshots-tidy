@@ -1,0 +1,9 @@
+.venv/
+reports/
+samples/
+__pycache__/
+*.pyc
+.DS_Store
+samples-smoke/
+.worktrees/
+.locks/

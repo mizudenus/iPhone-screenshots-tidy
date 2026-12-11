@@ -1,0 +1,10 @@
+[
+  {"query": "duolingo", "expected_group": "duolingo"},
+  {"query": "streak"},
+  {"query": "receipt"},
+  {"query": "total"},
+  {"query": "知识库"},
+  {"query": "18 min"},
+  {"query": "order"},
+  {"query": "XP"}
+]

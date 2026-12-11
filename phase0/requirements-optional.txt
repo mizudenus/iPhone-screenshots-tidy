@@ -1,0 +1,4 @@
+# Optional high-accuracy engine. Large download; Python 3.12 support varies by
+# paddlepaddle release. Install only if you want the third benchmark column.
+paddleocr>=2.8
+paddlepaddle>=2.6
