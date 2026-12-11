@@ -7,3 +7,4 @@ __pycache__/
 samples-smoke/
 .worktrees/
 .locks/
+.scratch/
