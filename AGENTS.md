@@ -10,7 +10,7 @@ capture the useful content into editable cards, organize it, and only then offer
 deletion of the originals. Apple Photos text search is known to miss screenshots (the
 Duolingo case), so this app owns its OCR and its own full-text index.
 
-## Current state (2026-12-11)
+## Current state (2026-12-12)
 
 - Phase 0 is complete. Real gate: 23/23 Duolingo screenshots recovered by both Vision and
   RapidOCR and returned by FTS5. 115/115 content-token recall. See
@@ -20,16 +20,19 @@ Duolingo case), so this app owns its OCR and its own full-text index.
 - Phase 1 scaffold exists in `ios/` (SwiftUI, PhotoKit, Vision, SQLite FTS5). It
   typechecks against the iOS 18.5 SDK; the database and the OCR→FTS pipeline pass macOS
   harness tests.
-- Simulator gate PASSED on 2026-12-11: iPhone 16 Pro / iOS 18.6, clean Photos library
-  with the 23 samples, `Indexed 23 / Failed 0`, 939 OCR lines, `duolingo` returns all
-  23. See `reports/phase1/simulator/README.md`, `gate.json`, `app-screenshot.png`.
-  Reproduce with `scripts/sim_gate.sh` (headless, DEBUG `-gate` launch argument).
+- Simulator gate PASSED on 2026-12-11 and re-PASSED on 2026-12-12 on merged `main` with
+  the search-state deltas and vault backup exclusion: iPhone 16 Pro simulator / iOS 18.6,
+  clean Photos library with the 23 samples, `indexed 23 / failed 0`, 939 OCR lines,
+  `duolingo` returns 23, `backupExcluded: true`, worst p95 0.24 ms. See
+  `reports/phase1/simulator/` (`gate.json` is aggregate-only). Reproduce with
+  `scripts/sim_gate.sh` (headless, DEBUG `-gate` launch argument).
 - Found and fixed a scan crash: `pendingIDs(limit: Int.max)` trapped on `Int32`; LIMIT
   binds now use `sqlite3_bind_int64`. XCUITest cannot run on this host
   (macOS 27 + Xcode 16.4 testmanagerd handshake); the simctl gate is the evidence path.
-- Latency evidence: 1,000 synthetic assets / 39,983 real OCR lines on a macOS harness
-  give worst p95 1.59 ms (gate 30 ms). See `reports/phase1/latency_1000.md`. Real-device
-  numbers still required.
+- Latency evidence: the reproducible synthetic harness in `benchmarks/latency_1000/`
+  (1,000 assets / 40,000 OCR lines) measures worst p95 14.3 ms against the 30 ms gate.
+  The earlier real-OCR harness measured 1.59 ms over 39,983 lines. Real-device numbers
+  still required.
 - No screenshot is ever deleted automatically. No image is copied into the vault by
   default. No uploads.
 

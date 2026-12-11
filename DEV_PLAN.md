@@ -574,12 +574,16 @@ locally; it outputs a report without uploading anything.
   current Phase 0 index); Iris's search failure state, creation-date metadata, full
   token/prefix highlighting, vault backup exclusion, and removal of path/error text from
   `gate.json`.
-- In flight: Phase 0 detailed artifacts move to gitignored `.scratch/phase0` (Sentinel B1);
-  remaining search-spec deltas (50+ cap, partial-index footer, zero-result copy, S1/S2
-  loading, accessibility IDs, `backupExcluded` gate field).
-- Next: Vera reruns the simulator gate on merged `main`, then the capped 1,100-asset device
-  run. Phase 1 exit still requires 1,000 screenshots indexed on device, the on-device
-  Duolingo query, p95 < 30 ms, and visible/retryable failures.
+- In flight: Phase 0 detailed artifacts moved to gitignored `.scratch/phase0` (Sentinel B1,
+  merged); the Phase 0 engine memo curated to aggregate-only and named a tracked exception;
+  remaining search-spec deltas integrated (50+ cap, partial-index footer, corrected
+  zero-result copy, S1/S2 loading, accessibility IDs, `backupExcluded` gate field).
+- Simulator gate re-PASSED on 2026-12-12 on merged `main`: 23/23 indexed, 0 failed, 939
+  OCR lines, 23 hits, `backupExcluded: true` (first runtime proof of the backup fix), worst
+  p95 0.24 ms. Evidence in `reports/phase1/simulator/` (aggregate-only, ignored).
+- Next: Sentinel closure audit of B1/B2/W2/W3, then the capped 1,100-asset real-device run.
+  Phase 1 exit still requires 1,000 screenshots indexed on device, the on-device Duolingo
+  query, p95 < 30 ms, and visible/retryable failures.
 - Governance: `.scratch/` is gitignored; `reports/` stays aggregate-only; the tracked
   exception is `reports/governance/`. Signing team ID remains in the local-only project file
   (W1) pending a decision.
