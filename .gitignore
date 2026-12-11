@@ -1,6 +1,6 @@
-.venv/
+.venv
 reports/
-samples/
+samples
 __pycache__/
 *.pyc
 .DS_Store
