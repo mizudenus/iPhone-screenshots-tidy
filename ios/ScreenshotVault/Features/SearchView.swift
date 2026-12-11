@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct SearchView: View {
     @EnvironmentObject private var model: AppModel
@@ -41,6 +42,22 @@ struct SearchView: View {
                 guard !Task.isCancelled else { return }
                 model.search(model.query)
             }
+            // One VoiceOver announcement per settled, non-failed, non-empty search.
+            .onChange(of: model.isSearching) { _, isSearching in
+                guard !isSearching,
+                      !trimmedQuery.isEmpty,
+                      !model.searchFailed else { return }
+                let count = model.searchResults.count
+                let message: String
+                if count == 0 {
+                    message = "No screenshots match"
+                } else if count == 1 {
+                    message = "1 screenshot matches"
+                } else {
+                    message = "\(count) screenshots match"
+                }
+                UIAccessibility.post(notification: .announcement, argument: message)
+            }
         }
     }
 
@@ -65,6 +82,7 @@ struct SearchView: View {
             }
         }
         .listStyle(.plain)
+        .accessibilityIdentifier("search.state.results")
     }
 
     private var resultsHeaderText: String {
@@ -187,14 +205,14 @@ struct SearchView: View {
                 VStack(spacing: 6) {
                     Text("Search what you see")
                         .font(.title3.weight(.semibold))
-                    Text("Every indexed screenshot is searched on-device, character by character.")
+                    Text("Every scanned screenshot is searched on this iPhone, in its own on-device index.")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
                 }
 
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Try")
+                    Text("Try a search")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
                     FlowLayout(spacing: 8) {
@@ -208,6 +226,12 @@ struct SearchView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(16)
                 .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+
+                Text("Apple Photos search is not involved. Nothing leaves this iPhone.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity)
             }
             .padding(.horizontal, 20)
         }
