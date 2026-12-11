@@ -129,8 +129,9 @@ Policy: **no PII leaves this machine; mask it before any transfer to a model or 
   database in model context.
 - Gate evidence contains counts, latency, and pass/fail only. `gate.json` must not include
   filenames. The vault DB is queried from a temp copy and deleted; it is never retained in
-  `reports/`. Hand-written governance audits under `reports/governance/` are the only
-  tracked exception to the generated-evidence ignore rule.
+  `reports/`. Curated, aggregate-only files are the only tracked exceptions to the
+  generated-evidence ignore rule: hand-written governance audits under
+  `reports/governance/` and `reports/phase0/ENGINE_DECISION.md`.
 - Least privilege: Photos needs `.readWrite` because PhotoKit has no read-only access
   level, but the app calls no `performChanges` and declares no add-usage string. PhotoKit
   iCloud fetch is enabled only to load offloaded originals for OCR. Any new permission,

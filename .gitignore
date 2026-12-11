@@ -1,4 +1,6 @@
 .venv
+# Generated evidence is ignored; two curated files are force-tracked exceptions:
+# reports/governance/audit-*.md and reports/phase0/ENGINE_DECISION.md (aggregate only).
 reports/
 samples
 __pycache__/
