@@ -26,6 +26,19 @@ Duolingo case), so this app owns its OCR and its own full-text index.
   `duolingo` returns 23, `backupExcluded: true`, worst p95 0.24 ms. See
   `reports/phase1/simulator/` (`gate.json` is aggregate-only). Reproduce with
   `scripts/sim_gate.sh` (headless, DEBUG `-gate` launch argument).
+- Search UX wave (2026-12-12): Nova's spec ruling merged (system search-bar hint accepted
+  as a Phase 1 limitation, §11.1); Iris's S0 copy, `search.state.results` identifier, and
+  single settled-search VoiceOver announcement merged; DEBUG `-initial-tab` and aggregate
+  `failBuckets` added. Re-gated on the merged build: 23/23, 939 lines, 23 hits,
+  `backupExcluded: true`, worst p95 0.85 ms, and the S0 screen visually verified
+  (`search-empty.png`). `gate.json` now has 13 keys (adds integer-only `failBuckets`).
+- Physical-device gate (2026-12-12): the capped 1,100-asset run completed with the reset and
+  args honored, but 552 indexed / 548 failed / 13,878 pending (worst p95 3.49 ms). The
+  failure cause is under diagnosis; per-asset error text stays in the on-device DB and only
+  aggregate bucket counts may leave the device. A stale-report trap was fixed: the script
+  now requires the collected `gate.json` to be strictly newer than any pre-launch report
+  (15 s tolerance). Device evidence is archived under `reports/phase1/device/`; an exit
+  review draft marks the device criteria OPEN until the full pass succeeds.
 - Found and fixed a scan crash: `pendingIDs(limit: Int.max)` trapped on `Int32`; LIMIT
   binds now use `sqlite3_bind_int64`. XCUITest cannot run on this host
   (macOS 27 + Xcode 16.4 testmanagerd handshake); the simctl gate is the evidence path.
