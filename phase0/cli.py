@@ -31,10 +31,28 @@ def _display_path(path: Path) -> str:
         return str(path)
 
 
+def _reports_output_error(out: Path | None) -> str | None:
+    """Reject detailed output under reports/, which is aggregate-only evidence."""
+    if out is None:
+        return None
+    resolved = out.expanduser().resolve()
+    reports_root = (REPO_ROOT / "reports").resolve()
+    if resolved == reports_root or reports_root in resolved.parents:
+        return (
+            "reports/ is aggregate-only; write detailed artifacts under "
+            ".scratch/phase0 or another path"
+        )
+    return None
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
+        message = _reports_output_error(getattr(args, "out", None))
+        if message:
+            print(f"error: {message}", file=sys.stderr)
+            return 2
         if args.command == "index":
             return command_index(args)
         if args.command == "search":
