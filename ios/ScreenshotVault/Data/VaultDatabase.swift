@@ -374,7 +374,6 @@ final class VaultDatabase: @unchecked Sendable {
 
     private struct SearchRow {
         let assetID: String
-        let filename: String
         let createdAt: Date?
         let text: String
     }
@@ -383,7 +382,7 @@ final class VaultDatabase: @unchecked Sendable {
         guard !expression.isEmpty else { return [] }
         let statement = try prepare(
             """
-            SELECT a.id, a.filename, a.created_at, l.text
+            SELECT a.id, a.created_at, l.text
             FROM \(table)
             JOIN ocr_line l ON l.id = \(table).rowid
             JOIN asset a ON a.id = l.asset_id
@@ -400,9 +399,8 @@ final class VaultDatabase: @unchecked Sendable {
             rows.append(
                 SearchRow(
                     assetID: text(statement, 0),
-                    filename: text(statement, 1),
-                    createdAt: date(statement, 2),
-                    text: text(statement, 3)
+                    createdAt: date(statement, 1),
+                    text: text(statement, 2)
                 )
             )
         }
@@ -419,7 +417,7 @@ final class VaultDatabase: @unchecked Sendable {
 
         let statement = try prepare(
             """
-            SELECT a.id, a.filename, a.created_at, l.text
+            SELECT a.id, a.created_at, l.text
             FROM ocr_line l
             JOIN asset a ON a.id = l.asset_id
             WHERE l.normalized LIKE ? ESCAPE '\\'
@@ -435,9 +433,8 @@ final class VaultDatabase: @unchecked Sendable {
             rows.append(
                 SearchRow(
                     assetID: text(statement, 0),
-                    filename: text(statement, 1),
-                    createdAt: date(statement, 2),
-                    text: text(statement, 3)
+                    createdAt: date(statement, 1),
+                    text: text(statement, 2)
                 )
             )
         }
@@ -463,7 +460,6 @@ final class VaultDatabase: @unchecked Sendable {
             guard let row = first[assetID] else { return nil }
             return SearchHit(
                 assetID: row.assetID,
-                filename: row.filename,
                 createdAt: row.createdAt,
                 snippet: Self.snippet(text: row.text, query: query),
                 matchCount: counts[assetID] ?? 1

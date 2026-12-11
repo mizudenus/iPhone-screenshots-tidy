@@ -6,21 +6,17 @@ struct SearchView: View {
     var body: some View {
         NavigationStack {
             Group {
-                if !trimmedQuery.isEmpty && !model.searchResults.isEmpty {
+                if trimmedQuery.isEmpty {
+                    searchPrompt
+                } else if model.searchFailed {
+                    searchFailure
+                } else if !model.searchResults.isEmpty {
                     resultsList
-                } else if !trimmedQuery.isEmpty && !model.isSearching {
-                    ContentUnavailableView {
-                        Label("No text matches", systemImage: "text.magnifyingglass")
-                    } description: {
-                        Text(
-                            "If you can see this text in a screenshot, open Library and re-index that screenshot. Apple Photos text search is not used here."
-                        )
-                    }
                 } else if model.isSearching {
                     ProgressView("Searching indexed text…")
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
-                    searchPrompt
+                    noMatches
                 }
             }
             .navigationTitle("Search")
@@ -65,6 +61,41 @@ struct SearchView: View {
             }
         }
         .listStyle(.plain)
+    }
+
+    private var noMatches: some View {
+        ContentUnavailableView {
+            Label("No text matches", systemImage: "text.magnifyingglass")
+        } description: {
+            Text(
+                "If you can see this text in a screenshot, open Library and re-index that screenshot. Apple Photos text search is not used here."
+            )
+        }
+        .accessibilityIdentifier("search.state.noResults")
+    }
+
+    /// S5: a read failure is not emptiness. No error string, query, or filename is shown.
+    private var searchFailure: some View {
+        VStack(spacing: 0) {
+            ContentUnavailableView {
+                Label("Search is unavailable", systemImage: "exclamationmark.magnifyingglass")
+            } description: {
+                Text("The on-device index couldn’t be read. Your screenshots and text are unchanged.")
+            } actions: {
+                Button("Try Again") {
+                    model.search(model.query)
+                }
+                .buttonStyle(.borderedProminent)
+                .accessibilityIdentifier("search.retry")
+            }
+
+            Text("Search runs locally; nothing was uploaded.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .padding(.bottom, 24)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .accessibilityIdentifier("search.state.error")
     }
 
     private var searchPrompt: some View {
@@ -114,12 +145,15 @@ private struct SearchResultRow: View {
         HStack(spacing: 12) {
             AssetThumbnail(assetID: hit.assetID, size: CGSize(width: 52, height: 72))
                 .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 4) {
-                Text(hit.filename)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                if let dateText {
+                    Text(dateText)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
                 highlighted(hit.snippet, query: query)
                     .font(.subheadline)
                     .lineLimit(3)
@@ -131,23 +165,88 @@ private struct SearchResultRow: View {
             }
         }
         .padding(.vertical, 3)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(accessibilityLabel)
+        .accessibilityIdentifier("search.resultRow")
     }
 
-    private func highlighted(_ text: String, query: String) -> Text {
-        let term = query
-            .split(whereSeparator: { $0.isWhitespace })
-            .first
-            .map(String.init) ?? query
-        guard !term.isEmpty,
-              let range = text.range(
-                of: term,
-                options: [.caseInsensitive, .diacriticInsensitive]
-              ) else {
-            return Text(text)
+    /// User-meaningful creation date. No filename is ever shown or announced.
+    private var dateText: String? {
+        hit.createdAt?.formatted(.dateTime.day().month(.abbreviated).year())
+    }
+
+    private var accessibilityLabel: String {
+        var label = "Match in screenshot"
+        if let createdAt = hit.createdAt {
+            label += ", " + createdAt.formatted(.dateTime.day().month(.wide).year())
         }
-        return Text(text[..<range.lowerBound])
-            + Text(text[range]).bold().foregroundColor(.accentColor)
-            + Text(text[range.upperBound...])
+        label += ". " + hit.snippet
+        if hit.matchCount > 1 {
+            label += ". \(hit.matchCount) matching lines"
+        }
+        return label + ". Double-tap to open."
+    }
+
+    /// Highlights every occurrence of every whitespace-separated query token,
+    /// case- and diacritic-insensitively, including prefix matches.
+    private func highlighted(_ text: String, query: String) -> Text {
+        let tokens = query
+            .split(whereSeparator: { $0.isWhitespace })
+            .map(String.init)
+            .filter { !$0.isEmpty }
+        guard !tokens.isEmpty else { return Text(text) }
+
+        let source = text as NSString
+        var matches: [NSRange] = []
+        for token in tokens {
+            var searchRange = NSRange(location: 0, length: source.length)
+            while searchRange.length > 0 {
+                let found = source.range(
+                    of: token,
+                    options: [.caseInsensitive, .diacriticInsensitive],
+                    range: searchRange
+                )
+                guard found.location != NSNotFound else { break }
+                matches.append(found)
+                let next = found.location + max(found.length, 1)
+                searchRange = NSRange(location: next, length: source.length - next)
+            }
+        }
+        guard !matches.isEmpty else { return Text(text) }
+
+        matches.sort { $0.location < $1.location }
+        var merged: [NSRange] = []
+        for match in matches {
+            if let last = merged.last, match.location <= last.location + last.length {
+                let end = max(last.location + last.length, match.location + match.length)
+                merged[merged.count - 1] = NSRange(
+                    location: last.location, length: end - last.location
+                )
+            } else {
+                merged.append(match)
+            }
+        }
+
+        var result = Text("")
+        var cursor = 0
+        for match in merged {
+            if match.location > cursor {
+                result = result + Text(
+                    source.substring(
+                        with: NSRange(location: cursor, length: match.location - cursor)
+                    )
+                )
+            }
+            result = result + Text(source.substring(with: match))
+                .fontWeight(.semibold)
+                .underline()
+                .foregroundColor(.accentColor)
+            cursor = match.location + match.length
+        }
+        if cursor < source.length {
+            result = result + Text(source.substring(from: cursor))
+        }
+        return result
     }
 }
 

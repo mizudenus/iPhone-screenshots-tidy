@@ -53,7 +53,6 @@ struct OCRLine: Identifiable, Equatable {
 
 struct SearchHit: Identifiable, Equatable {
     let assetID: String
-    let filename: String
     let createdAt: Date?
     let snippet: String
     let matchCount: Int

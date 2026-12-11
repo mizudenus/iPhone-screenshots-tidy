@@ -25,6 +25,9 @@ final class AppModel: ObservableObject {
     @Published var searchResults: [SearchHit] = []
     @Published var query = ""
     @Published var isSearching = false
+    /// True when the last search could not read the on-device index.
+    /// Message-free on purpose: the UI never shows the thrown error or the query.
+    @Published var searchFailed = false
     @Published var bannerError: String?
 
     private let database: VaultDatabase?
@@ -106,24 +109,37 @@ final class AppModel: ObservableObject {
     func search(_ query: String) {
         searchTask?.cancel()
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, let database else {
+        guard !trimmed.isEmpty else {
             searchResults = []
             isSearching = false
+            searchFailed = false
+            return
+        }
+        guard let database else {
+            // A database that failed to open leaves every query in the failure state.
+            searchResults = []
+            isSearching = false
+            searchFailed = true
             return
         }
 
         isSearching = true
+        searchFailed = false
         searchTask = Task { [weak self] in
             let hits: [SearchHit]
+            let failed: Bool
             do {
                 hits = try await Task.detached(priority: .userInitiated) {
                     try database.search(trimmed)
                 }.value
+                failed = false
             } catch {
                 hits = []
+                failed = true
             }
             guard !Task.isCancelled, let self else { return }
             self.searchResults = hits
+            self.searchFailed = failed
             self.isSearching = false
         }
     }
