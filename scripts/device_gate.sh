@@ -129,6 +129,19 @@ if ! xcrun devicectl --quiet device install app --device "$DEVICE_ID" "$APP" >>"
 fi
 say "install: OK"
 
+# Remember any gate.json left from an earlier run; the collected report must be
+# strictly newer, so a stale file can never pass as this run's evidence.
+PREV_DATE=""
+if xcrun devicectl --quiet device copy from --device "$DEVICE_ID" \
+      --domain-type appDataContainer --domain-identifier "$BUNDLE" \
+      --source Documents/gate.json --destination "$TMP/prev-gate.json" >>"$RAW" 2>&1; then
+  PREV_DATE=$("$PY" -c 'import json, sys
+try:
+    print(json.load(open(sys.argv[1])).get("date", ""))
+except Exception:
+    print("")' "$TMP/prev-gate.json")
+fi
+
 START_ISO=$("$PY" -c 'import datetime as d;print(d.datetime.now(d.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))')
 say "== launch (gate arguments) =="
 LAUNCH_ARGS=(-gate -gate-timeout "$GATE_TIMEOUT" -scan-limit "$COUNT" \
@@ -152,16 +165,18 @@ while [ "$(date +%s)" -lt "$DEADLINE" ]; do
         --domain-type appDataContainer --domain-identifier "$BUNDLE" \
         --source Documents/gate.json --destination "$TMP/gate.json" >>"$RAW" 2>&1 \
      && [ -s "$TMP/gate.json" ]; then
-    if "$PY" - "$TMP/gate.json" "$START_ISO" <<'PY'
+    if "$PY" - "$TMP/gate.json" "$START_ISO" "$PREV_DATE" <<'PY'
 import datetime as dt, json, sys
-gate, start = sys.argv[1], sys.argv[2]
+gate, start, prev = sys.argv[1], sys.argv[2], sys.argv[3]
 try:
     d = json.load(open(gate))
     t = dt.datetime.strptime(d["date"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)
     s = dt.datetime.strptime(start, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)
 except Exception:
     sys.exit(1)
-sys.exit(0 if t >= s - dt.timedelta(minutes=2) else 1)
+if prev and d["date"] <= prev:
+    sys.exit(1)
+sys.exit(0 if t >= s - dt.timedelta(seconds=15) else 1)
 PY
     then
       cp "$TMP/gate.json" "$OUT/gate.json"

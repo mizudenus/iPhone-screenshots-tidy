@@ -10,3 +10,4 @@ samples-smoke/
 .worktrees/
 .locks/
 .scratch/
+.qoder/
