@@ -2,10 +2,9 @@ import SwiftUI
 
 struct RootView: View {
     @EnvironmentObject private var model: AppModel
-    @State private var selection = 0
 
     var body: some View {
-        TabView(selection: $selection) {
+        TabView(selection: $model.selectedTab) {
             LibraryView()
                 .tag(0)
                 .tabItem { Label("Library", systemImage: "photo.on.rectangle") }
@@ -53,7 +52,7 @@ struct RootView: View {
             ["duolingo", "streak", "XP", "olingo", "翻译"]
         )
 
-        selection = 1
+        model.selectedTab = 1
         try? await Task.sleep(nanoseconds: 1_500_000_000)
         writeGateReport(latency: latency)
     }
@@ -88,7 +87,7 @@ struct RootView: View {
     }
 
     private func writeGateReport(latency: [String: [String: Double]]) {
-        let info: [String: Any] = [
+        var info: [String: Any] = [
             "date": ISO8601DateFormatter().string(from: Date()),
             "scanState": scanStateName(model.scanState),
             "authorization": Int(model.authorization.rawValue),
@@ -101,6 +100,10 @@ struct RootView: View {
             "searchHits": model.searchResults.count,
             "latencyMs": latency,
         ]
+        // Boolean only: proves the backup exclusion ran, without exposing any path.
+        if let backupExcluded = model.backupExcluded {
+            info["backupExcluded"] = backupExcluded
+        }
         guard let data = try? JSONSerialization.data(
             withJSONObject: info, options: [.prettyPrinted, .sortedKeys]
         ) else { return }

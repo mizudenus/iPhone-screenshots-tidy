@@ -25,9 +25,13 @@ final class AppModel: ObservableObject {
     @Published var searchResults: [SearchHit] = []
     @Published var query = ""
     @Published var isSearching = false
+    /// True only once a search has run for 150 ms without finishing (S1).
+    @Published var showsSearchProgress = false
     /// True when the last search could not read the on-device index.
     /// Message-free on purpose: the UI never shows the thrown error or the query.
     @Published var searchFailed = false
+    /// Bound to the root TabView; used by Search's Open Library / View scan actions.
+    @Published var selectedTab = 0
     @Published var bannerError: String?
 
     private let database: VaultDatabase?
@@ -38,6 +42,7 @@ final class AppModel: ObservableObject {
     private let ocrConcurrency = max(1, AppModel.intArgument(after: "-ocr-concurrency") ?? 3)
     private var scanTask: Task<Void, Never>?
     private var searchTask: Task<Void, Never>?
+    private var searchProgressTask: Task<Void, Never>?
 
     private static func intArgument(after flag: String) -> Int? {
         let args = ProcessInfo.processInfo.arguments
@@ -108,11 +113,13 @@ final class AppModel: ObservableObject {
 
     func search(_ query: String) {
         searchTask?.cancel()
+        searchProgressTask?.cancel()
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             searchResults = []
             isSearching = false
             searchFailed = false
+            showsSearchProgress = false
             return
         }
         guard let database else {
@@ -120,11 +127,21 @@ final class AppModel: ObservableObject {
             searchResults = []
             isSearching = false
             searchFailed = true
+            showsSearchProgress = false
             return
         }
 
         isSearching = true
         searchFailed = false
+        showsSearchProgress = false
+
+        // S1: do not flash a spinner for searches that finish quickly.
+        searchProgressTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            guard !Task.isCancelled, let self, self.isSearching else { return }
+            self.showsSearchProgress = true
+        }
+
         searchTask = Task { [weak self] in
             let hits: [SearchHit]
             let failed: Bool
@@ -138,10 +155,17 @@ final class AppModel: ObservableObject {
                 failed = true
             }
             guard !Task.isCancelled, let self else { return }
+            self.searchProgressTask?.cancel()
+            self.showsSearchProgress = false
             self.searchResults = hits
             self.searchFailed = failed
             self.isSearching = false
         }
+    }
+
+    /// Non-PII boolean for DEBUG gate evidence; nil when no default path is used.
+    var backupExcluded: Bool? {
+        database?.backupExcluded
     }
 
     func asset(id: String) -> VaultAsset? {
