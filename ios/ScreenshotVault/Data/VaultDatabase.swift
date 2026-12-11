@@ -21,10 +21,20 @@ final class VaultDatabase: @unchecked Sendable {
                 for: .applicationSupportDirectory,
                 in: .userDomainMask
             )[0].appendingPathComponent("ScreenshotVault", isDirectory: true)
-            try FileManager.default.createDirectory(
-                at: base,
-                withIntermediateDirectories: true
-            )
+            do {
+                try FileManager.default.createDirectory(
+                    at: base,
+                    withIntermediateDirectories: true
+                )
+                // The OCR index holds filenames and local PhotoKit identifiers.
+                // Keep it out of iCloud/iTunes backup; never copy it off-device.
+                var excludedBase = base
+                var values = URLResourceValues()
+                values.isExcludedFromBackup = true
+                try excludedBase.setResourceValues(values)
+            } catch {
+                throw DatabaseError(message: "Cannot prepare the local index.")
+            }
             databaseURL = base.appendingPathComponent("vault.sqlite")
         }
 
@@ -32,7 +42,7 @@ final class VaultDatabase: @unchecked Sendable {
         let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX
         guard sqlite3_open_v2(databaseURL.path, &opened, flags, nil) == SQLITE_OK,
               let opened else {
-            throw DatabaseError(message: "Cannot open database at \(databaseURL.path)")
+            throw DatabaseError(message: "Cannot open the local index.")
         }
         handle = opened
 

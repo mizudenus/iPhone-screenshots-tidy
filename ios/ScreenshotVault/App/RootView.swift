@@ -75,10 +75,22 @@ struct RootView: View {
         }
     }
 
+    /// Stable case name for gate evidence: never the associated message text.
+    private func scanStateName(_ state: AppModel.ScanState) -> String {
+        switch state {
+        case .idle: "idle"
+        case .requestingAccess: "requestingAccess"
+        case .enumerating: "enumerating"
+        case .indexing: "indexing"
+        case .finished: "finished"
+        case .failed: "failed"
+        }
+    }
+
     private func writeGateReport(latency: [String: [String: Double]]) {
         let info: [String: Any] = [
             "date": ISO8601DateFormatter().string(from: Date()),
-            "scanState": String(describing: model.scanState),
+            "scanState": scanStateName(model.scanState),
             "authorization": Int(model.authorization.rawValue),
             "total": model.stats.total,
             "indexed": model.stats.indexed,
