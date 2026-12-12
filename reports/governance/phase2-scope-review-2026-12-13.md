@@ -181,3 +181,126 @@ change to permissions, network APIs, Photos mutation, telemetry, export, or enti
 voids this review and requires re-review.
 
 — Sentinel
+
+---
+
+## Addendum — Stage B1 data layer (2026-12-13)
+
+- **Baseline:** `agent/sentinel` at `fe0436e` (Stage B1 merge; `main` merged first).
+- **Verdict:** **APPROVED WITH CONDITIONS** for the data layer. Stage C UI work may start,
+  but correction UI/card/export acceptance is gated by the conditions below.
+- **Method:** static source audit plus the synthetic data-layer harness. No device run, no
+  user database or screenshot opened. Harness: `ios/Harness/run.sh` exit 0, 116 checks
+  passed, 0 failed; fixtures are synthetic and the temporary database is deleted.
+
+### Ruling 1 — `card.asset_id` as the internal PhotoKit identifier
+
+**ACCEPTABLE WITH CONDITIONS.** This is a local-only key in the same backup-excluded vault
+database, and the app already stores PhotoKit local identifiers for the `asset` table. Cards
+must outlive the screenshot, so a plain text reference without a cascading foreign key is the
+right shape. It is not a display identifier and must never become one. No alternative opaque
+UUID-plus-mapping table is required; that would add a second local identifier store without
+removing the need for the PhotoKit reference.
+
+Binding conditions:
+
+- **C-CARD-1 — Internal only.** `card.asset_id` / `CaptureCard.assetID` must never appear in
+  UI text, accessibility labels, file names, error messages, logs, crash reports, analytics,
+  gate evidence, tracked reports, `fields_json`, or export output. Do not use it as a `View.id`,
+  `Identifiable` identifier, or `String(describing:)` target. The display identity is the card
+  UUID and the source date.
+- **C-CARD-2 — Export allowlist.** The Markdown/JSON writer must build from explicit card
+  fields, source date, and snapshotted source-app label. It must never encode `CaptureCard` or
+  query the asset by `assetID`. CF-16 must include an assertion that the exported bytes do not
+  contain the source asset identifier.
+- **C-CARD-3 — Stale cards degrade safely.** After Phase 4 deletes a screenshot, a card must
+  still open and export from its snapshot. A missing asset may remove the thumbnail, but must
+  not produce an error containing the identifier, a filename, or a path.
+- **C-CARD-4 — No sync, no backup, no card indexing.** The card table, including `asset_id`,
+  stays in the excluded vault and is not synced, backed up, FTS-indexed, or added to gate
+  evidence. Card search remains a Phase 3 decision.
+- **C-CARD-5 — Correct the comments.** `ios/ScreenshotVault/Data/Card.swift:63-65` and the
+  `card` schema comment at `ios/ScreenshotVault/Data/VaultDatabase.swift:985-988` claim no
+  PhotoKit identifiers are stored, but `asset_id` is one. Reword to "the PhotoKit identifier
+  is stored internally only" so future code does not rely on a false invariant.
+
+### Ruling 2 — per-asset correction now, per-app propagation before Stage C
+
+**CONFIRMED WITH AMENDMENT.** Per-asset `source_override` is accepted as the Stage B1
+data-layer primitive. It wins over the heuristic (`SourceAppLabel.effective` checks override
+first), and the harness proves it survives `markIndexed`, `resetForRetry`, and relaunch. A
+full per-app policy is not required before UI code starts, but it is required before the
+correction UI is accepted.
+
+Binding amendments:
+
+- **C-SRC-5 — Add the per-app table before correction UI acceptance.** Add a small on-device
+  table keyed by the normalized heuristic app label (not arbitrary free text), with the
+  user-confirmed label and timestamp. It stays in the backup-excluded vault, never appears in
+  gate evidence/export/logs, and no installed-app list leaves the device. Empty/`unknown`
+  guesses cannot seed a rule.
+- **Precedence:** per-app user-confirmed label over per-asset override over heuristic. The
+  per-asset override remains the fallback when no per-app rule matches. A saved card must
+  snapshot the effective label at capture, so a later per-app change never rewrites the card;
+  the UI must show provenance ("set by you for this app" vs "set by you for this screenshot")
+  and offer **Update source app** rather than silently changing a saved card.
+- **Debug reset:** if the DEBUG whole-vault reset is kept, it must clear the per-app rules too
+  for deterministic gate runs. It must remain unreachable from Release and from any user UI.
+
+### Ruling 3 — additional Stage C conditions
+
+These are binding on the review queue, capture sheet, card screen, and share-sheet export, in
+addition to C-EXPORT-1…7 and C-SRC-1…4:
+
+- **C-UI-1 — Decisions are labels only.** Keep/review/discard never deletes, archives, hides,
+  moves, or mutates a PhotoKit asset. No trash/swipe-to-delete affordance. The review queue
+  may show aggregate counts; no per-asset content in gate evidence.
+- **C-UI-2 — No score theater or text leakage.** `usefulness_score` is never shown as a
+  number or percentage; only the band and one closed-vocabulary reason. Reasons never
+  interpolate OCR text, entities, or filenames, and never enter gate evidence/logs.
+- **C-UI-3 — Capture is user-authored.** The capture sheet writes only the `CardKind`
+  allowlist; unknown fields are rejected; no auto-save, auto-capture, or background capture.
+  Fields/body stay on-device until the user opens the share sheet.
+- **C-UI-4 — No image bytes in cards.** The card screen may request the existing thumbnail on
+  demand; no image/thumbnail is stored in `card`, `fields_json`, exports, or reports. Deleting
+  a card touches only that card row.
+- **C-UI-5 — Source snapshot on the card.** Before export is accepted, the card must persist
+  the source-app label/band/corrected state at capture time (and keep the source date). Export
+  reads that snapshot, not the live asset row, so `asset_id` is not needed at export time.
+- **C-UI-6 — Evidence hygiene.** Do not add `source_override`, `asset_decision`,
+  `usefulness_score`, `usefulness_reason`, card fields, or `asset_id` to gate JSON or tracked
+  reports. Any Stage C gate screenshot showing card/queue UI must use synthetic fixtures.
+- **C-UI-7 — No new access.** Stage C adds no permission, entitlement, background mode,
+  network API, analytics, or third-party SDK. The share sheet remains the only egress; C-EXPORT
+  conditions continue to apply. Any change to these surfaces voids this review.
+
+### Evidence checked
+
+- Schema: `asset_decision` and `card` tables at `VaultDatabase.swift:977-1002`; `card.asset_id`
+  is intentionally not a foreign key; `asset_decision.asset_id` cascades. Production vault
+  path remains `VaultDatabase()` at `AppModel.swift:177`; same backup-excluded directory.
+- Correction persistence: `source_override` columns at `VaultDatabase.swift:1030-1031`;
+  `markIndexed` does not touch them (`:147-149`); `resetForRetry` clears only the heuristic
+  (`:324-333`); `sourceLabel` checks override first (`:427-440`).
+- Decisions: `asset_decision` label table and `decisionCounts` aggregate at `:977-981` and
+  `:499-519`; no PhotoKit mutation.
+- Usefulness: pure scorer at `UsefulnessScorer.swift`; closed reason vocabulary and no OCR
+  text in reasons; `AppModel.swift:623-658` runs it over stored lines only.
+- No new permissions/network: one distinct Photos usage key (two build-configuration
+  occurrences), zero add-usage, zero entitlements, zero background modes, zero
+  Network/CloudKit/AdSupport frameworks; new files import `Foundation` only.
+- No UI/gate read path: Swift search finds no `CaptureCard`/`ReviewDecision`/card API use in
+  `Features/` or `RootView.swift`; in the app target, the only `print` is the fixed GATE_JSON
+  line.
+- Harness: synthetic fixtures, temporary DB under the system temp directory, cleanup deferred;
+  output only pass/fail counts and closed-vocabulary reasons/scores.
+
+### Residual risks
+
+- Per-app propagation is not implemented; C-SRC-5 gates the correction UI.
+- Cards do not yet snapshot the source-app label; C-UI-5 gates export acceptance.
+- The data-layer harness does not exercise a real index or device gate; C-UI-6 requires the
+  post-B1 evidence run.
+- W1/W4 remain open from prior audits.
+
+— Sentinel
