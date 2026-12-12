@@ -135,16 +135,28 @@ struct ReviewItemView: View {
                 .accessibilityIdentifier("review.capture")
 
                 if let savedCard {
-                    Label(
-                        "Card saved. The screenshot is still in Photos.",
-                        systemImage: "checkmark.circle"
+                    HStack(alignment: .center, spacing: 12) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .foregroundStyle(.green)
+                        Text("Card saved. The screenshot is still in Photos.")
+                            .font(.subheadline)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 0)
+                        NavigationLink {
+                            CardScreenView(cardID: savedCard.id)
+                        } label: {
+                            Text("View card")
+                                .font(.subheadline.weight(.semibold))
+                        }
+                        .frame(minHeight: 44)
+                    }
+                    .padding(12)
+                    .background(
+                        Color(.secondarySystemGroupedBackground),
+                        in: RoundedRectangle(cornerRadius: 12)
                     )
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+                    .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("capture.saved.banner")
-                    .accessibilityLabel(
-                        "Card saved. The screenshot is still in Photos."
-                    )
                     .id(savedCard.id)
                 }
 

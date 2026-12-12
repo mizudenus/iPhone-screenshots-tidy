@@ -191,7 +191,9 @@ final class AppModel: ObservableObject {
             database = try VaultDatabase()
         } catch {
             database = nil
-            bannerError = "Database could not be opened: \(error.localizedDescription)"
+            // CF-20: fixed copy only. A localizedDescription can carry a path
+            // or filename, so it is never stored for display.
+            bannerError = "The vault couldn't be opened."
         }
         updateDiskSpace()
         refresh()
@@ -633,7 +635,8 @@ final class AppModel: ObservableObject {
         do {
             try database.register(metas)
         } catch {
-            scanState = .failed("Could not register screenshots: \(error.localizedDescription)")
+            // CF-20: fixed copy; an error string can carry a path or filename.
+            scanState = .failed("Could not register screenshots. Nothing was lost. Try again.")
             return
         }
         refresh()
@@ -642,7 +645,7 @@ final class AppModel: ObservableObject {
         do {
             ids = try database.pendingIDs(limit: scanLimit)
         } catch {
-            scanState = .failed("Could not read the work queue: \(error.localizedDescription)")
+            scanState = .failed("Could not read the work queue. Nothing was lost. Try again.")
             return
         }
 

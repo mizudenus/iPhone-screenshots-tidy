@@ -73,6 +73,54 @@ do {
         .none
     )
 
+    // MARK: Correction category scope caption (Nova §8 ruling)
+
+    checkEqual(
+        "scope Duolingo name",
+        SourceAppDisplay.categoryName(forGuess: "duolingo"), "Duolingo"
+    )
+    checkEqual(
+        "scope Receipts name",
+        SourceAppDisplay.categoryName(forGuess: "receipt"), "Receipts"
+    )
+    checkEqual(
+        "scope Messages name",
+        SourceAppDisplay.categoryName(forGuess: "chat"), "Messages"
+    )
+    checkEqual(
+        "scope Settings name",
+        SourceAppDisplay.categoryName(forGuess: "settings"), "Settings"
+    )
+    checkEqual(
+        "scope Articles name",
+        SourceAppDisplay.categoryName(forGuess: "article"), "Articles"
+    )
+    check(
+        "scope unknown has no category",
+        SourceAppDisplay.categoryName(forGuess: "unknown") == nil
+    )
+    check("scope empty has no category", SourceAppDisplay.categoryName(forGuess: "") == nil)
+    check("scope nil has no category", SourceAppDisplay.categoryName(forGuess: nil) == nil)
+    checkEqual(
+        "scope trims input",
+        SourceAppDisplay.categoryName(forGuess: "  receipt "), "Receipts"
+    )
+    checkEqual(
+        "scope caption exact",
+        SourceAppDisplay.categoryScopeSentence(category: "Receipts"),
+        "Your choice applies to all Receipts screenshots, not just this one."
+    )
+    checkEqual(
+        "scope clears caption exact",
+        SourceAppDisplay.categoryScopeClearsSentence(category: "Messages"),
+        "Use the guess also clears it for all Messages screenshots."
+    )
+    let chatScope = SourceAppDisplay.categoryScopeSentence(
+        category: SourceAppDisplay.categoryName(forGuess: "chat") ?? ""
+    )
+    check("scope uses display name", chatScope.contains("all Messages screenshots"))
+    check("scope avoids internal key", !chatScope.lowercased().contains("chat"))
+
     // MARK: Source correction survives re-index and retry (C-ENTITY-2/C-SRC-3)
 
     var label = try database.sourceLabel(assetID: assetA)

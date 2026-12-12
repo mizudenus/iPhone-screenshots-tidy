@@ -46,6 +46,31 @@ enum SourceAppDisplay {
         default: raw
         }
     }
+
+    /// The category a correction applies to, as display copy (Nova §8 ruling).
+    /// Returns nil for an unknown or empty category so the sheet never invents
+    /// a scope; internal keys never reach the screen.
+    static func categoryName(forGuess raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty,
+              trimmed != SourceAppGuess.unknown.rawValue else {
+            return nil
+        }
+        return name(forGuess: trimmed)
+    }
+
+    /// Exact category-scope caption shown with the correction actions. It uses
+    /// display names only: choosing "Amazon" in Receipts still reads "all
+    /// Receipts screenshots".
+    static func categoryScopeSentence(category: String) -> String {
+        "Your choice applies to all \(category) screenshots, not just this one."
+    }
+
+    /// The scope applies to Use the guess too: clearing reverts the whole
+    /// category, not only this screenshot.
+    static func categoryScopeClearsSentence(category: String) -> String {
+        "Use the guess also clears it for all \(category) screenshots."
+    }
 }
 
 /// Effective source-app label for one screenshot.

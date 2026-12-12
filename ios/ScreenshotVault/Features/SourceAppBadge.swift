@@ -85,7 +85,11 @@ struct SourceAppCorrectionSheet: View {
     @State private var errorMessage: String?
 
     private var label: SourceAppLabel { model.sourceLabel(assetID: assetID) ?? .none }
-    private var canSeedRule: Bool { model.sourceGuess(assetID: assetID) != nil }
+    private var canSeedRule: Bool { category != nil }
+    /// The heuristic category this correction applies to, as display copy.
+    private var category: String? {
+        SourceAppDisplay.categoryName(forGuess: model.sourceGuess(assetID: assetID))
+    }
 
     var body: some View {
         NavigationStack {
@@ -99,13 +103,17 @@ struct SourceAppCorrectionSheet: View {
                             .foregroundStyle(.secondary)
                     }
 
-                    if let app = label.app {
+                    if label.app != nil {
                         SourceAppBadge(label: label)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .accessibilityHidden(true)
-                        Text(provenanceLine(app))
+                        Text(provenanceLine())
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                    }
+
+                    if let category {
+                        categoryScope(categoryName: category)
                     }
 
                     VStack(spacing: 10) {
@@ -134,7 +142,7 @@ struct SourceAppCorrectionSheet: View {
 
                     if savedNote {
                         Label(
-                            "Future guesses for this app will use your choice.",
+                            category.map { "Saved for all \($0) screenshots." } ?? "Saved.",
                             systemImage: "checkmark.circle"
                         )
                         .font(.footnote)
@@ -170,10 +178,11 @@ struct SourceAppCorrectionSheet: View {
         }
     }
 
-    private func provenanceLine(_ app: String) -> String {
+    private func provenanceLine() -> String {
         switch label.scope {
         case .perApp:
-            return "Set by you for this app."
+            return category.map { "Set by you for all \($0) screenshots." }
+                ?? "Set by you for this category."
         case .perAsset:
             return "Set by you for this screenshot."
         case .heuristic:
@@ -181,6 +190,31 @@ struct SourceAppCorrectionSheet: View {
                 ? "An automatic guess. You can change it."
                 : "A weak automatic guess. You can change it."
         }
+    }
+
+    /// Nova §8: the sheet states the category scope with the actions, before a
+    /// choice is made, so "this screenshot only" is never implied. The clearing
+    /// sentence appears only while Use the guess is offered, because that
+    /// action reverts the whole category too.
+    private func categoryScope(categoryName: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(SourceAppDisplay.categoryScopeSentence(category: categoryName))
+                .foregroundStyle(.primary)
+            if label.corrected {
+                Text(SourceAppDisplay.categoryScopeClearsSentence(category: categoryName))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .font(.footnote)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .background(
+            Color(.secondarySystemGroupedBackground),
+            in: RoundedRectangle(cornerRadius: 10)
+        )
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("sourceapp.scope")
     }
 
     private func actionButton(
