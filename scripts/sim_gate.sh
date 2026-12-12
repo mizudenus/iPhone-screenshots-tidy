@@ -80,11 +80,11 @@ for _ in $(seq 1 150); do
 done
 if [ ! -f "$DATA/Documents/gate.json" ]; then
   echo "error: gate.json did not appear within 300s; app may still be scanning" >&2
-  xcrun simctl io "$UDID" screenshot "$OUT/app-screenshot.png" || true
+  xcrun simctl io "$UDID" screenshot "$OUT/app-screenshot.png" 2>&1 | redact || true
   exit 1
 fi
 sleep 2
-xcrun simctl io "$UDID" screenshot "$OUT/app-screenshot.png"
+xcrun simctl io "$UDID" screenshot "$OUT/app-screenshot.png" 2>&1 | redact
 cp "$DATA/Documents/gate.json" "$OUT/gate.json" 2>&1 | redact
 cp "$DATA/Library/Application Support/ScreenshotVault/vault.sqlite" "$DBTMP/vault.sqlite" 2>&1 | redact
 cp "$DATA/Library/Application Support/ScreenshotVault/vault.sqlite-wal" "$DBTMP/vault.sqlite-wal" 2>/dev/null || true
