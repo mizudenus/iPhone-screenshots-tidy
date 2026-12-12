@@ -65,7 +65,9 @@ struct RootView: View {
         }
         guard let assetID = model.assets.first?.id else { return }
 
-        if let existing = model.cards(assetID: assetID).first {
+        // Reuse only a card this route created; never surface a user card in
+        // evidence screenshots (C-EXPORT-8).
+        if let existing = model.cards(assetID: assetID).first(where: { $0.title == "Synthetic export card" }) {
             previewCard = PreviewCard(id: existing.id)
             return
         }
