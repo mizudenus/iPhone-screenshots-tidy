@@ -693,6 +693,19 @@ do {
         )
     )
     check("export md ends with newline", md.hasSuffix("\n"))
+    // Body escaping: structural lines are escaped, list items are not (Nova §10.1).
+    checkEqual(
+        "export body escapes thematic break",
+        CardExport.escapedBody("---\n===\n# head\n> quote\n``` fence"),
+        "\\---\n\\===\n\\# head\n\\> quote\n\\``` fence"
+    )
+    checkEqual(
+        "export body keeps list items",
+        CardExport.escapedBody("- item\n1. item\nplain text"),
+        "- item\n1. item\nplain text"
+    )
+    checkEqual("export byte caption one", CardExportDocument(format: .json, filename: "f", text: "x").byteCountText, "1 byte")
+    checkEqual("export byte caption many", CardExportDocument(format: .json, filename: "f", text: "xy").byteCountText, "2 bytes")
     check("export md byte count", markdown.byteCount == md.utf8.count)
     check("export md preview three lines", markdown.previewLines.count == 3)
     check("export md preview skips blanks", markdown.previewLines.first == "# Synthetic receipt")

@@ -149,7 +149,7 @@ struct CardExportSheet: View {
 
     private func byteCaption(_ document: CardExportDocument?) -> String {
         guard let document else { return "—" }
-        return "\(document.byteCount) bytes"
+        return document.byteCountText
     }
 
     private var failurePanel: some View {
