@@ -141,13 +141,19 @@ final class VaultDatabase: @unchecked Sendable {
     }
 
     /// Marks an asset indexed and, in the same transaction, replaces its
-    /// extracted entities and source-app guess. Keeps ingest at two write
-    /// transactions per asset: OCR, then this.
+    /// extracted entities, source-app guess, and usefulness labels. Keeps
+    /// ingest at two write transactions per asset: OCR, then this.
+    ///
+    /// A user-confirmed source-app label (`source_override`) is never touched
+    /// here: uncorrected assets keep following the heuristic guess, corrected
+    /// ones keep their confirmed label (Sentinel C-ENTITY-2/C-SRC-3).
     func markIndexed(
         _ assetID: String,
         entities: [ExtractedEntity] = [],
         sourceGuess: String? = nil,
-        sourceConfidence: Double? = nil
+        sourceConfidence: Double? = nil,
+        usefulnessScore: Double? = nil,
+        usefulnessReason: String? = nil
     ) throws {
         try queue.sync {
             try exec("BEGIN IMMEDIATE")
@@ -179,7 +185,8 @@ final class VaultDatabase: @unchecked Sendable {
                     """
                     UPDATE asset
                     SET state = 'indexed', error = NULL, ocr_at = ?, updated_at = ?,
-                        source_guess = ?, source_confidence = ?
+                        source_guess = ?, source_confidence = ?,
+                        usefulness_score = ?, usefulness_reason = ?
                     WHERE id = ?
                     """
                 )
@@ -197,7 +204,13 @@ final class VaultDatabase: @unchecked Sendable {
                 } else {
                     sqlite3_bind_null(statement, 4)
                 }
-                bind(statement, 5, assetID)
+                bindOptionalDouble(statement, 5, usefulnessScore)
+                if let usefulnessReason {
+                    bind(statement, 6, usefulnessReason)
+                } else {
+                    sqlite3_bind_null(statement, 6)
+                }
+                bind(statement, 7, assetID)
                 guard sqlite3_step(statement) == SQLITE_DONE else { throw lastError() }
 
                 try exec("COMMIT")
@@ -316,6 +329,7 @@ final class VaultDatabase: @unchecked Sendable {
                 UPDATE asset
                 SET state = 'pending', error = NULL, ocr_engine = NULL,
                     ocr_language = NULL, source_guess = NULL, source_confidence = NULL,
+                    usefulness_score = NULL, usefulness_reason = NULL,
                     updated_at = ?
                 WHERE id = ?
                 """
@@ -331,11 +345,18 @@ final class VaultDatabase: @unchecked Sendable {
     /// asset rows to pending. Asset identity rows are kept (PhotoKit local IDs
     /// and filenames survive) so the next scan re-enqueues them. Never touches
     /// Photos.
+    ///
+    /// This is a whole-vault reindex, so derived heuristics (source guess,
+    /// usefulness) and the DEBUG-mutable review decisions are cleared too.
+    /// User-confirmed source labels are also cleared here for deterministic
+    /// gate runs; cards are durable user content and are kept.
     func resetIndex() throws {
         try queue.sync {
             try exec("BEGIN IMMEDIATE")
             do {
-                for table in ["asset_entity", "search_fts", "search_trigram", "ocr_line"] {
+                for table in [
+                    "asset_decision", "asset_entity", "search_fts", "search_trigram", "ocr_line",
+                ] {
                     let statement = try prepare("DELETE FROM \(table)")
                     defer { sqlite3_finalize(statement) }
                     guard sqlite3_step(statement) == SQLITE_DONE else { throw lastError() }
@@ -346,7 +367,9 @@ final class VaultDatabase: @unchecked Sendable {
                     UPDATE asset
                     SET state = 'pending', error = NULL, ocr_engine = NULL,
                         ocr_language = NULL, ocr_at = NULL, source_guess = NULL,
-                        source_confidence = NULL, updated_at = ?
+                        source_confidence = NULL, source_override = NULL,
+                        source_override_at = NULL, usefulness_score = NULL,
+                        usefulness_reason = NULL, updated_at = ?
                     """
                 )
                 defer { sqlite3_finalize(statement) }
@@ -359,6 +382,323 @@ final class VaultDatabase: @unchecked Sendable {
                 throw error
             }
         }
+    }
+
+    // MARK: - Source-app correction
+
+    /// Stores a user-confirmed source-app label for one screenshot. It lives in
+    /// its own columns, so `markIndexed`, `resetForRetry`, and re-indexing only
+    /// ever update the heuristic guess and never overwrite a correction.
+    func setSourceOverride(_ assetID: String, label: String) throws {
+        let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 100 else {
+            throw DatabaseError(message: "That source app name can't be saved.")
+        }
+        try queue.sync {
+            let statement = try prepare(
+                "UPDATE asset SET source_override = ?, source_override_at = ? WHERE id = ?"
+            )
+            defer { sqlite3_finalize(statement) }
+            bind(statement, 1, trimmed)
+            sqlite3_bind_double(statement, 2, Date().timeIntervalSince1970)
+            bind(statement, 3, assetID)
+            guard sqlite3_step(statement) == SQLITE_DONE else { throw lastError() }
+            guard sqlite3_changes(handle) > 0 else {
+                throw DatabaseError(message: "The screenshot could not be found.")
+            }
+        }
+    }
+
+    /// Reverts the asset to the automatic heuristic label.
+    func clearSourceOverride(_ assetID: String) throws {
+        try queue.sync {
+            let statement = try prepare(
+                "UPDATE asset SET source_override = NULL, source_override_at = NULL WHERE id = ?"
+            )
+            defer { sqlite3_finalize(statement) }
+            bind(statement, 1, assetID)
+            guard sqlite3_step(statement) == SQLITE_DONE else { throw lastError() }
+        }
+    }
+
+    /// Effective label plus band. A correction wins and reports `corrected`;
+    /// uncorrected assets report the guess's band. The raw confidence is used
+    /// only to pick the band and is never returned (Sentinel C-SRC-2).
+    func sourceLabel(assetID: String) throws -> SourceAppLabel {
+        try queue.sync {
+            let statement = try prepare(
+                "SELECT source_guess, source_confidence, source_override FROM asset WHERE id = ?"
+            )
+            defer { sqlite3_finalize(statement) }
+            bind(statement, 1, assetID)
+            guard sqlite3_step(statement) == SQLITE_ROW else { return .none }
+            return SourceAppLabel.effective(
+                guess: optionalText(statement, 0),
+                confidence: optionalDouble(statement, 1),
+                override: optionalText(statement, 2)
+            )
+        }
+    }
+
+    // MARK: - Review decisions
+
+    /// Aggregate review-queue counts over indexed screenshots. `undecided` is
+    /// the "Needs review" segment: no label has been chosen yet.
+    struct ReviewQueueCounts: Equatable {
+        var keep = 0
+        var review = 0
+        var discard = 0
+        var undecided = 0
+
+        var indexed: Int { keep + review + discard + undecided }
+    }
+
+    /// Upserts a per-asset review label. Survives re-index, retry,
+    /// `resetForRetry`, and relaunch; only the DEBUG `resetIndex` clears it.
+    func setDecision(_ decision: ReviewDecision, forAsset assetID: String) throws {
+        try queue.sync {
+            let statement = try prepare(
+                """
+                INSERT INTO asset_decision (asset_id, decision, updated_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(asset_id) DO UPDATE SET
+                  decision = excluded.decision,
+                  updated_at = excluded.updated_at
+                """
+            )
+            defer { sqlite3_finalize(statement) }
+            bind(statement, 1, assetID)
+            bind(statement, 2, decision.rawValue)
+            sqlite3_bind_double(statement, 3, Date().timeIntervalSince1970)
+            guard sqlite3_step(statement) == SQLITE_DONE else { throw lastError() }
+        }
+    }
+
+    /// Removes the label so the screenshot returns to "Needs review".
+    func clearDecision(forAsset assetID: String) throws {
+        try queue.sync {
+            let statement = try prepare("DELETE FROM asset_decision WHERE asset_id = ?")
+            defer { sqlite3_finalize(statement) }
+            bind(statement, 1, assetID)
+            guard sqlite3_step(statement) == SQLITE_DONE else { throw lastError() }
+        }
+    }
+
+    func decision(forAsset assetID: String) throws -> ReviewDecision? {
+        try queue.sync {
+            let statement = try prepare(
+                "SELECT decision FROM asset_decision WHERE asset_id = ?"
+            )
+            defer { sqlite3_finalize(statement) }
+            bind(statement, 1, assetID)
+            guard sqlite3_step(statement) == SQLITE_ROW else { return nil }
+            return ReviewDecision(rawValue: text(statement, 0))
+        }
+    }
+
+    func decisionCounts() throws -> ReviewQueueCounts {
+        try queue.sync {
+            let statement = try prepare(
+                """
+                SELECT
+                  SUM(CASE WHEN d.decision = 'keep' THEN 1 ELSE 0 END),
+                  SUM(CASE WHEN d.decision = 'review' THEN 1 ELSE 0 END),
+                  SUM(CASE WHEN d.decision = 'discard' THEN 1 ELSE 0 END),
+                  SUM(CASE WHEN d.decision IS NULL THEN 1 ELSE 0 END)
+                FROM asset a
+                LEFT JOIN asset_decision d ON d.asset_id = a.id
+                WHERE a.state = 'indexed'
+                """
+            )
+            defer { sqlite3_finalize(statement) }
+            var counts = ReviewQueueCounts()
+            if sqlite3_step(statement) == SQLITE_ROW {
+                counts.keep = Int(sqlite3_column_int(statement, 0))
+                counts.review = Int(sqlite3_column_int(statement, 1))
+                counts.discard = Int(sqlite3_column_int(statement, 2))
+                counts.undecided = Int(sqlite3_column_int(statement, 3))
+            }
+            return counts
+        }
+    }
+
+    // MARK: - Capture cards
+
+    /// Saves a new card derived from an existing asset. The source screenshot's
+    /// creation date is snapshotted for display; no image, filename, or local
+    /// identifier is stored. Validation runs before any write.
+    @discardableResult
+    func createCard(
+        assetID: String,
+        kind: CardKind,
+        title: String? = nil,
+        body: String = "",
+        fields: [String: String] = [:]
+    ) throws -> CaptureCard {
+        let prepared = try CardRules.prepare(
+            kind: kind, title: title, body: body, fields: fields
+        )
+        return try queue.sync {
+            let lookup = try prepare("SELECT created_at FROM asset WHERE id = ?")
+            defer { sqlite3_finalize(lookup) }
+            bind(lookup, 1, assetID)
+            guard sqlite3_step(lookup) == SQLITE_ROW else { throw CardError.assetMissing }
+            let sourceDate = date(lookup, 0)
+
+            let id = UUID().uuidString
+            let now = Date().timeIntervalSince1970
+            let statement = try prepare(
+                """
+                INSERT INTO card
+                  (id, asset_id, kind, title, body, fields_json, source_date,
+                   created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """
+            )
+            defer { sqlite3_finalize(statement) }
+            bind(statement, 1, id)
+            bind(statement, 2, assetID)
+            bind(statement, 3, kind.rawValue)
+            bindOptional(statement, 4, prepared.title)
+            bind(statement, 5, prepared.body)
+            bind(statement, 6, try Self.encodeFields(prepared.fields))
+            bindOptionalDouble(statement, 7, sourceDate?.timeIntervalSince1970)
+            sqlite3_bind_double(statement, 8, now)
+            sqlite3_bind_double(statement, 9, now)
+            guard sqlite3_step(statement) == SQLITE_DONE else { throw lastError() }
+
+            return CaptureCard(
+                id: id,
+                assetID: assetID,
+                kind: kind,
+                title: prepared.title,
+                body: prepared.body,
+                fields: prepared.fields,
+                sourceDate: sourceDate,
+                createdAt: Date(timeIntervalSince1970: now),
+                updatedAt: Date(timeIntervalSince1970: now)
+            )
+        }
+    }
+
+    /// Edits a saved card. Kind, source, and creation time never change; only
+    /// text, fields, and `updated_at` move. Deleting a card never touches an asset.
+    func updateCard(
+        id: String,
+        title: String?,
+        body: String,
+        fields: [String: String]
+    ) throws -> CaptureCard {
+        try queue.sync {
+            guard let existing = try cardLocked(id: id) else { throw CardError.cardMissing }
+            let prepared = try CardRules.prepare(
+                kind: existing.kind, title: title, body: body, fields: fields
+            )
+            let statement = try prepare(
+                "UPDATE card SET title = ?, body = ?, fields_json = ?, updated_at = ? WHERE id = ?"
+            )
+            defer { sqlite3_finalize(statement) }
+            bindOptional(statement, 1, prepared.title)
+            bind(statement, 2, prepared.body)
+            bind(statement, 3, try Self.encodeFields(prepared.fields))
+            sqlite3_bind_double(statement, 4, Date().timeIntervalSince1970)
+            bind(statement, 5, id)
+            guard sqlite3_step(statement) == SQLITE_DONE else { throw lastError() }
+            guard let updated = try cardLocked(id: id) else { throw CardError.cardMissing }
+            return updated
+        }
+    }
+
+    /// Deletes a card row only. The screenshot and any decision are untouched.
+    func deleteCard(id: String) throws {
+        try queue.sync {
+            let statement = try prepare("DELETE FROM card WHERE id = ?")
+            defer { sqlite3_finalize(statement) }
+            bind(statement, 1, id)
+            guard sqlite3_step(statement) == SQLITE_DONE else { throw lastError() }
+        }
+    }
+
+    func card(id: String) throws -> CaptureCard? {
+        try queue.sync { try cardLocked(id: id) }
+    }
+
+    /// Cards captured from one screenshot, newest first.
+    func cards(assetID: String) throws -> [CaptureCard] {
+        try queue.sync {
+            let statement = try prepare(
+                """
+                SELECT id, asset_id, kind, title, body, fields_json, source_date,
+                  created_at, updated_at
+                FROM card
+                WHERE asset_id = ?
+                ORDER BY created_at DESC, rowid DESC
+                """
+            )
+            defer { sqlite3_finalize(statement) }
+            bind(statement, 1, assetID)
+            var cards: [CaptureCard] = []
+            while sqlite3_step(statement) == SQLITE_ROW {
+                cards.append(try captureCard(from: statement))
+            }
+            return cards
+        }
+    }
+
+    /// Most recently captured cards across the vault.
+    func recentCards(limit: Int) throws -> [CaptureCard] {
+        try queue.sync {
+            let statement = try prepare(
+                """
+                SELECT id, asset_id, kind, title, body, fields_json, source_date,
+                  created_at, updated_at
+                FROM card
+                ORDER BY created_at DESC, rowid DESC
+                LIMIT ?
+                """
+            )
+            defer { sqlite3_finalize(statement) }
+            sqlite3_bind_int64(statement, 1, Int64(limit))
+            var cards: [CaptureCard] = []
+            while sqlite3_step(statement) == SQLITE_ROW {
+                cards.append(try captureCard(from: statement))
+            }
+            return cards
+        }
+    }
+
+    private func cardLocked(id: String) throws -> CaptureCard? {
+        let statement = try prepare(
+            """
+            SELECT id, asset_id, kind, title, body, fields_json, source_date,
+              created_at, updated_at
+            FROM card
+            WHERE id = ?
+            """
+        )
+        defer { sqlite3_finalize(statement) }
+        bind(statement, 1, id)
+        guard sqlite3_step(statement) == SQLITE_ROW else { return nil }
+        return try captureCard(from: statement)
+    }
+
+    private func captureCard(from statement: OpaquePointer) throws -> CaptureCard {
+        guard let kind = CardKind(rawValue: text(statement, 2)),
+              let createdAt = date(statement, 7),
+              let updatedAt = date(statement, 8) else {
+            throw DatabaseError(message: "A card could not be read.")
+        }
+        return CaptureCard(
+            id: text(statement, 0),
+            assetID: text(statement, 1),
+            kind: kind,
+            title: optionalText(statement, 3),
+            body: text(statement, 4),
+            fields: try Self.decodeFields(text(statement, 5)),
+            sourceDate: date(statement, 6),
+            createdAt: createdAt,
+            updatedAt: updatedAt
+        )
     }
 
     // MARK: - Reading
@@ -634,6 +974,33 @@ final class VaultDatabase: @unchecked Sendable {
             CREATE INDEX IF NOT EXISTS idx_asset_entity_asset ON asset_entity(asset_id);
             CREATE INDEX IF NOT EXISTS idx_asset_entity_kind ON asset_entity(kind, value);
 
+            -- Per-asset review label (spec §6.3). A decision is a label only;
+            -- no code path deletes a screenshot because of it.
+            CREATE TABLE IF NOT EXISTS asset_decision (
+              asset_id TEXT PRIMARY KEY REFERENCES asset(id) ON DELETE CASCADE,
+              decision TEXT NOT NULL,
+              updated_at REAL NOT NULL
+            );
+
+            -- Capture cards (spec §5). asset_id is a plain text reference, NOT a
+            -- cascading foreign key: a card must outlive its screenshot. No
+            -- images, thumbnails, filenames, paths, or PhotoKit identifiers are
+            -- stored here (Sentinel D3/C-EXPORT-4).
+            CREATE TABLE IF NOT EXISTS card (
+              id TEXT PRIMARY KEY,
+              asset_id TEXT NOT NULL,
+              kind TEXT NOT NULL,
+              title TEXT,
+              body TEXT NOT NULL DEFAULT '',
+              fields_json TEXT NOT NULL DEFAULT '{}',
+              source_date REAL,
+              created_at REAL NOT NULL,
+              updated_at REAL NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_card_asset ON card(asset_id);
+            CREATE INDEX IF NOT EXISTS idx_card_updated ON card(updated_at DESC);
+
             CREATE VIRTUAL TABLE IF NOT EXISTS search_fts USING fts5(
               text,
               asset_id UNINDEXED,
@@ -657,6 +1024,15 @@ final class VaultDatabase: @unchecked Sendable {
         // in place; both columns stay nullable for assets never classified.
         try ensureColumn(table: "asset", column: "source_guess", definition: "TEXT")
         try ensureColumn(table: "asset", column: "source_confidence", definition: "REAL")
+
+        // User-confirmed source-app label, stored apart from the heuristic so a
+        // re-index can never overwrite a correction (Sentinel C-ENTITY-2).
+        try ensureColumn(table: "asset", column: "source_override", definition: "TEXT")
+        try ensureColumn(table: "asset", column: "source_override_at", definition: "REAL")
+
+        // Usefulness v1 output: one score and one closed-vocabulary reason.
+        try ensureColumn(table: "asset", column: "usefulness_score", definition: "REAL")
+        try ensureColumn(table: "asset", column: "usefulness_reason", definition: "TEXT")
     }
 
     /// Adds a column only when `PRAGMA table_info` does not list it yet.
@@ -744,6 +1120,59 @@ final class VaultDatabase: @unchecked Sendable {
         _ = value.withCString {
             sqlite3_bind_text(statement, index, $0, -1, sqliteTransient)
         }
+    }
+
+    private func bindOptional(_ statement: OpaquePointer, _ index: Int32, _ value: String?) {
+        if let value {
+            bind(statement, index, value)
+        } else {
+            sqlite3_bind_null(statement, index)
+        }
+    }
+
+    private func bindOptionalDouble(
+        _ statement: OpaquePointer, _ index: Int32, _ value: Double?
+    ) {
+        if let value {
+            sqlite3_bind_double(statement, index, value)
+        } else {
+            sqlite3_bind_null(statement, index)
+        }
+    }
+
+    private func optionalText(_ statement: OpaquePointer, _ index: Int32) -> String? {
+        sqlite3_column_type(statement, index) == SQLITE_NULL ? nil : text(statement, index)
+    }
+
+    private func optionalDouble(_ statement: OpaquePointer, _ index: Int32) -> Double? {
+        sqlite3_column_type(statement, index) == SQLITE_NULL
+            ? nil
+            : sqlite3_column_double(statement, index)
+    }
+
+    /// Deterministic JSON for the card field allowlist (sorted keys).
+    static func encodeFields(_ fields: [String: String]) throws -> String {
+        guard !fields.isEmpty else { return "{}" }
+        let data = try JSONSerialization.data(
+            withJSONObject: fields, options: [.sortedKeys]
+        )
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    private static func decodeFields(_ json: String) throws -> [String: String] {
+        guard let data = json.data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: data),
+              let dictionary = object as? [String: Any] else {
+            throw DatabaseError(message: "A card could not be read.")
+        }
+        var fields: [String: String] = [:]
+        for (key, value) in dictionary {
+            guard let string = value as? String else {
+                throw DatabaseError(message: "A card could not be read.")
+            }
+            fields[key] = string
+        }
+        return fields
     }
 
     private func text(_ statement: OpaquePointer, _ index: Int32) -> String {

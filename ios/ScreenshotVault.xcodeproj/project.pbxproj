@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		10B1481979939BB24D8FCA24 /* UsefulnessScorer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3D8A4A396F9A9D48521C3E7B /* UsefulnessScorer.swift */; };
 		121B6F31D97C414A6574196B /* PhotoLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = AECEE8C3B019E017897579B6 /* PhotoLibrary.swift */; };
 		3BCC702E17861BA8E20033DD /* Vision.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 6D89C25AFC7A45F5FAE7D3E9 /* Vision.framework */; };
 		44B8C8CF8A4EE525CB59226A /* Photos.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = BEAFF34DD368D8D9C945349B /* Photos.framework */; };
@@ -17,7 +18,9 @@
 		7D0A9C639D7DDF9055E20779 /* AssetDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2DDDAE0F00905C64C332CC81 /* AssetDetailView.swift */; };
 		7EF5ADD39D146DC33FEA13A6 /* SearchView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 269B83FB3736D3637DDF863B /* SearchView.swift */; };
 		815978FFC8EDB8E30AEFA773 /* ScreenshotVaultApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2B1B5053E65F90F3D1A3B1D6 /* ScreenshotVaultApp.swift */; };
+		830B33B4720AE9F26DDC4626 /* Card.swift in Sources */ = {isa = PBXBuildFile; fileRef = 56C4B5D196818F5847836C95 /* Card.swift */; };
 		9A0187BF26DF056A895D6DC5 /* SourceAppHeuristic.swift in Sources */ = {isa = PBXBuildFile; fileRef = FEE4E3930036B79FC07F51FF /* SourceAppHeuristic.swift */; };
+		B2DB8FEEFA37A80D5218410E /* SourceAppLabel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 487B3118878AF16DF43F4E98 /* SourceAppLabel.swift */; };
 		B4DDD00868488552624E8AC4 /* VisionOCR.swift in Sources */ = {isa = PBXBuildFile; fileRef = 43630CFA83068AAB32D9B919 /* VisionOCR.swift */; };
 		C5D98FB99DC26D0587EB7837 /* DuolingoGateUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 83AC3B80708055CE67CCE850 /* DuolingoGateUITests.swift */; };
 		D53D2309DCD24722AB007EE4 /* AssetThumbnail.swift in Sources */ = {isa = PBXBuildFile; fileRef = 510E8120404112AB2A2A5CE6 /* AssetThumbnail.swift */; };
@@ -44,8 +47,11 @@
 		26AAFA493056856649E81207 /* AppModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppModel.swift; sourceTree = "<group>"; };
 		2B1B5053E65F90F3D1A3B1D6 /* ScreenshotVaultApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenshotVaultApp.swift; sourceTree = "<group>"; };
 		2DDDAE0F00905C64C332CC81 /* AssetDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AssetDetailView.swift; sourceTree = "<group>"; };
+		3D8A4A396F9A9D48521C3E7B /* UsefulnessScorer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UsefulnessScorer.swift; sourceTree = "<group>"; };
 		43630CFA83068AAB32D9B919 /* VisionOCR.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VisionOCR.swift; sourceTree = "<group>"; };
+		487B3118878AF16DF43F4E98 /* SourceAppLabel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SourceAppLabel.swift; sourceTree = "<group>"; };
 		510E8120404112AB2A2A5CE6 /* AssetThumbnail.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AssetThumbnail.swift; sourceTree = "<group>"; };
+		56C4B5D196818F5847836C95 /* Card.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Card.swift; sourceTree = "<group>"; };
 		5ACDAD2E76EDDEDCE155B3E3 /* VaultDatabase.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VaultDatabase.swift; sourceTree = "<group>"; };
 		6D89C25AFC7A45F5FAE7D3E9 /* Vision.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Vision.framework; path = System/Library/Frameworks/Vision.framework; sourceTree = SDKROOT; };
 		74520D340D9EAEBA1D734E1E /* LibraryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryView.swift; sourceTree = "<group>"; };
@@ -86,9 +92,12 @@
 		4B2D36697D3747E66A803926 /* Data */ = {
 			isa = PBXGroup;
 			children = (
+				56C4B5D196818F5847836C95 /* Card.swift */,
 				06612CEFAE816EC396B0A30F /* EntityExtractor.swift */,
 				D43329129BDCEBB1668BB5C7 /* Models.swift */,
 				FEE4E3930036B79FC07F51FF /* SourceAppHeuristic.swift */,
+				487B3118878AF16DF43F4E98 /* SourceAppLabel.swift */,
+				3D8A4A396F9A9D48521C3E7B /* UsefulnessScorer.swift */,
 				5ACDAD2E76EDDEDCE155B3E3 /* VaultDatabase.swift */,
 			);
 			path = Data;
@@ -259,6 +268,7 @@
 				4814361704CD8F93A25E292D /* AppModel.swift in Sources */,
 				7D0A9C639D7DDF9055E20779 /* AssetDetailView.swift in Sources */,
 				D53D2309DCD24722AB007EE4 /* AssetThumbnail.swift in Sources */,
+				830B33B4720AE9F26DDC4626 /* Card.swift in Sources */,
 				6D3589E046D87512FF56979D /* EntityExtractor.swift in Sources */,
 				688DEA30E09F724C58437954 /* LibraryView.swift in Sources */,
 				FF2F7B2D83FF0DA4CD1371A6 /* Models.swift in Sources */,
@@ -268,6 +278,8 @@
 				815978FFC8EDB8E30AEFA773 /* ScreenshotVaultApp.swift in Sources */,
 				7EF5ADD39D146DC33FEA13A6 /* SearchView.swift in Sources */,
 				9A0187BF26DF056A895D6DC5 /* SourceAppHeuristic.swift in Sources */,
+				B2DB8FEEFA37A80D5218410E /* SourceAppLabel.swift in Sources */,
+				10B1481979939BB24D8FCA24 /* UsefulnessScorer.swift in Sources */,
 				605DE2EE60FAB45C9300D745 /* VaultDatabase.swift in Sources */,
 				B4DDD00868488552624E8AC4 /* VisionOCR.swift in Sources */,
 			);
