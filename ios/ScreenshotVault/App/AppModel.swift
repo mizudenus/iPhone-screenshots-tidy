@@ -33,6 +33,16 @@ final class AppModel: ObservableObject {
     /// Bound to the root TabView; used by Search's Open Library / View scan actions.
     @Published var selectedTab = 0
     @Published var bannerError: String?
+    /// Whole-GB free space on the app volume, refreshed on launch, refresh, and
+    /// scan start. Gate evidence reports this integer.
+    @Published private(set) var freeDiskGB = 0
+    /// Set by the one-tap continue on the low-disk warning. Re-armed whenever
+    /// free space recovers past the threshold so a new low disk warns again.
+    @Published private(set) var diskWarningAcknowledged = false
+
+    /// Below this much free space, PhotoKit's iCloud-original fetches fail with
+    /// CloudPhotoLibraryErrorDomain:1005 (observed on device at under 1 GB).
+    static let minimumFreeDiskGB = 2
 
     private let database: VaultDatabase?
     private let photoLibrary = PhotoLibrary()
@@ -40,6 +50,13 @@ final class AppModel: ObservableObject {
         $0 > 0 ? $0 : nil
     } ?? Int.max
     private let ocrConcurrency = max(1, AppModel.intArgument(after: "-ocr-concurrency") ?? 3)
+    #if DEBUG
+    /// DEBUG-only `-fail-inject <n>`: deterministically fail the first n assets
+    /// of every scan attempt before any image fetch or OCR. Zero unless passed.
+    private let injectedFailureCount = max(
+        0, AppModel.intArgument(after: "-fail-inject") ?? 0
+    )
+    #endif
     private var scanTask: Task<Void, Never>?
     private var searchTask: Task<Void, Never>?
     private var searchProgressTask: Task<Void, Never>?
@@ -89,17 +106,6 @@ final class AppModel: ObservableObject {
     /// Cheap local-probe classification of final image-fetch failures.
     var failProbe: [String: Int] { probeCounts }
 
-    /// Free space in whole GB, from the volume's important-usage capacity.
-    var freeDiskGB: Int {
-        let home = URL(fileURLWithPath: NSHomeDirectory())
-        guard let values = try? home.resourceValues(
-            forKeys: [.volumeAvailableCapacityForImportantUsageKey]
-        ), let bytes = values.volumeAvailableCapacityForImportantUsage else {
-            return 0
-        }
-        return max(0, Int(bytes / 1_000_000_000))
-    }
-
     private func recordFailure(_ bucket: FailureBucket, error: Error? = nil) {
         failureCounts[bucket, default: 0] += 1
         guard let error else { return }
@@ -110,6 +116,8 @@ final class AppModel: ObservableObject {
             if imageError.inCloud { failureCloud += 1 }
         } else if let resourceError = error as? OriginalResourceError {
             nsError = resourceError.underlying
+        } else if let injected = error as? InjectedFailureError {
+            nsError = injected.underlying
         } else if error is PhotoLibraryError || error is OCRError
                     || error is DatabaseError || error is CancellationError {
             // Our own Swift error types are not meaningful NSError domains.
@@ -171,7 +179,18 @@ final class AppModel: ObservableObject {
             database = nil
             bannerError = "Database could not be opened: \(error.localizedDescription)"
         }
+        updateDiskSpace()
         refresh()
+
+        #if DEBUG
+        // Evidence helper: `-retry-failed` drives the same path as the Retry
+        // Failed button so the forced-failure test can prove recovery headlessly.
+        // Never starts a scan unless the argument is passed.
+        if ProcessInfo.processInfo.arguments.contains("-retry-failed"),
+           database != nil {
+            retryFailed()
+        }
+        #endif
     }
 
     var hasPhotoAccess: Bool {
@@ -182,8 +201,50 @@ final class AppModel: ObservableObject {
         scanState == .enumerating || scanState == .indexing || scanState == .requestingAccess
     }
 
+    /// Free space in whole GB, from the volume's important-usage capacity.
+    /// DEBUG `-disk-free-gb <n>` overrides it for UI screenshots only.
+    static func currentFreeDiskGB() -> Int {
+        #if DEBUG
+        if let override = intArgument(after: "-disk-free-gb"), override >= 0 {
+            return override
+        }
+        #endif
+        let home = URL(fileURLWithPath: NSHomeDirectory())
+        guard let values = try? home.resourceValues(
+            forKeys: [.volumeAvailableCapacityForImportantUsageKey]
+        ), let bytes = values.volumeAvailableCapacityForImportantUsage else {
+            return 0
+        }
+        return max(0, Int(bytes / 1_000_000_000))
+    }
+
+    func updateDiskSpace() {
+        let gigabytes = Self.currentFreeDiskGB()
+        freeDiskGB = gigabytes
+        // Re-arm the warning once space is healthy again, so a later drop warns.
+        if gigabytes >= Self.minimumFreeDiskGB {
+            diskWarningAcknowledged = false
+        }
+    }
+
+    var isDiskTight: Bool {
+        freeDiskGB < Self.minimumFreeDiskGB
+    }
+
+    /// Drives ScanView's blocking preflight warning.
+    var showsDiskWarning: Bool {
+        isDiskTight && !diskWarningAcknowledged
+    }
+
+    /// One-tap continue: acknowledges this low-disk state and starts scanning.
+    func acknowledgeDiskWarningAndScan() {
+        diskWarningAcknowledged = true
+        requestAccessAndScan()
+    }
+
     func refresh() {
         authorization = PhotoLibrary.authorizationStatus
+        updateDiskSpace()
         guard let database else { return }
         if let freshStats = try? database.stats() {
             stats = freshStats
@@ -320,6 +381,7 @@ final class AppModel: ObservableObject {
 
     private func performScan() async {
         bannerError = nil
+        updateDiskSpace()
         #if DEBUG
         // Each gate run reports only its own failures.
         failureCounts.removeAll()
@@ -397,12 +459,12 @@ final class AppModel: ObservableObject {
 
         await withTaskGroup(of: IndexOutcome.self) { group in
             var next = 0
-            var stopped = false
 
             while next < ids.count, next < ocrConcurrency {
                 let assetID = ids[next]
+                let ordinal = next
                 next += 1
-                group.addTask { await self.index(assetID) }
+                group.addTask { await self.index(assetID, ordinal: ordinal) }
             }
 
             while let outcome = await group.next() {
@@ -430,8 +492,9 @@ final class AppModel: ObservableObject {
 
                 if next < ids.count, !Task.isCancelled {
                     let assetID = ids[next]
+                    let ordinal = next
                     next += 1
-                    group.addTask { await self.index(assetID) }
+                    group.addTask { await self.index(assetID, ordinal: ordinal) }
                 }
             }
         }
@@ -484,9 +547,22 @@ final class AppModel: ObservableObject {
     }
     #endif
 
-    private func index(_ assetID: String) async -> IndexOutcome {
+    private func index(_ assetID: String, ordinal: Int) async -> IndexOutcome {
         if Task.isCancelled { return .cancelled }
         guard let database else { return .failed }
+
+        #if DEBUG
+        // `-fail-inject <n>`: the first n assets of this attempt fail before any
+        // image fetch or OCR, through the same recordFailure + markFailed path a
+        // real outage uses. Aggregate output shows domain InjectedFailure.
+        if ordinal < injectedFailureCount {
+            let error = InjectedFailureError()
+            recordFailure(.other, error: error)
+            try? database.markFailed(assetID, error: error.localizedDescription)
+            return .failed
+        }
+        #endif
+
         guard let photo = photoLibrary.asset(id: assetID) else {
             try? database.markFailed(assetID, error: "Screenshot is no longer in Photos.")
             #if DEBUG
@@ -535,7 +611,7 @@ final class AppModel: ObservableObject {
             let result = try await Task.detached(priority: .userInitiated) {
                 try VisionOCR().recognize(image)
             }.value
-            try database.saveOCR(
+            let savedLines = try database.saveOCR(
                 assetID: assetID,
                 lines: result.lines.map {
                     ($0.text, $0.confidence, $0.x, $0.y, $0.width, $0.height)
@@ -543,7 +619,25 @@ final class AppModel: ObservableObject {
                 engine: "vision",
                 languages: result.languages
             )
-            try database.markIndexed(assetID)
+
+            // Phase 2: entities and the source-app guess run off-main after the
+            // text lands, over stored lines only. No image is read here.
+            let extractionInput = savedLines.map {
+                EntityExtractor.Line(text: $0.text, lineID: $0.lineID)
+            }
+            let lineTexts = savedLines.map(\.text)
+            let (entities, sourceGuess) = await Task.detached(priority: .utility) {
+                (
+                    EntityExtractor.extract(from: extractionInput),
+                    SourceAppHeuristic.guess(from: lineTexts)
+                )
+            }.value
+            try database.markIndexed(
+                assetID,
+                entities: entities,
+                sourceGuess: sourceGuess.guess.rawValue,
+                sourceConfidence: sourceGuess.confidence
+            )
             return .indexed
         } catch is CancellationError {
             try? database.resetForRetry(assetID)
@@ -564,3 +658,18 @@ private enum IndexOutcome {
     case failed
     case cancelled
 }
+
+#if DEBUG
+/// DEBUG-only simulated failure for `-fail-inject`. The dedicated NSError
+/// domain keeps it distinguishable in aggregate failDomains/failCodes output;
+/// the message is constant and on-device only.
+struct InjectedFailureError: LocalizedError {
+    let underlying = NSError(
+        domain: "InjectedFailure",
+        code: 1,
+        userInfo: [NSLocalizedDescriptionKey: "Simulated failure for retry testing."]
+    )
+
+    var errorDescription: String? { underlying.localizedDescription }
+}
+#endif

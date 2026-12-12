@@ -140,21 +140,71 @@ final class VaultDatabase: @unchecked Sendable {
         }
     }
 
-    func markIndexed(_ assetID: String) throws {
+    /// Marks an asset indexed and, in the same transaction, replaces its
+    /// extracted entities and source-app guess. Keeps ingest at two write
+    /// transactions per asset: OCR, then this.
+    func markIndexed(
+        _ assetID: String,
+        entities: [ExtractedEntity] = [],
+        sourceGuess: String? = nil,
+        sourceConfidence: Double? = nil
+    ) throws {
         try queue.sync {
-            let statement = try prepare(
-                """
-                UPDATE asset
-                SET state = 'indexed', error = NULL, ocr_at = ?, updated_at = ?
-                WHERE id = ?
-                """
-            )
-            defer { sqlite3_finalize(statement) }
-            let now = Date().timeIntervalSince1970
-            sqlite3_bind_double(statement, 1, now)
-            sqlite3_bind_double(statement, 2, now)
-            bind(statement, 3, assetID)
-            guard sqlite3_step(statement) == SQLITE_DONE else { throw lastError() }
+            try exec("BEGIN IMMEDIATE")
+            do {
+                try deleteEntities(assetID: assetID)
+
+                if !entities.isEmpty {
+                    let insert = try prepare(
+                        """
+                        INSERT INTO asset_entity (asset_id, kind, value, line_id, created_at)
+                        VALUES (?, ?, ?, ?, ?)
+                        """
+                    )
+                    defer { sqlite3_finalize(insert) }
+                    let now = Date().timeIntervalSince1970
+                    for entity in entities {
+                        sqlite3_reset(insert)
+                        sqlite3_clear_bindings(insert)
+                        bind(insert, 1, assetID)
+                        bind(insert, 2, entity.kind.rawValue)
+                        bind(insert, 3, entity.value)
+                        sqlite3_bind_int64(insert, 4, entity.lineID)
+                        sqlite3_bind_double(insert, 5, now)
+                        guard sqlite3_step(insert) == SQLITE_DONE else { throw lastError() }
+                    }
+                }
+
+                let statement = try prepare(
+                    """
+                    UPDATE asset
+                    SET state = 'indexed', error = NULL, ocr_at = ?, updated_at = ?,
+                        source_guess = ?, source_confidence = ?
+                    WHERE id = ?
+                    """
+                )
+                defer { sqlite3_finalize(statement) }
+                let now = Date().timeIntervalSince1970
+                sqlite3_bind_double(statement, 1, now)
+                sqlite3_bind_double(statement, 2, now)
+                if let sourceGuess {
+                    bind(statement, 3, sourceGuess)
+                } else {
+                    sqlite3_bind_null(statement, 3)
+                }
+                if let sourceConfidence {
+                    sqlite3_bind_double(statement, 4, sourceConfidence)
+                } else {
+                    sqlite3_bind_null(statement, 4)
+                }
+                bind(statement, 5, assetID)
+                guard sqlite3_step(statement) == SQLITE_DONE else { throw lastError() }
+
+                try exec("COMMIT")
+            } catch {
+                try? exec("ROLLBACK")
+                throw error
+            }
         }
     }
 
@@ -171,14 +221,19 @@ final class VaultDatabase: @unchecked Sendable {
         }
     }
 
+    /// Inserts OCR lines and FTS rows in one transaction. Returns the stored
+    /// line IDs and trimmed text in insertion order so entity extraction can
+    /// point at real `ocr_line` rows without a second read.
+    @discardableResult
     func saveOCR(
         assetID: String,
         lines: [(text: String, confidence: Float, x: Double, y: Double, width: Double, height: Double)],
         engine: String,
         languages: String
-    ) throws {
+    ) throws -> [(lineID: Int64, text: String)] {
         try queue.sync {
             try exec("BEGIN IMMEDIATE")
+            var saved: [(lineID: Int64, text: String)] = []
             do {
                 try deleteIndexedLines(assetID: assetID)
 
@@ -219,6 +274,7 @@ final class VaultDatabase: @unchecked Sendable {
                     guard sqlite3_step(insertLine) == SQLITE_DONE else { throw lastError() }
 
                     let rowID = sqlite3_last_insert_rowid(handle)
+                    saved.append((lineID: rowID, text: trimmed))
                     for statement in [insertWord, insertTrigram] {
                         sqlite3_reset(statement)
                         sqlite3_clear_bindings(statement)
@@ -244,6 +300,7 @@ final class VaultDatabase: @unchecked Sendable {
                 guard sqlite3_step(update) == SQLITE_DONE else { throw lastError() }
 
                 try exec("COMMIT")
+                return saved
             } catch {
                 try? exec("ROLLBACK")
                 throw error
@@ -258,7 +315,8 @@ final class VaultDatabase: @unchecked Sendable {
                 """
                 UPDATE asset
                 SET state = 'pending', error = NULL, ocr_engine = NULL,
-                    ocr_language = NULL, updated_at = ?
+                    ocr_language = NULL, source_guess = NULL, source_confidence = NULL,
+                    updated_at = ?
                 WHERE id = ?
                 """
             )
@@ -277,7 +335,7 @@ final class VaultDatabase: @unchecked Sendable {
         try queue.sync {
             try exec("BEGIN IMMEDIATE")
             do {
-                for table in ["search_fts", "search_trigram", "ocr_line"] {
+                for table in ["asset_entity", "search_fts", "search_trigram", "ocr_line"] {
                     let statement = try prepare("DELETE FROM \(table)")
                     defer { sqlite3_finalize(statement) }
                     guard sqlite3_step(statement) == SQLITE_DONE else { throw lastError() }
@@ -287,7 +345,8 @@ final class VaultDatabase: @unchecked Sendable {
                     """
                     UPDATE asset
                     SET state = 'pending', error = NULL, ocr_engine = NULL,
-                        ocr_language = NULL, ocr_at = NULL, updated_at = ?
+                        ocr_language = NULL, ocr_at = NULL, source_guess = NULL,
+                        source_confidence = NULL, updated_at = ?
                     """
                 )
                 defer { sqlite3_finalize(statement) }
@@ -563,6 +622,18 @@ final class VaultDatabase: @unchecked Sendable {
 
             CREATE INDEX IF NOT EXISTS idx_ocr_line_asset ON ocr_line(asset_id);
 
+            CREATE TABLE IF NOT EXISTS asset_entity (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              asset_id TEXT NOT NULL REFERENCES asset(id) ON DELETE CASCADE,
+              kind TEXT NOT NULL,
+              value TEXT NOT NULL,
+              line_id INTEGER REFERENCES ocr_line(id) ON DELETE CASCADE,
+              created_at REAL NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_asset_entity_asset ON asset_entity(asset_id);
+            CREATE INDEX IF NOT EXISTS idx_asset_entity_kind ON asset_entity(kind, value);
+
             CREATE VIRTUAL TABLE IF NOT EXISTS search_fts USING fts5(
               text,
               asset_id UNINDEXED,
@@ -581,9 +652,32 @@ final class VaultDatabase: @unchecked Sendable {
             );
             """
         )
+
+        // Phase 2 source-app guesses. Guarded ALTER so existing vaults upgrade
+        // in place; both columns stay nullable for assets never classified.
+        try ensureColumn(table: "asset", column: "source_guess", definition: "TEXT")
+        try ensureColumn(table: "asset", column: "source_confidence", definition: "REAL")
+    }
+
+    /// Adds a column only when `PRAGMA table_info` does not list it yet.
+    /// Table/column/definition arguments are internal constants, never user input.
+    private func ensureColumn(table: String, column: String, definition: String) throws {
+        let statement = try prepare("PRAGMA table_info(\(table))")
+        defer { sqlite3_finalize(statement) }
+        var exists = false
+        while sqlite3_step(statement) == SQLITE_ROW {
+            if text(statement, 1) == column {
+                exists = true
+                break
+            }
+        }
+        guard !exists else { return }
+        try exec("ALTER TABLE \(table) ADD COLUMN \(column) \(definition)")
     }
 
     private func deleteIndexedLines(assetID: String) throws {
+        try deleteEntities(assetID: assetID)
+
         for table in ["search_fts", "search_trigram"] {
             let statement = try prepare(
                 "DELETE FROM \(table) WHERE rowid IN (SELECT id FROM ocr_line WHERE asset_id = ?)"
@@ -603,6 +697,16 @@ final class VaultDatabase: @unchecked Sendable {
             throw lastError()
         }
         sqlite3_finalize(deleteLines)
+    }
+
+    private func deleteEntities(assetID: String) throws {
+        let statement = try prepare("DELETE FROM asset_entity WHERE asset_id = ?")
+        bind(statement, 1, assetID)
+        guard sqlite3_step(statement) == SQLITE_DONE else {
+            sqlite3_finalize(statement)
+            throw lastError()
+        }
+        sqlite3_finalize(statement)
     }
 
     private func asset(from statement: OpaquePointer) -> VaultAsset {
