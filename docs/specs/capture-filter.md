@@ -248,14 +248,16 @@ cards and the review queue.
 - Tapping any badge opens the correction sheet: title **Source app**, body **This guess was
   made on this iPhone. You can change it.** Actions:
   - **Yes, that's right** (confirms the guess; stores it as a user-confirmed label)
-  - **Choose app…** (searchable list of installed apps from PhotoKit metadata plus
-    **Other…**; free text allowed)
+  - **Choose app…** (short curated on-device list plus **Other…**; free text allowed. The
+    app never enumerates installed apps)
   - **Use the guess** (only on a corrected value; reverts to the automatic label)
   - **Not now**
-- Corrections are stored per app, not per screenshot: correcting "this app" overrides future
-  guesses for that app, and the sheet says so once: **Future guesses for this app will use
-  your choice.** Corrected cards keep the label they were captured with until the user taps
-  **Update source app** on C2.
+- Corrections are stored per heuristic category, not per screenshot, and the sheet says so
+  with the actions, not only after saving: **Your choice applies to all {Category}
+  screenshots, not just this one.** {Category} uses the display names Duolingo, Receipts,
+  Messages, Settings, Articles — never internal keys and never the chosen app name. Corrected
+  cards keep the label they were captured with until the user taps **Update source app** on
+  C2.
 - No app-name list leaves the device; no classifier output is logged.
 - VoiceOver: "Source app guess: {App}, likely. Double-tap to change." / corrected: "Source
   app: {App}, set by you. Double-tap to change."
@@ -278,8 +280,10 @@ in Phase 2 (matches the Search spec's read-only boundary).
 - Presented as a sheet (medium/large detents), title **New card**, **Cancel** leading,
   **Save** trailing.
 - Kind picker: five capsule chips in the order Note, Quote, Link, Receipt or order,
-  Translation. Default = the suggested kind from extracted entities; the suggestion is never
-  silent: a caption reads **Suggested from this screenshot. You can change it.**
+  Translation. Default = the suggested kind from the stored OCR text (deterministic
+  keywords); stored entities inform field chips and never force a kind by themselves. The
+  suggestion is never silent: a caption reads **Suggested from this screenshot. You can
+  change it.**
   Switching kind preserves text already typed into fields that exist in both kinds (body,
   title, note) and if a required value would be lost, a one-line confirmation appears.
 - Body: text editor prefilled from OCR lines the engine marks as content (default: lines
@@ -554,8 +558,9 @@ aggregate counts only, no screenshot content.
 - **CF-1 Entry points:** Capture is present on asset detail and on a review item; it is
   absent from the Search tab and from Search-originated detail; the button is disabled only
   before a thumbnail loads.
-- **CF-2 Kinds:** Each of the five kinds can be created; the suggested kind matches the
-  detected entity; switching kind keeps typed shared text and never silently drops a
+- **CF-2 Kinds:** Each of the five kinds can be created; the suggested kind follows the
+  §9.2 deterministic signal (URL, receipt text, language mix, quote cue; stored entities not
+  required); switching kind keeps typed shared text and never silently drops a
   required value (confirmation appears instead).
 - **CF-3 Editability:** Body is prefilled from OCR, every field is editable before save, and
   a saved card reopens with all values editable; saving a change updates Updated and leaves
