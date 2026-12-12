@@ -443,18 +443,18 @@ C-ENTITY-2.
 
 ---
 
-# C2 addendum — single-card export X0 (rungs `0e4b68d`, `34e6990`, `5a2722b`, `e945580`)
+# C2 addendum — single-card export X0 (rungs `0e4b68d`, `34e6990`, `5a2722b`, `e945580`, `f710a6c`)
 
 Reviewed `git diff e05b2f0..0e4b68d` (8 files), the follow-up copy/escaping delta
 `0e4b68d..34e6990` (3 files), the C-EXPORT-8 fix delta `34e6990..5a2722b` (1 file), the
-comment-only delta `5a2722b..e945580` (1 file), the current
-`CardExport`/`CardExportSheet`/`CardScreenView`/`RootView` sources, the C1 condition-fix range
-`98b91f8..e05b2f0`, and local synthetic harness runs. No simulator or device gate was run;
-Vera gates independently.
+comment-only delta `5a2722b..e945580` (1 file), the launch-sweep delta `e945580..f710a6c`
+(2 files), the current `CardExport`/`CardExportSheet`/`CardScreenView`/`RootView` sources, the
+C1 condition-fix range `98b91f8..e05b2f0`, and local synthetic harness runs. No simulator or
+device gate was run; Vera gates independently.
 
-**VERDICT: APPROVED — all C2 conditions discharged at `5a2722b`; the last documentation nit
-closed at `e945580`.** The `0e4b68d` and `34e6990` rungs were approved with conditions
-C-EXPORT-8 and C-EXPORT-9; both are closed below.
+**VERDICT: APPROVED — all C2 conditions discharged at `5a2722b`; documentation closed at
+`e945580`; C-EXPORT-3 completed at `f710a6c`.** The `0e4b68d` and `34e6990` rungs were approved
+with conditions C-EXPORT-8 and C-EXPORT-9; both are closed below.
 
 ## C-EXPORT-1 … C-EXPORT-7
 
@@ -479,10 +479,13 @@ file are created with complete data protection; the write is atomic with
 (`Features/CardExportSheet.swift:258-286`). Cleanup runs from the activity completion handler
 (covers success, cancel, and error), the activity sheet’s `onDismiss`, and the export sheet’s
 `onDisappear`; a prefix-keyed stale sweep runs before every write and on disappear
-(`Features/CardExportSheet.swift:84-90,241-248,297-307`). A process kill during an interrupted
-share can leave one protected, backup-excluded file inside the app sandbox; it is swept on the
-next export and may be purged by iOS. Accepted: no file can leave the sandbox without a
-user-completed share, and no raw content is copied elsewhere.
+(`Features/CardExportSheet.swift:84-90,241-248,294-309`). A process kill during an interrupted
+share can leave one protected, backup-excluded file inside the app sandbox; at `f710a6c` the
+app sweeps it from the temporary export directory on every launch before any UI
+(`App/ScreenshotVaultApp.swift:7-11`), and `removeStaleFiles` no longer creates that directory
+when absent. It deletes only prefix-matching files. The earlier “swept on next export”
+acceptance is moot: interrupted-share cleanup is now fully met. No file can leave the sandbox
+without a user-completed share, and no raw content is copied elsewhere.
 
 **C-EXPORT-4 (allowlists and minimal fields) — PASS.** Markdown emits only the §10.1 lines;
 JSON emits only the §10.2 keys (`Data/CardExport.swift:159-214,217-273`). There is no asset ID,
@@ -601,7 +604,7 @@ before further evidence capture; C-EXPORT-9 was documentation-only. Both are clo
   documentation nit was fixed at `e945580`.** Spaced thematic breaks (`- - -`) are accepted as
   rendering-only.
 
-## Condition closure — `5a2722b` / `e945580`
+## Condition closure — `5a2722b` / `e945580` / `f710a6c`
 
 The `34e6990..5a2722b` delta changes one file (`App/RootView.swift`, +3/−1). It replaces the
 arbitrary “first card for the first asset” selection with a reuse only when the card title is
@@ -617,6 +620,15 @@ changed). The `inlineSpecials` comment now states that `.`, `-`, `+`, `!`, and `
 escaped and that a leading `#` or `>` is neutralised (`Data/CardExport.swift:301-304`), matching
 the code.
 
+The `e945580..f710a6c` delta changes two files (`App/ScreenshotVaultApp.swift`,
+`Features/CardExportSheet.swift`, +13/−6). `ScreenshotVaultApp.init()` calls the stale sweep once
+per launch (`App/ScreenshotVaultApp.swift:7-11`), and `removeStaleFiles` now inspects the
+temporary export directory directly and returns when it is absent instead of creating it
+(`Features/CardExportSheet.swift:294-309`). The sweep still deletes only files whose names carry
+the fixed export prefix; it cannot touch another sandbox file. This is cleanup-only and changes
+no export content, allowlist, filename, protection, backup exclusion, share egress, permission,
+or gate evidence.
+
 Local `ios/Harness/run.sh` at the merged rung: **233/233 checks, 0 failed**. A static egress
 scan again found no network, socket, pasteboard, analytics, or SDK reference. Iris reports
 `iphoneos` typecheck with 0 errors; this office did not independently re-run that typecheck.
@@ -626,7 +638,8 @@ succeeded, and the app binary contained **0** occurrences of `-export-preview` a
 DEBUG-vault card deliberately titled with the exact synthetic marker would still be reused;
 spaced thematic breaks remain unescaped.
 
-**C-EXPORT-8 CLOSED. C-EXPORT-9 CLOSED. C2 APPROVED at `e945580`.**
+**C-EXPORT-8 CLOSED. C-EXPORT-9 CLOSED. C-EXPORT-3 FULLY MET at `f710a6c`. C2 APPROVED at
+`f710a6c`.**
 
 ## Observations (non-blocking)
 
