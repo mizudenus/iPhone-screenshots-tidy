@@ -619,7 +619,238 @@ for fixture in fixtures {
 check("cjk effective length", UsefulnessScorer.effectiveLength("翻訳画") == 6)
 check("latin effective length", UsefulnessScorer.effectiveLength("ab c") == 3)
 
-print("Stage B1 + C1 harness: \(passed) checks passed, \(failures.count) failed")
+// MARK: Export (X0) — pure formatter, synthetic fixtures only
+// C-EXPORT-4/7: assertions inspect keys, sizes, and escaped output; no value
+// from a real card is ever printed, and no file is written by this harness.
+
+let exportTimeZone = TimeZone(secondsFromGMT: 0)!
+// Fixed UTC fixtures: export day, screenshot day, created, updated.
+let exportNow = Date(timeIntervalSince1970: 1_797_120_000) // 2026-12-13T00:00:00Z
+let exportSourceDay = Date(timeIntervalSince1970: 1_796_256_000) // 2026-12-03T00:00:00Z
+let exportCreated = Date(timeIntervalSince1970: 1_796_288_400) // 2026-12-03T09:00:00Z
+let exportUpdated = Date(timeIntervalSince1970: 1_797_033_600) // 2026-12-12T00:00:00Z
+
+func makeExportContent(
+    kind: CardKind = .receipt,
+    title: String? = "Synthetic receipt",
+    body: String = "First paragraph.\n\n\nSecond paragraph.",
+    fields: [String: String] = ["merchant": "Example Merchant", "total": "12.34", "note": "  "],
+    sourceDate: Date? = exportSourceDay,
+    sourceApp: CardSourceApp? = CardSourceApp(
+        label: "Duolingo", band: .likely, corrected: false, scope: .heuristic
+    ),
+    createdAt: Date = exportCreated,
+    updatedAt: Date = exportUpdated
+) -> CardExportContent {
+    CardExportContent(
+        kind: kind,
+        title: title,
+        body: body,
+        fields: fields,
+        sourceDate: sourceDate,
+        sourceApp: sourceApp,
+        createdAt: createdAt,
+        updatedAt: updatedAt
+    )
+}
+
+do {
+    let content = makeExportContent()
+    let markdown = try CardExport.document(
+        for: content, format: .markdown, exportedAt: exportNow, timeZone: exportTimeZone
+    )
+    let json = try CardExport.document(
+        for: content, format: .json, exportedAt: exportNow, timeZone: exportTimeZone
+    )
+
+    // Filename: export date, not the card's date or text (spec §10).
+    checkEqual("export md filename", markdown.filename, "screenshot-vault-card-2026-12-13.md")
+    checkEqual("export json filename", json.filename, "screenshot-vault-card-2026-12-13.json")
+    check(
+        "export filename uses export date",
+        !markdown.filename.contains("2026-12-03")
+    )
+    check(
+        "export filename has no card text",
+        !markdown.filename.lowercased().contains("synthetic")
+    )
+
+    // Markdown structure (spec §10.1).
+    let md = markdown.text
+    check("export md heading", md.hasPrefix("# Synthetic receipt\n"))
+    check("export md captured day", md.contains("- Captured from a screenshot on 3 Dec 2026"))
+    check("export md source app likely", md.contains("- Source app: Duolingo (likely)"))
+    check("export md kind", md.contains("- Kind: Receipt or order"))
+    check("export md timestamps", md.contains("- Created: 2026-12-03  ·  Updated: 2026-12-12"))
+    check("export md fields heading", md.contains("\n## Fields\n"))
+    check("export md field bullet", md.contains("- **Merchant:** Example Merchant"))
+    check("export md omits empty field", !md.contains("**Note:**"))
+    check("export md keeps paragraph break", md.contains("First paragraph.\n\nSecond paragraph."))
+    check(
+        "export md footer",
+        md.contains(
+            "Captured with Screenshot Vault on this iPhone. Exported by you on 13 Dec 2026."
+        )
+    )
+    check("export md ends with newline", md.hasSuffix("\n"))
+    check("export md byte count", markdown.byteCount == md.utf8.count)
+    check("export md preview three lines", markdown.previewLines.count == 3)
+    check("export md preview skips blanks", markdown.previewLines.first == "# Synthetic receipt")
+
+    // JSON structure (spec §10.2).
+    let parsed = try JSONSerialization.jsonObject(with: Data(json.text.utf8))
+        as? [String: Any]
+    check("export json parses", parsed != nil)
+    let root = parsed ?? [:]
+    checkEqual("export json schema", root["schema"] as? String, "screenshot-vault.card/v1")
+    checkEqual("export json kind", root["kind"] as? String, "receipt")
+    checkEqual("export json title", root["title"] as? String, "Synthetic receipt")
+    checkEqual(
+        "export json body keeps breaks",
+        root["body"] as? String, "First paragraph.\n\nSecond paragraph."
+    )
+    let jsonFields = root["fields"] as? [String: String] ?? [:]
+    checkEqual("export json field count", jsonFields.count, 2)
+    check("export json drops empty field", jsonFields["note"] == nil)
+    let source = root["source"] as? [String: Any] ?? [:]
+    checkEqual("export json capturedFrom", source["capturedFrom"] as? String, "screenshot")
+    checkEqual("export json capturedDate", source["capturedDate"] as? String, "2026-12-03")
+    let sourceApp = source["sourceApp"] as? [String: Any] ?? [:]
+    checkEqual("export json confidence", sourceApp["confidence"] as? String, "likely")
+    checkEqual("export json corrected", sourceApp["corrected"] as? Bool, false)
+    checkEqual("export json createdAt", root["createdAt"] as? String, "2026-12-03T09:00:00Z")
+    checkEqual("export json updatedAt", root["updatedAt"] as? String, "2026-12-12T00:00:00Z")
+    checkEqual("export json exportedAt", root["exportedAt"] as? String, "2026-12-13T00:00:00Z")
+    check("export json ends with newline", json.text.hasSuffix("\n"))
+    check("export json byte count", json.byteCount == json.text.utf8.count)
+    check("export json preview three lines", json.previewLines.count == 3)
+
+    // Allowlist, not denylist (C-EXPORT-4). Forbidden keys are also named so a
+    // regression reads clearly.
+    let allowedTop: Set<String> = [
+        "schema", "kind", "title", "body", "fields", "source",
+        "createdAt", "updatedAt", "exportedAt",
+    ]
+    check("export json top keys allowlisted", Set(root.keys).isSubset(of: allowedTop))
+    let allowedSource: Set<String> = ["capturedFrom", "capturedDate", "sourceApp"]
+    check("export json source keys allowlisted", Set(source.keys).isSubset(of: allowedSource))
+    let allowedSourceApp: Set<String> = ["label", "confidence", "corrected"]
+    check(
+        "export json sourceApp keys allowlisted",
+        Set(sourceApp.keys).isSubset(of: allowedSourceApp)
+    )
+    check(
+        "export json field keys allowlisted",
+        Set(jsonFields.keys).isSubset(of: Set(CardFields.order))
+    )
+    var allKeys: Set<String> = Set(root.keys)
+    allKeys.formUnion(source.keys)
+    allKeys.formUnion(sourceApp.keys)
+    allKeys.formUnion(jsonFields.keys)
+    let forbiddenKeys: Set<String> = [
+        "id", "asset_id", "assetID", "path", "filename", "score", "bbox",
+        "boundingBox", "localIdentifier", "ocrLine", "lineIndex",
+    ]
+    check("export json no forbidden keys", allKeys.isDisjoint(with: forbiddenKeys))
+
+    // A corrected label is not a guess: confidence "none" + corrected true.
+    let corrected = makeExportContent(
+        sourceApp: CardSourceApp(label: "Messages", band: .none, corrected: true, scope: .perApp)
+    )
+    let correctedMD = CardExport.markdown(
+        for: corrected, exportedAt: exportNow, timeZone: exportTimeZone
+    )
+    let correctedJSON = try CardExport.json(
+        for: corrected, exportedAt: exportNow, timeZone: exportTimeZone
+    )
+    check("export md corrected label", correctedMD.contains("- Source app: Messages (set by you)"))
+    let correctedParsed = try JSONSerialization.jsonObject(
+        with: Data(correctedJSON.utf8)
+    ) as? [String: Any]
+    let correctedSource = correctedParsed?["source"] as? [String: Any]
+    let correctedApp = correctedSource?["sourceApp"] as? [String: Any]
+    checkEqual("export json corrected confidence", correctedApp?["confidence"] as? String, "none")
+    checkEqual("export json corrected flag", correctedApp?["corrected"] as? Bool, true)
+
+    // No guess and no source date: both lines are omitted, never blank.
+    let noApp = makeExportContent(sourceDate: nil, sourceApp: nil)
+    let noAppMD = CardExport.markdown(
+        for: noApp, exportedAt: exportNow, timeZone: exportTimeZone
+    )
+    let noAppJSON = try CardExport.json(
+        for: noApp, exportedAt: exportNow, timeZone: exportTimeZone
+    )
+    check("export md omits source line", !noAppMD.contains("Source app:"))
+    check("export md date fallback", noAppMD.contains("- Captured from a screenshot\n"))
+    let noAppParsed = try JSONSerialization.jsonObject(
+        with: Data(noAppJSON.utf8)
+    ) as? [String: Any]
+    let noAppSource = noAppParsed?["source"] as? [String: Any] ?? [:]
+    check("export json omits source app", noAppSource["sourceApp"] == nil)
+    check("export json omits captured date", noAppSource["capturedDate"] == nil)
+
+    // Markdown escaping: values are escaped, the body keeps plain italics.
+    let escaping = makeExportContent(
+        kind: .note,
+        title: "A *bold* [link](x) <tag> _under_ & co",
+        body: "# Synthetic heading\n\nPlain *emphasis* stays.",
+        fields: [:]
+    )
+    let escapingMD = CardExport.markdown(
+        for: escaping, exportedAt: exportNow, timeZone: exportTimeZone
+    )
+    check(
+        "export md escapes specials",
+        escapingMD.contains("\\*bold\\*")
+            && escapingMD.contains("\\[link\\]")
+            && escapingMD.contains("\\<tag\\>")
+            && escapingMD.contains("\\_under\\_")
+            && escapingMD.contains("\\& co")
+    )
+    check("export md no raw strong", !escapingMD.contains(" *bold* "))
+    check("export md protects body heading", escapingMD.contains("\\# Synthetic heading"))
+    check("export md keeps body emphasis text", escapingMD.contains("Plain *emphasis* stays."))
+
+    // A pasted newline inside a field cannot break the Markdown list.
+    let multiline = makeExportContent(fields: ["merchant": "Line one\nLine two"])
+    let multilineMD = CardExport.markdown(
+        for: multiline, exportedAt: exportNow, timeZone: exportTimeZone
+    )
+    check(
+        "export md flattens field newline",
+        multilineMD.contains("- **Merchant:** Line one Line two")
+    )
+
+    // Heading falls back to the kind label; no fields section when empty.
+    let untitled = makeExportContent(kind: .note, title: nil, body: "Body only.", fields: [:])
+    let untitledMD = CardExport.markdown(
+        for: untitled, exportedAt: exportNow, timeZone: exportTimeZone
+    )
+    check("export md heading falls back to kind", untitledMD.hasPrefix("# Note\n"))
+    check("export md omits fields section", !untitledMD.contains("## Fields"))
+
+    // Empty-card gate (spec §10, CF-19).
+    check(
+        "export empty whitespace card",
+        CardExport.isEmpty(makeExportContent(title: "   ", body: "\n\n", fields: ["merchant": "  "]))
+    )
+    check(
+        "export not empty with body",
+        !CardExport.isEmpty(makeExportContent(title: nil, body: "x", fields: [:]))
+    )
+    check(
+        "export not empty with field",
+        !CardExport.isEmpty(makeExportContent(title: nil, body: "", fields: ["merchant": "m"]))
+    )
+    check(
+        "export not empty with title",
+        !CardExport.isEmpty(makeExportContent(title: "t", body: "", fields: [:]))
+    )
+} catch {
+    check("export documents build", false)
+}
+
+print("Stage B1 + C1 + C2 export harness: \(passed) checks passed, \(failures.count) failed")
 for failure in failures {
     print("FAIL: \(failure)")
 }

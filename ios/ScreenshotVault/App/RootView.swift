@@ -3,6 +3,12 @@ import SwiftUI
 struct RootView: View {
     @EnvironmentObject private var model: AppModel
 
+    #if DEBUG
+    /// UI-evidence helper for `-export-preview` (X0 has no tap automation on
+    /// this host). Never reachable in a Release build.
+    @State private var previewCard: PreviewCard?
+    #endif
+
     var body: some View {
         TabView(selection: $model.selectedTab) {
             LibraryView()
@@ -26,8 +32,55 @@ struct RootView: View {
         .onAppear { model.refresh() }
         #if DEBUG
         .task { await runGateIfRequested() }
+        .task { await presentExportPreviewIfRequested() }
+        .fullScreenCover(item: $previewCard) { item in
+            NavigationStack {
+                CardScreenView(cardID: item.id)
+            }
+        }
         #endif
     }
+
+    #if DEBUG
+    private struct PreviewCard: Identifiable, Equatable {
+        let id: String
+    }
+
+    /// `simctl launch ... -card-preview|-export-preview` opens real C2 on a
+    /// synthetic card; `-export-preview` also lets C2 open X0, so the export
+    /// screens can be captured without taps. The card text is synthetic; the
+    /// export sheet writes no file until a person taps Share….
+    private func presentExportPreviewIfRequested() async {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard arguments.contains("-card-preview") || arguments.contains("-export-preview") else {
+            return
+        }
+
+        model.refresh()
+        var waited = 0
+        while model.assets.isEmpty && waited < 240 {
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            model.refresh()
+            waited += 1
+        }
+        guard let assetID = model.assets.first?.id else { return }
+
+        if let existing = model.cards(assetID: assetID).first {
+            previewCard = PreviewCard(id: existing.id)
+            return
+        }
+        let card = try? model.createCard(
+            assetID: assetID,
+            kind: .receipt,
+            title: "Synthetic export card",
+            body: "Synthetic first paragraph.\n\nSynthetic second paragraph with a * and an _underscore_.",
+            fields: ["merchant": "Example Merchant", "total": "12.34", "currency": "USD"]
+        )
+        if let card {
+            previewCard = PreviewCard(id: card.id)
+        }
+    }
+    #endif
 
     #if DEBUG
     // Headless simulator evidence: `simctl launch ... -gate` scans, searches
