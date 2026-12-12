@@ -32,20 +32,27 @@ Duolingo case), so this app owns its OCR and its own full-text index.
   `failBuckets` added. Re-gated on the merged build: 23/23, 939 lines, 23 hits,
   `backupExcluded: true`, worst p95 0.85 ms, and the S0 screen visually verified
   (`search-empty.png`). `gate.json` now has 13 keys (adds integer-only `failBuckets`).
-- Physical-device gate (2026-12-12): the capped 1,100-asset run completed with the reset and
-  args honored, but 552 indexed / 548 failed / 13,878 pending (worst p95 3.49 ms). The
-  failure cause is under diagnosis; per-asset error text stays in the on-device DB and only
-  aggregate bucket counts may leave the device. A stale-report trap was fixed: the script
-  now requires the collected `gate.json` to be strictly newer than any pre-launch report
-  (15 s tolerance). Device evidence is archived under `reports/phase1/device/`; an exit
-  review draft marks the device criteria OPEN until the full pass succeeds.
-- Found and fixed a scan crash: `pendingIDs(limit: Int.max)` trapped on `Int32`; LIMIT
+- Physical-device gate (2026-12-13): **PASS**. Full capped run: 1,100/1,100 indexed,
+  0 failed, 40,181 OCR lines, `searchHits` 50 for the fixed `duolingo` query,
+  `backupExcluded: true`, worst p95 6.54 ms (gate 30 ms), `freeDiskGB` 1. Evidence:
+  `reports/phase1/device/run-2026-12-13-1100-pass/` (aggregate-only, gitignored).
+- Device diagnosis chain (2026-12-12/13): (1) main-actor `meta(for:)` over all 14,978
+  assets caused `0x8BADF00D` scene-update watchdog kills — enumeration now runs off-main
+  and stops at `scanLimit` (`PhotoLibrary.scanMetas(limit:)`); (2) the remaining per-asset
+  failures were `CloudPhotoLibraryErrorDomain:1005`, an iCloud-original fetch refused
+  because the phone had under 1 GB free — after freeing ~2 GB, 300/300 and then 1,100/1,100
+  indexed cleanly. The fast path keeps `isNetworkAccessAllowed` to materialize offloaded
+  originals for OCR; a one-shot `PHAssetResourceManager` fallback exists but was not
+  needed on the passing runs (`fallbackAttempted` 0). `gate.json` now has 20 keys
+  (aggregate counters only: `failDomains`, `failCodes`, `failCloud`, `failProbe`,
+  `fallbackAttempted`, `fallbackSucceeded`, `freeDiskGB`).
+- Scan crash fix (kept): `pendingIDs(limit: Int.max)` trapped on `Int32`; LIMIT
   binds now use `sqlite3_bind_int64`. XCUITest cannot run on this host
   (macOS 27 + Xcode 16.4 testmanagerd handshake); the simctl gate is the evidence path.
 - Latency evidence: the reproducible synthetic harness in `benchmarks/latency_1000/`
-  (1,000 assets / 40,000 OCR lines) measures worst p95 14.3 ms against the 30 ms gate.
-  The earlier real-OCR harness measured 1.59 ms over 39,983 lines. Real-device numbers
-  still required.
+  (1,000 assets / 40,000 lines) measures worst p95 12.7 ms against the 30 ms gate; the
+  real-OCR harness measured 1.59 ms over 39,983 lines; the full device pass measured
+  worst p95 6.54 ms over 40,181 indexed lines.
 - No screenshot is ever deleted automatically. No image is copied into the vault by
   default. No uploads.
 

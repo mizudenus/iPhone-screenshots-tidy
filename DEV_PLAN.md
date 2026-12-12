@@ -613,3 +613,32 @@ locally; it outputs a report without uploading anything.
   state without input tooling.
 - Blocker: the physical iPhone was locked again at the next launch attempt; the diagnostic
   device run needs the phone unlocked and awake for its duration.
+
+
+### 2026-12-13 — device gate wave 3: Phase 1 device gate PASS
+
+- Root-caused the device failures from two local crash-log parses (aggregate only, temp
+  copies deleted): both app crashes were `0x8BADF00D` scene-update watchdog terminations
+  with the main thread blocked in PhotoKit's Core Data XPC (`AppModel.performScan()` →
+  `Collection.map` → `PhotoLibrary.meta(for:)` over all 14,978 assets). Fix (`4838688`):
+  `PhotoLibrary.scanMetas(limit:)` enumerates and maps metadata off-main and stops at
+  `scanLimit`; `screenshotAssets()` removed. `swiftc -typecheck` clean.
+- Added DEBUG error-surface instrumentation (Iris, `b5e4bdd`): `failDomains`, `failCodes`,
+  `failCloud`, then `failProbe` {inCloud, local, unknown}, `fallbackAttempted`,
+  `fallbackSucceeded`, `freeDiskGB`; aggregate-only, messages never exported.
+- COUNT=300 run: 22 indexed / 278 failed, all `CloudPhotoLibraryErrorDomain:1005`.
+- Added a one-shot `PHAssetResourceManager` original-resource fallback with ImageIO
+  downsampling, off-main (`c4b33b7`, `8c8afeb`). Next run: 201/300, `fallbackAttempted` 99 /
+  `fallbackSucceeded` 0, `freeDiskGB` 0 — the phone had under 1 GB free and iCloud-original
+  fetches were refused.
+- After freeing ~2 GB on the phone: COUNT=300 → **300/300 indexed, 0 failed, 12,053 lines,
+  p95 2.1 ms** (archived `reports/phase1/device/run-2026-12-12-300-pass/`). Fallback not
+  exercised (`fallbackAttempted` 0): failures were disk-space refusals, not app defects.
+- Simulator regression on the fallback build: PASS, 23/23, 939 lines, 23 hits,
+  `backupExcluded: true`, worst p95 0.14 ms.
+- Full capped gate: **COUNT=1100 → PASS**, 1,100/1,100 indexed, 0 failed, 40,181 OCR lines,
+  `searchHits` 50 for `duolingo`, `backupExcluded: true`, worst p95 6.54 ms, `freeDiskGB` 1.
+  Evidence: `reports/phase1/device/run-2026-12-13-1100-pass/` (aggregate-only).
+- `gate.json` is now 20 keys; `scripts/device_gate.sh` prints fail buckets/domains/codes,
+  probe, fallback, and disk aggregates. Phase 1 exit criteria on device are met; Vera to
+  re-issue the exit review.
