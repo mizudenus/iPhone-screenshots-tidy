@@ -355,7 +355,8 @@ final class VaultDatabase: @unchecked Sendable {
             try exec("BEGIN IMMEDIATE")
             do {
                 for table in [
-                    "asset_decision", "asset_entity", "search_fts", "search_trigram", "ocr_line",
+                    "asset_decision", "source_app_rule", "asset_entity", "search_fts",
+                    "search_trigram", "ocr_line",
                 ] {
                     let statement = try prepare("DELETE FROM \(table)")
                     defer { sqlite3_finalize(statement) }
@@ -421,9 +422,9 @@ final class VaultDatabase: @unchecked Sendable {
         }
     }
 
-    /// Effective label plus band. A correction wins and reports `corrected`;
-    /// uncorrected assets report the guess's band. The raw confidence is used
-    /// only to pick the band and is never returned (Sentinel C-SRC-2).
+    /// Effective label plus band. Precedence: per-app confirmed label, then the
+    /// per-asset override, then the heuristic guess. The raw confidence only
+    /// picks the band and is never returned (Sentinel C-SRC-2).
     func sourceLabel(assetID: String) throws -> SourceAppLabel {
         try queue.sync {
             let statement = try prepare(
@@ -432,12 +433,81 @@ final class VaultDatabase: @unchecked Sendable {
             defer { sqlite3_finalize(statement) }
             bind(statement, 1, assetID)
             guard sqlite3_step(statement) == SQLITE_ROW else { return .none }
+            let guess = optionalText(statement, 0)
             return SourceAppLabel.effective(
-                guess: optionalText(statement, 0),
+                guess: guess,
                 confidence: optionalDouble(statement, 1),
-                override: optionalText(statement, 2)
+                override: optionalText(statement, 2),
+                appRule: try appRuleLocked(guess: guess)
             )
         }
+    }
+
+    /// The heuristic category behind an asset's label, if it is a real guess.
+    /// Only the category name is returned; no score or OCR text.
+    func sourceGuess(assetID: String) throws -> String? {
+        try queue.sync {
+            let statement = try prepare("SELECT source_guess FROM asset WHERE id = ?")
+            defer { sqlite3_finalize(statement) }
+            bind(statement, 1, assetID)
+            guard sqlite3_step(statement) == SQLITE_ROW else { return nil }
+            return SourceAppLabel.ruleKey(forGuess: optionalText(statement, 0))
+        }
+    }
+
+    // MARK: - Per-app confirmed labels
+
+    /// Stores a user-confirmed label for one heuristic category. The category
+    /// must be a real guess; empty and `unknown` cannot seed a rule (C-SRC-5).
+    func setAppRule(guess rawGuess: String, label: String) throws {
+        guard let guess = SourceAppLabel.ruleKey(forGuess: rawGuess) else {
+            throw DatabaseError(message: "This screenshot has no source app to correct.")
+        }
+        let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 100 else {
+            throw DatabaseError(message: "That source app name can't be saved.")
+        }
+        try queue.sync {
+            let statement = try prepare(
+                """
+                INSERT INTO source_app_rule (guess, label, updated_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(guess) DO UPDATE SET
+                  label = excluded.label,
+                  updated_at = excluded.updated_at
+                """
+            )
+            defer { sqlite3_finalize(statement) }
+            bind(statement, 1, guess)
+            bind(statement, 2, trimmed)
+            sqlite3_bind_double(statement, 3, Date().timeIntervalSince1970)
+            guard sqlite3_step(statement) == SQLITE_DONE else { throw lastError() }
+        }
+    }
+
+    func clearAppRule(guess rawGuess: String) throws {
+        guard let guess = SourceAppLabel.ruleKey(forGuess: rawGuess) else { return }
+        try queue.sync {
+            let statement = try prepare("DELETE FROM source_app_rule WHERE guess = ?")
+            defer { sqlite3_finalize(statement) }
+            bind(statement, 1, guess)
+            guard sqlite3_step(statement) == SQLITE_DONE else { throw lastError() }
+        }
+    }
+
+    /// Read-only lookup used by the correction sheet to describe the current
+    /// rule without exposing any stored score.
+    func appRule(guess rawGuess: String) throws -> String? {
+        try queue.sync { try appRuleLocked(guess: rawGuess) }
+    }
+
+    private func appRuleLocked(guess rawGuess: String?) throws -> String? {
+        guard let guess = SourceAppLabel.ruleKey(forGuess: rawGuess) else { return nil }
+        let statement = try prepare("SELECT label FROM source_app_rule WHERE guess = ?")
+        defer { sqlite3_finalize(statement) }
+        bind(statement, 1, guess)
+        guard sqlite3_step(statement) == SQLITE_ROW else { return nil }
+        return optionalText(statement, 0)
     }
 
     // MARK: - Review decisions
@@ -522,11 +592,100 @@ final class VaultDatabase: @unchecked Sendable {
         }
     }
 
+    // MARK: - Review queue reads
+
+    /// One pass over the indexed screenshots for R0. Returns band/reason/date
+    /// and the effective source-app label; never OCR text or a raw confidence.
+    /// `assetID` rides along only as the internal navigation key.
+    func reviewRows(limit: Int = 5_000) throws -> [ReviewRow] {
+        try queue.sync {
+            let rules = try appRuleMapLocked()
+            let statement = try prepare(
+                """
+                SELECT a.id, a.created_at, a.usefulness_score, a.usefulness_reason,
+                  d.decision, a.source_guess, a.source_confidence, a.source_override
+                FROM asset a
+                LEFT JOIN asset_decision d ON d.asset_id = a.id
+                WHERE a.state = 'indexed'
+                ORDER BY a.created_at DESC
+                LIMIT ?
+                """
+            )
+            defer { sqlite3_finalize(statement) }
+            sqlite3_bind_int64(statement, 1, Int64(limit))
+
+            var rows: [ReviewRow] = []
+            while sqlite3_step(statement) == SQLITE_ROW {
+                let guess = optionalText(statement, 5)
+                let label = SourceAppLabel.effective(
+                    guess: guess,
+                    confidence: optionalDouble(statement, 6),
+                    override: optionalText(statement, 7),
+                    appRule: SourceAppLabel.ruleKey(forGuess: guess).flatMap { rules[$0] }
+                )
+                rows.append(
+                    ReviewRow(
+                        assetID: text(statement, 0),
+                        createdAt: date(statement, 1),
+                        score: optionalDouble(statement, 2),
+                        reason: optionalText(statement, 3),
+                        decision: optionalText(statement, 4).flatMap { ReviewDecision(rawValue: $0) },
+                        sourceApp: label
+                    )
+                )
+            }
+            return rows
+        }
+    }
+
+    func reviewRow(assetID: String) throws -> ReviewRow? {
+        try queue.sync {
+            let rules = try appRuleMapLocked()
+            let statement = try prepare(
+                """
+                SELECT a.created_at, a.usefulness_score, a.usefulness_reason,
+                  d.decision, a.source_guess, a.source_confidence, a.source_override
+                FROM asset a
+                LEFT JOIN asset_decision d ON d.asset_id = a.id
+                WHERE a.id = ?
+                """
+            )
+            defer { sqlite3_finalize(statement) }
+            bind(statement, 1, assetID)
+            guard sqlite3_step(statement) == SQLITE_ROW else { return nil }
+            let guess = optionalText(statement, 4)
+            return ReviewRow(
+                assetID: assetID,
+                createdAt: date(statement, 0),
+                score: optionalDouble(statement, 1),
+                reason: optionalText(statement, 2),
+                decision: optionalText(statement, 3).flatMap { ReviewDecision(rawValue: $0) },
+                sourceApp: SourceAppLabel.effective(
+                    guess: guess,
+                    confidence: optionalDouble(statement, 5),
+                    override: optionalText(statement, 6),
+                    appRule: SourceAppLabel.ruleKey(forGuess: guess).flatMap { rules[$0] }
+                )
+            )
+        }
+    }
+
+    private func appRuleMapLocked() throws -> [String: String] {
+        let statement = try prepare("SELECT guess, label FROM source_app_rule")
+        defer { sqlite3_finalize(statement) }
+        var map: [String: String] = [:]
+        while sqlite3_step(statement) == SQLITE_ROW {
+            map[text(statement, 0)] = text(statement, 1)
+        }
+        return map
+    }
+
     // MARK: - Capture cards
 
     /// Saves a new card derived from an existing asset. The source screenshot's
-    /// creation date is snapshotted for display; no image, filename, or local
-    /// identifier is stored. Validation runs before any write.
+    /// creation date and effective source-app label are snapshotted for display;
+    /// no image, filename, or local identifier is stored. Validation runs before
+    /// any write.
     @discardableResult
     func createCard(
         assetID: String,
@@ -539,11 +698,23 @@ final class VaultDatabase: @unchecked Sendable {
             kind: kind, title: title, body: body, fields: fields
         )
         return try queue.sync {
-            let lookup = try prepare("SELECT created_at FROM asset WHERE id = ?")
+            let lookup = try prepare(
+                """
+                SELECT created_at, source_guess, source_confidence, source_override
+                FROM asset WHERE id = ?
+                """
+            )
             defer { sqlite3_finalize(lookup) }
             bind(lookup, 1, assetID)
             guard sqlite3_step(lookup) == SQLITE_ROW else { throw CardError.assetMissing }
             let sourceDate = date(lookup, 0)
+            let effective = SourceAppLabel.effective(
+                guess: optionalText(lookup, 1),
+                confidence: optionalDouble(lookup, 2),
+                override: optionalText(lookup, 3),
+                appRule: try appRuleLocked(guess: optionalText(lookup, 1))
+            )
+            let snapshot = CardSourceApp(effective)
 
             let id = UUID().uuidString
             let now = Date().timeIntervalSince1970
@@ -551,8 +722,9 @@ final class VaultDatabase: @unchecked Sendable {
                 """
                 INSERT INTO card
                   (id, asset_id, kind, title, body, fields_json, source_date,
-                   created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                   source_app_label, source_app_band, source_app_corrected,
+                   source_app_scope, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """
             )
             defer { sqlite3_finalize(statement) }
@@ -563,8 +735,12 @@ final class VaultDatabase: @unchecked Sendable {
             bind(statement, 5, prepared.body)
             bind(statement, 6, try Self.encodeFields(prepared.fields))
             bindOptionalDouble(statement, 7, sourceDate?.timeIntervalSince1970)
-            sqlite3_bind_double(statement, 8, now)
-            sqlite3_bind_double(statement, 9, now)
+            bindOptional(statement, 8, snapshot?.label)
+            bindOptional(statement, 9, snapshot?.band.rawValue)
+            sqlite3_bind_int(statement, 10, snapshot?.corrected == true ? 1 : 0)
+            bindOptional(statement, 11, snapshot?.scope.rawValue)
+            sqlite3_bind_double(statement, 12, now)
+            sqlite3_bind_double(statement, 13, now)
             guard sqlite3_step(statement) == SQLITE_DONE else { throw lastError() }
 
             return CaptureCard(
@@ -575,9 +751,54 @@ final class VaultDatabase: @unchecked Sendable {
                 body: prepared.body,
                 fields: prepared.fields,
                 sourceDate: sourceDate,
+                sourceApp: snapshot,
                 createdAt: Date(timeIntervalSince1970: now),
                 updatedAt: Date(timeIntervalSince1970: now)
             )
+        }
+    }
+
+    /// Re-snapshots the source-app label from the screenshot's current effective
+    /// label. Only ever called when the user taps Update source app (C-UI-5);
+    /// nothing rewrites a saved card automatically.
+    func updateCardSourceApp(id: String) throws -> CaptureCard {
+        try queue.sync {
+            guard let existing = try cardLocked(id: id) else { throw CardError.cardMissing }
+            let lookup = try prepare(
+                """
+                SELECT source_guess, source_confidence, source_override
+                FROM asset WHERE id = ?
+                """
+            )
+            defer { sqlite3_finalize(lookup) }
+            bind(lookup, 1, existing.assetID)
+            guard sqlite3_step(lookup) == SQLITE_ROW else { throw CardError.assetMissing }
+            let guess = optionalText(lookup, 0)
+            let effective = SourceAppLabel.effective(
+                guess: guess,
+                confidence: optionalDouble(lookup, 1),
+                override: optionalText(lookup, 2),
+                appRule: try appRuleLocked(guess: guess)
+            )
+            let snapshot = CardSourceApp(effective)
+
+            let statement = try prepare(
+                """
+                UPDATE card SET source_app_label = ?, source_app_band = ?,
+                  source_app_corrected = ?, source_app_scope = ?, updated_at = ?
+                WHERE id = ?
+                """
+            )
+            defer { sqlite3_finalize(statement) }
+            bindOptional(statement, 1, snapshot?.label)
+            bindOptional(statement, 2, snapshot?.band.rawValue)
+            sqlite3_bind_int(statement, 3, snapshot?.corrected == true ? 1 : 0)
+            bindOptional(statement, 4, snapshot?.scope.rawValue)
+            sqlite3_bind_double(statement, 5, Date().timeIntervalSince1970)
+            bind(statement, 6, id)
+            guard sqlite3_step(statement) == SQLITE_DONE else { throw lastError() }
+            guard let updated = try cardLocked(id: id) else { throw CardError.cardMissing }
+            return updated
         }
     }
 
@@ -629,7 +850,8 @@ final class VaultDatabase: @unchecked Sendable {
             let statement = try prepare(
                 """
                 SELECT id, asset_id, kind, title, body, fields_json, source_date,
-                  created_at, updated_at
+                  created_at, updated_at, source_app_label, source_app_band,
+                  source_app_corrected, source_app_scope
                 FROM card
                 WHERE asset_id = ?
                 ORDER BY created_at DESC, rowid DESC
@@ -651,7 +873,8 @@ final class VaultDatabase: @unchecked Sendable {
             let statement = try prepare(
                 """
                 SELECT id, asset_id, kind, title, body, fields_json, source_date,
-                  created_at, updated_at
+                  created_at, updated_at, source_app_label, source_app_band,
+                  source_app_corrected, source_app_scope
                 FROM card
                 ORDER BY created_at DESC, rowid DESC
                 LIMIT ?
@@ -671,7 +894,8 @@ final class VaultDatabase: @unchecked Sendable {
         let statement = try prepare(
             """
             SELECT id, asset_id, kind, title, body, fields_json, source_date,
-              created_at, updated_at
+              created_at, updated_at, source_app_label, source_app_band,
+              source_app_corrected, source_app_scope
             FROM card
             WHERE id = ?
             """
@@ -688,6 +912,19 @@ final class VaultDatabase: @unchecked Sendable {
               let updatedAt = date(statement, 8) else {
             throw DatabaseError(message: "A card could not be read.")
         }
+        let snapshot: CardSourceApp?
+        if let label = optionalText(statement, 9) {
+            snapshot = CardSourceApp(
+                label: label,
+                band: optionalText(statement, 10)
+                    .flatMap { SourceAppBand(rawValue: $0) } ?? .none,
+                corrected: sqlite3_column_int(statement, 11) != 0,
+                scope: optionalText(statement, 12)
+                    .flatMap { SourceAppScope(rawValue: $0) } ?? .heuristic
+            )
+        } else {
+            snapshot = nil
+        }
         return CaptureCard(
             id: text(statement, 0),
             assetID: text(statement, 1),
@@ -696,6 +933,7 @@ final class VaultDatabase: @unchecked Sendable {
             body: text(statement, 4),
             fields: try Self.decodeFields(text(statement, 5)),
             sourceDate: date(statement, 6),
+            sourceApp: snapshot,
             createdAt: createdAt,
             updatedAt: updatedAt
         )
@@ -984,8 +1222,9 @@ final class VaultDatabase: @unchecked Sendable {
 
             -- Capture cards (spec §5). asset_id is a plain text reference, NOT a
             -- cascading foreign key: a card must outlive its screenshot. No
-            -- images, thumbnails, filenames, paths, or PhotoKit identifiers are
-            -- stored here (Sentinel D3/C-EXPORT-4).
+            -- images, thumbnails, filenames, paths, or scores are stored here.
+            -- The PhotoKit identifier is stored internally only, in asset_id,
+            -- and is never displayed, announced, logged, or exported.
             CREATE TABLE IF NOT EXISTS card (
               id TEXT PRIMARY KEY,
               asset_id TEXT NOT NULL,
@@ -994,12 +1233,25 @@ final class VaultDatabase: @unchecked Sendable {
               body TEXT NOT NULL DEFAULT '',
               fields_json TEXT NOT NULL DEFAULT '{}',
               source_date REAL,
+              source_app_label TEXT,
+              source_app_band TEXT,
+              source_app_corrected INTEGER NOT NULL DEFAULT 0,
+              source_app_scope TEXT,
               created_at REAL NOT NULL,
               updated_at REAL NOT NULL
             );
 
             CREATE INDEX IF NOT EXISTS idx_card_asset ON card(asset_id);
             CREATE INDEX IF NOT EXISTS idx_card_updated ON card(updated_at DESC);
+
+            -- Per-app user-confirmed source-app label (Sentinel C-SRC-5). Keyed
+            -- by the normalized heuristic category, never arbitrary free text.
+            -- It lives in the backup-excluded vault and is never evidence.
+            CREATE TABLE IF NOT EXISTS source_app_rule (
+              guess TEXT PRIMARY KEY,
+              label TEXT NOT NULL,
+              updated_at REAL NOT NULL
+            );
 
             CREATE VIRTUAL TABLE IF NOT EXISTS search_fts USING fts5(
               text,
@@ -1033,6 +1285,16 @@ final class VaultDatabase: @unchecked Sendable {
         // Usefulness v1 output: one score and one closed-vocabulary reason.
         try ensureColumn(table: "asset", column: "usefulness_score", definition: "REAL")
         try ensureColumn(table: "asset", column: "usefulness_reason", definition: "TEXT")
+
+        // Card source-app snapshot (C-UI-5). Guarded for vaults created before
+        // the snapshot columns existed.
+        try ensureColumn(table: "card", column: "source_app_label", definition: "TEXT")
+        try ensureColumn(table: "card", column: "source_app_band", definition: "TEXT")
+        try ensureColumn(
+            table: "card", column: "source_app_corrected",
+            definition: "INTEGER NOT NULL DEFAULT 0"
+        )
+        try ensureColumn(table: "card", column: "source_app_scope", definition: "TEXT")
     }
 
     /// Adds a column only when `PRAGMA table_info` does not list it yet.

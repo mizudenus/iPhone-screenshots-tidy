@@ -13,6 +13,12 @@ struct RootView: View {
                 .tag(1)
                 .tabItem { Label("Search", systemImage: "magnifyingglass") }
 
+            // Review is the third tab visually, tag 3 (spec §4). Scan keeps
+            // tag 2 so the DEBUG tab-selection contract does not shift.
+            ReviewView()
+                .tag(3)
+                .tabItem { Label("Review", systemImage: "checklist") }
+
             ScanView()
                 .tag(2)
                 .tabItem { Label("Scan", systemImage: "arrow.triangle.2.circlepath") }

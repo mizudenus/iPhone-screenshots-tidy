@@ -14,6 +14,15 @@ final class AppModel: ObservableObject {
         case failed(String)
     }
 
+    /// Loading state for the Review tab. `failed` is message-free; the view
+    /// shows its own copy so no error string or filename reaches the screen.
+    enum ReviewLoadState: Equatable {
+        case idle
+        case loading
+        case ready
+        case failed
+    }
+
     @Published var authorization: PHAuthorizationStatus
     @Published var stats = VaultStats.empty
     @Published var scanState: ScanState = .idle
@@ -33,6 +42,10 @@ final class AppModel: ObservableObject {
     /// Bound to the root TabView; used by Search's Open Library / View scan actions.
     @Published var selectedTab = 0
     @Published var bannerError: String?
+    /// Review queue snapshot and aggregate counts (never per-asset content).
+    @Published var reviewRows: [ReviewRow] = []
+    @Published var reviewCounts = VaultDatabase.ReviewQueueCounts()
+    @Published var reviewLoadState: ReviewLoadState = .idle
     /// Whole-GB free space on the app volume, refreshed on launch, refresh, and
     /// scan start. Gate evidence reports this integer.
     @Published private(set) var freeDiskGB = 0
@@ -165,9 +178,10 @@ final class AppModel: ObservableObject {
 
     init() {
         #if DEBUG
-        // UI-evidence helper (-initial-tab 0|1|2); out-of-range or missing
-        // values keep the default Library tab. Never starts a scan by itself.
-        if let tab = Self.intArgument(after: "-initial-tab"), (0...2).contains(tab) {
+        // UI-evidence helper (-initial-tab 0|1|2|3); out-of-range or missing
+        // values keep the default Library tab. Tags are stable: 0 Library,
+        // 1 Search, 2 Scan, 3 Review. Never starts a scan by itself.
+        if let tab = Self.intArgument(after: "-initial-tab"), (0...3).contains(tab) {
             selectedTab = tab
         }
         #endif
@@ -348,6 +362,193 @@ final class AppModel: ObservableObject {
     func lines(for assetID: String) -> [OCRLine] {
         guard let database else { return [] }
         return (try? database.lines(assetID: assetID)) ?? []
+    }
+
+    // MARK: - Review queue (Phase 2 Stage C1)
+
+    /// Loads the review snapshot off the main actor. On failure the state is
+    /// `failed` and the view shows fixed copy; no thrown text is surfaced.
+    func loadReview() async {
+        guard let database else {
+            reviewLoadState = .failed
+            return
+        }
+        if reviewLoadState == .idle { reviewLoadState = .loading }
+        let snapshot: (rows: [ReviewRow], counts: VaultDatabase.ReviewQueueCounts)? =
+            await Task.detached(priority: .userInitiated) {
+                guard let rows = try? database.reviewRows(),
+                      let counts = try? database.decisionCounts() else {
+                    return nil
+                }
+                return (rows, counts)
+            }.value
+        if let snapshot {
+            reviewRows = snapshot.rows
+            reviewCounts = snapshot.counts
+            reviewLoadState = .ready
+        } else {
+            reviewLoadState = .failed
+        }
+    }
+
+    func reviewRow(assetID: String) -> ReviewRow? {
+        guard let database else { return nil }
+        return try? database.reviewRow(assetID: assetID)
+    }
+
+    /// Applies one review label. A label only: no PhotoKit change is requested.
+    @discardableResult
+    func setDecision(_ decision: ReviewDecision, forAssetID id: String) -> Bool {
+        guard let database, (try? database.setDecision(decision, forAsset: id)) != nil else {
+            return false
+        }
+        updateLocalDecision(id, decision: decision)
+        return true
+    }
+
+    @discardableResult
+    func clearDecision(forAssetID id: String) -> Bool {
+        guard let database, (try? database.clearDecision(forAsset: id)) != nil else {
+            return false
+        }
+        updateLocalDecision(id, decision: nil)
+        return true
+    }
+
+    private func updateLocalDecision(_ id: String, decision: ReviewDecision?) {
+        if let index = reviewRows.firstIndex(where: { $0.assetID == id }) {
+            reviewRows[index] = reviewRows[index].with(decision: decision)
+        }
+        if let database, let counts = try? database.decisionCounts() {
+            reviewCounts = counts
+        }
+    }
+
+    // MARK: - Source-app correction (Phase 2 Stage C1)
+
+    func sourceLabel(assetID: String) -> SourceAppLabel? {
+        guard let database else { return nil }
+        return try? database.sourceLabel(assetID: assetID)
+    }
+
+    func sourceGuess(assetID: String) -> String? {
+        guard let database else { return nil }
+        return try? database.sourceGuess(assetID: assetID)
+    }
+
+    /// "Yes, that's right": confirms the heuristic category as a per-app label.
+    /// Stored on-device only; never derived from OCR text in this method.
+    @discardableResult
+    func confirmSourceAppGuess(assetID: String) -> Bool {
+        guard let database, let guess = sourceGuess(assetID: assetID) else { return false }
+        let label = SourceAppDisplay.name(forGuess: guess)
+        guard (try? database.setAppRule(guess: guess, label: label)) != nil else {
+            return false
+        }
+        refreshSourceInRows(assetID: assetID)
+        return true
+    }
+
+    /// "Choose app…": stores the user's label for this heuristic category.
+    @discardableResult
+    func chooseSourceApp(assetID: String, label: String) -> Bool {
+        guard let database, let guess = sourceGuess(assetID: assetID) else { return false }
+        guard (try? database.setAppRule(guess: guess, label: label)) != nil else {
+            return false
+        }
+        refreshSourceInRows(assetID: assetID)
+        return true
+    }
+
+    /// "Use the guess": drops the per-app rule and any per-asset override so the
+    /// automatic heuristic label returns.
+    @discardableResult
+    func useSourceAppGuess(assetID: String) -> Bool {
+        guard let database else { return false }
+        if let guess = sourceGuess(assetID: assetID) {
+            try? database.clearAppRule(guess: guess)
+        }
+        try? database.clearSourceOverride(assetID)
+        refreshSourceInRows(assetID: assetID)
+        return true
+    }
+
+    private func refreshSourceInRows(assetID: String) {
+        guard let label = sourceLabel(assetID: assetID),
+              let index = reviewRows.firstIndex(where: { $0.assetID == assetID }) else {
+            return
+        }
+        let row = reviewRows[index]
+        reviewRows[index] = ReviewRow(
+            assetID: row.assetID,
+            createdAt: row.createdAt,
+            score: row.score,
+            reason: row.reason,
+            decision: row.decision,
+            sourceApp: label
+        )
+    }
+
+    // MARK: - Capture cards (Phase 2 Stage C1)
+
+    func cards(assetID: String) -> [CaptureCard] {
+        guard let database else { return [] }
+        return (try? database.cards(assetID: assetID)) ?? []
+    }
+
+    func card(id: String) -> CaptureCard? {
+        guard let database else { return nil }
+        return try? database.card(id: id)
+    }
+
+    @discardableResult
+    func createCard(
+        assetID: String,
+        kind: CardKind,
+        title: String?,
+        body: String,
+        fields: [String: String]
+    ) throws -> CaptureCard {
+        guard let database else {
+            throw DatabaseError(message: "The on-device vault is unavailable.")
+        }
+        return try database.createCard(
+            assetID: assetID, kind: kind, title: title, body: body, fields: fields
+        )
+    }
+
+    @discardableResult
+    func updateCard(
+        id: String, title: String?, body: String, fields: [String: String]
+    ) throws -> CaptureCard {
+        guard let database else {
+            throw DatabaseError(message: "The on-device vault is unavailable.")
+        }
+        return try database.updateCard(id: id, title: title, body: body, fields: fields)
+    }
+
+    func deleteCard(id: String) throws {
+        guard let database else {
+            throw DatabaseError(message: "The on-device vault is unavailable.")
+        }
+        try database.deleteCard(id: id)
+    }
+
+    /// "Update source app": re-snapshots the label from the current effective
+    /// label. Only the user's tap calls this; nothing rewrites a card silently.
+    @discardableResult
+    func updateCardSourceApp(id: String) throws -> CaptureCard {
+        guard let database else {
+            throw DatabaseError(message: "The on-device vault is unavailable.")
+        }
+        return try database.updateCardSourceApp(id: id)
+    }
+
+    /// True when the card's snapshot differs from the asset's current label, so
+    /// C2 can offer Update source app. A missing asset returns false.
+    func cardSourceAppDiffers(_ card: CaptureCard) -> Bool {
+        guard let current = sourceLabel(assetID: card.assetID) else { return false }
+        return CardSourceApp(current) != card.sourceApp
     }
 
     #if DEBUG
