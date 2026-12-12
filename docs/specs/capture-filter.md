@@ -34,8 +34,10 @@ Three claims this phase must make visibly true:
 - **No card search in Phase 2.** Search continues to cover OCR text only. Cards become
   searchable when organizing lands (Phase 3); see §16.
 - **No multi-card export, tags, collections, or card categories.** Those are Phase 3.
-- No source-app detection model in this spec's UI beyond the badge and correction flow; the
-  classifier is Iris/Echo's build. The UI contract is fixed here.
+- **No source-app classifier in Phase 2.** Phase 2 ships deterministic usefulness rules and
+  the keyword-only source-app heuristic; the UI contract for the badge and correction flow is
+  fixed here. Any Core ML classifier is deferred and out of scope; introducing one requires a
+  separate Sentinel privacy review first.
 
 ## 3. Grounding — what exists today
 
