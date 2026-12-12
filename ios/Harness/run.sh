@@ -1,9 +1,11 @@
 #!/bin/bash
-# Stage B1 + C1 data-layer harness. Compiles the app's Data sources for macOS (no
-# PhotoKit, Vision, or SwiftUI) and asserts schema, correction persistence,
-# per-app precedence, card snapshots, review ordering, card CRUD, and usefulness parity with the Python reference.
+# Stage B1 + C1 + C2 data-layer harness. Compiles the app's Data sources for macOS
+# (no PhotoKit, Vision, or SwiftUI) and asserts schema, correction persistence,
+# per-app precedence, card snapshots, review ordering, card CRUD, usefulness parity
+# with the Python reference, and the X0 Markdown/JSON export formatter.
 # Synthetic fixtures only; output is aggregate pass/fail plus closed-vocabulary
-# reason names and scores.
+# reason names and scores. No card value is printed; export checks inspect keys,
+# sizes, escaping, and parsed structure (C-EXPORT-7).
 set -euo pipefail
 
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
@@ -19,6 +21,7 @@ swiftc -swift-version 5 -o "$WORK/harness" \
   "$REPO/ios/ScreenshotVault/Data/UsefulnessScorer.swift" \
   "$REPO/ios/ScreenshotVault/Data/Card.swift" \
   "$REPO/ios/ScreenshotVault/Data/Review.swift" \
+  "$REPO/ios/ScreenshotVault/Data/CardExport.swift" \
   "$REPO/ios/Harness/main.swift" \
   -lsqlite3
 

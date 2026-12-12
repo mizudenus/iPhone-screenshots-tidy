@@ -17,6 +17,7 @@ struct CardScreenView: View {
     @State private var saveError = false
     @State private var validationError = false
     @State private var showDeleteConfirm = false
+    @State private var showExport = false
     @State private var saveTask: Task<Void, Never>?
     @State private var isLoaded = false
 
@@ -45,25 +46,40 @@ struct CardScreenView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                Menu {
-                    if let card, model.cardSourceAppDiffers(card) {
-                        Button {
-                            updateSourceApp()
-                        } label: {
-                            Label("Update source app", systemImage: "arrow.triangle.2.circlepath")
-                        }
-                        .accessibilityIdentifier("card.updateSourceApp")
-                    }
-                    Button(role: .destructive) {
-                        showDeleteConfirm = true
+                HStack(spacing: 14) {
+                    // X0 entry (spec §9.5/§10). Disabled for an empty card so
+                    // there is nothing to export; no file exists until the
+                    // user taps Share… inside the sheet (C-EXPORT-2).
+                    Button {
+                        persist()
+                        showExport = true
                     } label: {
-                        Label("Delete card", systemImage: "trash")
+                        Image(systemName: "square.and.arrow.up")
                     }
-                    .accessibilityIdentifier("card.delete")
-                } label: {
-                    Image(systemName: "ellipsis.circle")
+                    .disabled(!canExport)
+                    .accessibilityLabel("Share")
+                    .accessibilityIdentifier("card.share")
+
+                    Menu {
+                        if let card, model.cardSourceAppDiffers(card) {
+                            Button {
+                                updateSourceApp()
+                            } label: {
+                                Label("Update source app", systemImage: "arrow.triangle.2.circlepath")
+                            }
+                            .accessibilityIdentifier("card.updateSourceApp")
+                        }
+                        Button(role: .destructive) {
+                            showDeleteConfirm = true
+                        } label: {
+                            Label("Delete card", systemImage: "trash")
+                        }
+                        .accessibilityIdentifier("card.delete")
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                    }
+                    .accessibilityLabel("Card actions")
                 }
-                .accessibilityLabel("Card actions")
             }
         }
         .task { load() }
@@ -73,7 +89,33 @@ struct CardScreenView: View {
                 deleteConfirmation
             }
         }
+        .sheet(isPresented: $showExport) {
+            if let content = liveContent {
+                CardExportSheet(content: content)
+            }
+        }
         .accessibilityIdentifier("card.screen")
+    }
+
+    /// Live editor values, so the export previews match what is on screen and
+    /// include an edit that is still inside the debounce window.
+    private var liveContent: CardExportContent? {
+        guard let card else { return nil }
+        return CardExportContent(
+            kind: card.kind,
+            title: title,
+            body: bodyText,
+            fields: fields,
+            sourceDate: card.sourceDate,
+            sourceApp: card.sourceApp,
+            createdAt: card.createdAt,
+            updatedAt: card.updatedAt
+        )
+    }
+
+    private var canExport: Bool {
+        guard let content = liveContent else { return false }
+        return !CardExport.isEmpty(content)
     }
 
     private var displayTitle: String {
@@ -124,6 +166,13 @@ struct CardScreenView: View {
                     Text("Couldn't save this card. Nothing was lost.")
                         .font(.footnote)
                         .foregroundStyle(.red)
+                }
+
+                if !canExport {
+                    Text("Add something to the card first.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("card.share.empty")
                 }
 
                 Text("Stays on this iPhone until you share it.")
@@ -292,6 +341,14 @@ struct CardScreenView: View {
         title = loadedCard.title ?? ""
         bodyText = loadedCard.body
         fields = loadedCard.fields
+        #if DEBUG
+        // UI-evidence helper: `simctl launch ... -export-preview` opens X0 on
+        // top of this real C2 screen. It writes no file; only a tapped Share…
+        // ever does.
+        if ProcessInfo.processInfo.arguments.contains("-export-preview") {
+            DispatchQueue.main.async { showExport = true }
+        }
+        #endif
     }
 
     /// CF-20: the card-load failure keeps a retry in place instead of sending
