@@ -36,6 +36,11 @@ Duolingo case), so this app owns its OCR and its own full-text index.
   0 failed, 40,181 OCR lines, `searchHits` 50 for the fixed `duolingo` query,
   `backupExcluded: true`, worst p95 6.54 ms (gate 30 ms), `freeDiskGB` 1. Evidence:
   `reports/phase1/device/run-2026-12-13-1100-pass/` (aggregate-only, gitignored).
+- Phase 1 exit (2026-12-13): Vera's review (`reports/phase1/exit-review-2026-12-13.md`,
+  gitignored) is **READY TO SIGN**; all four device criteria PASS. Sentinel co-signed the
+  privacy exit (`reports/governance/phase1-exit-cosign-2026-12-13.md`, tracked). Phase 2 may
+  start after the follow-ups Vera lists (full-library pass, forced-failure retry test,
+  VoiceOver/Dynamic Type runtime checks, low-disk preflight guard).
 - Device diagnosis chain (2026-12-12/13): (1) main-actor `meta(for:)` over all 14,978
   assets caused `0x8BADF00D` scene-update watchdog kills — enumeration now runs off-main
   and stops at `scanLimit` (`PhotoLibrary.scanMetas(limit:)`); (2) the remaining per-asset
