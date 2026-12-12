@@ -17,6 +17,16 @@ enum PhotoLibraryError: LocalizedError {
     }
 }
 
+/// PhotoKit image-request failure with aggregate-only metadata. The message is
+/// kept for the on-device error column only; gate reporting uses domain/code and
+/// the `inCloud` flag, never the message.
+struct PhotoImageError: Error, LocalizedError {
+    let underlying: NSError
+    let inCloud: Bool
+
+    var errorDescription: String? { underlying.localizedDescription }
+}
+
 final class PhotoLibrary {
     static let imageManager = PHCachingImageManager()
 
@@ -101,7 +111,13 @@ final class PhotoLibrary {
                 }
                 if let error = info?[PHImageErrorKey] as? Error {
                     finished = true
-                    continuation.resume(throwing: error)
+                    let inCloud = (info?[PHImageResultIsInCloudKey] as? Bool) ?? false
+                    continuation.resume(
+                        throwing: PhotoImageError(
+                            underlying: error as NSError,
+                            inCloud: inCloud
+                        )
+                    )
                     return
                 }
                 if let degraded = info?[PHImageResultIsDegradedKey] as? Bool, degraded {

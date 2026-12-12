@@ -59,6 +59,9 @@ final class AppModel: ObservableObject {
     }
 
     private var failureCounts: [FailureBucket: Int] = [:]
+    private var failureDomains: [String: Int] = [:]
+    private var failureCodes: [String: Int] = [:]
+    private var failureCloud = 0
 
     /// Read-only snapshot for gate.json: fixed camelCase names, integers only.
     var failureBuckets: [String: Int] {
@@ -69,11 +72,38 @@ final class AppModel: ObservableObject {
         return counts
     }
 
-    private func recordFailure(_ bucket: FailureBucket) {
+    /// NSError domains only (e.g. NSCocoaErrorDomain); no messages.
+    var failDomains: [String: Int] { failureDomains }
+    /// "<domain>:<numeric code>" keys only.
+    var failCodes: [String: Int] { failureCodes }
+    /// Failing image fetches where PhotoKit reported PHImageResultIsInCloudKey.
+    var failCloud: Int { failureCloud }
+
+    private func recordFailure(_ bucket: FailureBucket, error: Error? = nil) {
         failureCounts[bucket, default: 0] += 1
+        guard let error else { return }
+
+        let nsError: NSError
+        if let imageError = error as? PhotoImageError {
+            nsError = imageError.underlying
+            if imageError.inCloud { failureCloud += 1 }
+        } else if error is PhotoLibraryError || error is OCRError
+                    || error is DatabaseError || error is CancellationError {
+            // Our own Swift error types are not meaningful NSError domains.
+            nsError = NSError(domain: "swift", code: 0)
+        } else {
+            nsError = error as NSError
+        }
+        failureDomains[nsError.domain, default: 0] += 1
+        failureCodes["\(nsError.domain):\(nsError.code)", default: 0] += 1
     }
 
     private func bucket(for error: Error) -> FailureBucket {
+        if let imageError = error as? PhotoImageError {
+            return imageError.underlying.domain == PHPhotosErrorDomain
+                ? .photoKitNetwork
+                : .other
+        }
         if error is CancellationError { return .cancelled }
         if let photoError = error as? PhotoLibraryError {
             switch photoError {
@@ -265,6 +295,9 @@ final class AppModel: ObservableObject {
         #if DEBUG
         // Each gate run reports only its own failures.
         failureCounts.removeAll()
+        failureDomains.removeAll()
+        failureCodes.removeAll()
+        failureCloud = 0
         #endif
 
         if authorization == .notDetermined {
@@ -423,7 +456,7 @@ final class AppModel: ObservableObject {
         } catch {
             #if DEBUG
             // Classify the same error handed to markFailed; never store its text.
-            recordFailure(bucket(for: error))
+            recordFailure(bucket(for: error), error: error)
             #endif
             try? database.markFailed(assetID, error: error.localizedDescription)
             return .failed
