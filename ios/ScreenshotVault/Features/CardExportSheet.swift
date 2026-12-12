@@ -292,13 +292,14 @@ enum CardExportFile {
     }
 
     /// Deletes every `screenshot-vault-card-*` file in the export directory.
-    /// Called before a write and when the sheet appears or disappears, so an
-    /// interrupted share cannot leave a stale export behind.
+    /// Called at launch and before a write and when the sheet appears or
+    /// disappears, so an interrupted share cannot leave a stale export behind.
     static func removeStaleFiles() {
-        guard let dir = try? directory(),
-              let entries = try? FileManager.default.contentsOfDirectory(
-                  at: dir, includingPropertiesForKeys: nil
-              ) else {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent(directoryName, isDirectory: true)
+        guard let entries = try? FileManager.default.contentsOfDirectory(
+            at: dir, includingPropertiesForKeys: nil
+        ) else {
             return
         }
         for entry in entries where entry.lastPathComponent.hasPrefix(CardExport.filenamePrefix) {
