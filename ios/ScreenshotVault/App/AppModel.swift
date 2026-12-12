@@ -335,8 +335,7 @@ final class AppModel: ObservableObject {
         UIApplication.shared.isIdleTimerDisabled = true
         defer { UIApplication.shared.isIdleTimerDisabled = false }
 
-        let screenshots = await photoLibrary.screenshotAssets()
-        let metas = screenshots.map(photoLibrary.meta)
+        let metas = await photoLibrary.scanMetas(limit: scanLimit)
         do {
             try database.register(metas)
         } catch {
