@@ -15,6 +15,14 @@ enum AssetState: String {
     case failed
 }
 
+/// User review label for one screenshot (spec §6.3). A label only: `discard`
+/// is the internal value behind "Not useful" and never deletes anything.
+enum ReviewDecision: String, CaseIterable, Equatable {
+    case keep
+    case review
+    case discard
+}
+
 struct VaultAsset: Identifiable, Equatable {
     let id: String
     var filename: String

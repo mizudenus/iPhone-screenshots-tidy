@@ -620,23 +620,42 @@ final class AppModel: ObservableObject {
                 languages: result.languages
             )
 
-            // Phase 2: entities and the source-app guess run off-main after the
-            // text lands, over stored lines only. No image is read here.
+            // Phase 2: entities, the source-app guess, and the usefulness score
+            // run off-main after the text lands, over stored lines only. No image
+            // is read here and no raw text leaves this task.
             let extractionInput = savedLines.map {
                 EntityExtractor.Line(text: $0.text, lineID: $0.lineID)
             }
             let lineTexts = savedLines.map(\.text)
-            let (entities, sourceGuess) = await Task.detached(priority: .utility) {
-                (
-                    EntityExtractor.extract(from: extractionInput),
-                    SourceAppHeuristic.guess(from: lineTexts)
+            // saveOCR stores the same non-empty lines in order, so the pairing is
+            // positional; boxes come from Vision with origin at the top-left.
+            let recognized = result.lines.filter {
+                !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }
+            let scoringInput = zip(savedLines, recognized).map { saved, line in
+                UsefulnessInput(
+                    text: saved.text,
+                    box: UsefulnessBox(
+                        x: line.x, y: line.y, width: line.width, height: line.height
+                    )
                 )
+            }
+            let analysis = await Task.detached(priority: .utility) {
+                let entities = EntityExtractor.extract(from: extractionInput)
+                let guess = SourceAppHeuristic.guess(from: lineTexts)
+                let usefulness = UsefulnessScorer.assess(
+                    lines: scoringInput,
+                    entityKinds: Set(entities.map(\.kind))
+                )
+                return (entities: entities, guess: guess, usefulness: usefulness)
             }.value
             try database.markIndexed(
                 assetID,
-                entities: entities,
-                sourceGuess: sourceGuess.guess.rawValue,
-                sourceConfidence: sourceGuess.confidence
+                entities: analysis.entities,
+                sourceGuess: analysis.guess.guess.rawValue,
+                sourceConfidence: analysis.guess.confidence,
+                usefulnessScore: analysis.usefulness.score,
+                usefulnessReason: analysis.usefulness.primaryReason
             )
             return .indexed
         } catch is CancellationError {
