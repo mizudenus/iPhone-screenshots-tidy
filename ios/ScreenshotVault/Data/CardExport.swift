@@ -298,9 +298,9 @@ enum CardExport {
 
     // MARK: - Escaping
 
-    /// Characters that can change inline Markdown rendering inside a value.
-    /// `.`, `-`, `+`, `!`, and `?` are deliberately included only when they
-    /// start the value, so amounts and dates stay readable.
+    /// Characters that can change inline Markdown rendering anywhere in a
+    /// value. `.`, `-`, `+`, `!`, and `?` are not escaped so amounts and dates
+    /// stay readable; a leading `#` or `>` is neutralised in `escapedValue`.
     private static let inlineSpecials: Set<Character> = [
         "\\", "`", "*", "_", "[", "]", "<", ">", "|", "~", "&",
     ]
