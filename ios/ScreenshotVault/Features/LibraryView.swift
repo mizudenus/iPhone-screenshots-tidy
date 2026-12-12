@@ -69,10 +69,11 @@ struct LibraryView: View {
             }
             .font(.caption)
 
-            if let error = model.bannerError {
-                Text(error)
+            if model.bannerError != nil {
+                Text("Something went wrong. Your screenshots are unchanged.")
                     .font(.caption)
                     .foregroundStyle(.red)
+                    .accessibilityIdentifier("library.error")
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

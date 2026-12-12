@@ -29,7 +29,13 @@ struct CardScreenView: View {
                     Label("Couldn't open this card", systemImage: "rectangle.on.rectangle.slash")
                 } description: {
                     Text("Nothing was changed.")
+                } actions: {
+                    Button("Try Again") { retryLoad() }
+                        .buttonStyle(.borderedProminent)
+                        .frame(minHeight: 44)
+                        .accessibilityIdentifier("card.retry")
                 }
+                .accessibilityIdentifier("card.state.error")
             } else {
                 ProgressView()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -217,7 +223,9 @@ struct CardScreenView: View {
                 : "Captured label: an automatic guess."
         }
         switch snapshot.scope {
-        case .perApp: return "Set by you for this app."
+        // A per-category rule, so the card never implies a per-app scope
+        // (Nova §8: corrections apply to every screenshot in the category).
+        case .perApp: return "Set by you for screenshots like this one."
         case .perAsset: return "Set by you for this screenshot."
         case .heuristic: return "Captured label."
         }
@@ -284,6 +292,14 @@ struct CardScreenView: View {
         title = loadedCard.title ?? ""
         bodyText = loadedCard.body
         fields = loadedCard.fields
+    }
+
+    /// CF-20: the card-load failure keeps a retry in place instead of sending
+    /// the user back. Nothing is written until the card is open.
+    private func retryLoad() {
+        isLoaded = false
+        loadFailed = false
+        load()
     }
 
     private func binding(for key: String) -> Binding<String> {
