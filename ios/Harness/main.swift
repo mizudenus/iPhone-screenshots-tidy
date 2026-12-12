@@ -387,8 +387,8 @@ do {
     )
     checkEqual(
         "C1 band mapping uses scorer thresholds",
-        [0.75, 0.74, 0.35, 0.34].map { ReviewBand.from(score: $0) },
-        [.likely, .look, .notUseful, .notUseful]
+        [0.75, 0.74, 0.36, 0.35, 0.34].map { ReviewBand.from(score: $0) },
+        [.likely, .look, .look, .notUseful, .notUseful]
     )
     check("C1 unscored has no band", ReviewBand.from(score: nil) == nil)
 

@@ -208,12 +208,10 @@ struct ScanView: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(asset.filename)
                                 .font(.caption.weight(.semibold))
-                            if let error = asset.error {
-                                Text(error)
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(2)
-                            }
+                            Text("Couldn't be indexed. Retry to try again.")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(2)
                         }
                         Spacer()
                         Button("Retry") { model.retry(asset.id) }

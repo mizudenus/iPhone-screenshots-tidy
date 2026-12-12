@@ -684,8 +684,9 @@ final class VaultDatabase: @unchecked Sendable {
 
     /// Saves a new card derived from an existing asset. The source screenshot's
     /// creation date and effective source-app label are snapshotted for display;
-    /// no image, filename, or local identifier is stored. Validation runs before
-    /// any write.
+    /// no image or filename is stored, and the PhotoKit identifier lives only in
+    /// the internal `asset_id` column, never in UI, accessibility, logs, errors,
+    /// `fields_json`, or export. Validation runs before any write.
     @discardableResult
     func createCard(
         assetID: String,

@@ -206,9 +206,11 @@ your review.** plus **Usefulness is scored on this iPhone. Nothing is uploaded.*
 
 ## 7. Usefulness triage presentation
 
-- Bands: **Likely useful** (score ≥ 0.75), **Needs a look** (0.40–0.74), **Not useful**
-  (< 0.40). Thresholds live in one place in the engine; the UI only renders labels. Echo
-  owns the rule set and thresholds; this spec fixes the three labels and their order.
+- Bands are labels only: **Likely useful**, **Needs a look**, **Not useful**. Echo's rules
+  v1 own the cut points (currently likely ≥ 0.75, not useful ≤ 0.35, needs a look between);
+  the UI renders the scorer's verdict verbatim and must not re-threshold. Numeric examples
+  here are illustrative. Echo owns the rule set and thresholds; this spec fixes the three
+  labels and their order.
 - **No numeric score is shown to users** in Phase 2. A percentage implies precision the
   rules do not have and invites "why 63%". The band plus reason is the explanation.
 - **Why line**: one sentence, ≤ 72 characters, sentence case, trailing period, from a fixed
@@ -564,8 +566,13 @@ aggregate counts only, no screenshot content.
 - **CF-5 Save confirmation:** The banner with **Card saved. The screenshot is still in
   Photos.** appears with View card, and the card persists after relaunch and is visible in
   Captured cards.
-- **CF-6 Source reference:** The card shows the screenshot date and thumbnail; no filename,
-  local identifier, path, or OCR confidence appears in C0/C1/C2 or their VoiceOver labels.
+- **CF-6 Source reference and confidence:** The card shows the screenshot date and
+  thumbnail; no filename, local identifier, or path appears in C0/C1/C2 or their VoiceOver
+  labels. The existing per-line OCR percentage remains only on the C0 detail OCR list. C1,
+  C2, review, and export never show OCR confidence: no aggregate value, no percentage, no
+  confidence/accuracy/quality label, and no VoiceOver mention. Internal prefill thresholds
+  are never surfaced. Source-app confidence is separate and appears only as Likely/Maybe/no
+  chip (CF-12).
 - **CF-7 Triage ordering:** Suggested order is band desc, score desc, then date desc; Newest
   and Oldest work; scrolling, tab switches, and relaunch do not alter decisions.
 - **CF-8 Explainability:** Every scored row shows exactly one reason from the fixed

@@ -121,11 +121,9 @@ struct AssetDetailView: View {
             Label("Indexing failed", systemImage: "exclamationmark.triangle.fill")
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(.red)
-            if let error = asset.error {
-                Text(error)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
+            Text("This screenshot couldn't be indexed. Retry to try again.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
             Button {
                 model.retry(asset.id)
             } label: {
