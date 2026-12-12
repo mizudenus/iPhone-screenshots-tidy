@@ -443,12 +443,12 @@ C-ENTITY-2.
 
 ---
 
-# C2 addendum — single-card export X0 (rung `0e4b68d`)
+# C2 addendum — single-card export X0 (rungs `0e4b68d` and `34e6990`)
 
-Reviewed `git diff e05b2f0..0e4b68d` (8 files), the current `CardExport`/`CardExportSheet`/
-`CardScreenView`/`RootView` sources, the C1 condition-fix range `98b91f8..e05b2f0`, and a local
-synthetic harness run. No simulator or device gate was run; Vera is gating `0e4b68d`
-independently.
+Reviewed `git diff e05b2f0..0e4b68d` (8 files), the follow-up copy/escaping delta
+`0e4b68d..34e6990` (3 files), the current `CardExport`/`CardExportSheet`/`CardScreenView`/
+`RootView` sources, the C1 condition-fix range `98b91f8..e05b2f0`, and local synthetic harness
+runs at both rungs. No simulator or device gate was run; Vera gates independently.
 
 **VERDICT: APPROVED WITH CONDITIONS.**
 
@@ -489,8 +489,9 @@ as confidence `none` with `corrected: true` (`Data/CardExport.swift:250-260`); t
 source line uses the closed words `likely`/`maybe`/`set by you` and is omitted when unusable
 (`Data/CardExport.swift:178-184,343-354`). Empty cards disable Share (`Data/CardExport.swift:
 118-124`; `Features/CardExportSheet.swift:50-56`). Value escaping covers inline Markdown
-specials and a leading block marker; body escaping covers leading heading, quote, and code-fence
-markers while preserving paragraph breaks. Remaining block-marker coverage is C-EXPORT-9.
+specials and a leading block marker; body escaping covers heading, quote, code-fence,
+thematic-break, and setext-underline markers while preserving paragraph breaks (as tightened
+at `34e6990`; see C-EXPORT-9).
 
 **C-EXPORT-5 (share sheet is the only egress; no silent network) — PASS.** The only egress is
 `UIActivityViewController` with one local file URL (`Features/CardExportSheet.swift:230-255`).
@@ -548,6 +549,33 @@ The C2 diff does not touch the C1 condition files, so current code equals `e05b2
   `-reset-index` (`App/AppModel.swift:614-623`); the reset keeps card rows and their snapshots
   (`Data/VaultDatabase.swift:353-384`). No user-facing or Release reset path was added.
 
+## Post-review delta — `34e6990` (Nova C2 copy rulings)
+
+The delta `0e4b68d..34e6990` touches three files only: `Data/CardExport.swift`,
+`Features/CardExportSheet.swift`, and `Harness/main.swift`. No data-layer, permission,
+networking, gate-evidence, filename, file-protection, cleanup, or share-egress code changed.
+
+- **Byte caption — PASS.** `CardExportDocument.byteCountText` returns `1 byte` or `N bytes`
+  (`Data/CardExport.swift:86-90`) and the sheet consumes it (`Features/CardExportSheet.swift:
+  152`). Display-only; the exported string and file bytes are unchanged.
+- **Body structural escaping — PASS.** `escapedBody` now also escapes a uniform run of at least
+  three `-`, `*`, or `_` (thematic break) and a line consisting only of `=`
+  (setext underline), inserting the backslash before the first non-space character
+  (`Data/CardExport.swift:329-351`). Paragraph breaks and ordinary inline text are preserved;
+  list items remain as typed per Nova’s ruling. No raw value, identifier, or new field is added
+  to the export.
+- **Tests — PASS.** Local `ios/Harness/run.sh` at the merged rung: 233/233 checks, 0 failed,
+  including four new synthetic pins for thematic/setext escaping, list-item pass-through, and
+  byte pluralization. No raw values are printed by the harness.
+- **Egress/static recheck — PASS.** The delta adds no `URLSession`, socket, pasteboard,
+  analytics, or SDK reference; project settings, permissions, JSON schema ID, filename
+  construction, and the DEBUG gate key set are unchanged.
+- C-UI-9 and C-UI-8 remain keyed to `e05b2f0` as stated below; the delta does not modify those
+  files.
+
+**Verdict unchanged: APPROVED WITH CONDITIONS. C-EXPORT-8 remains the only mandatory condition
+before further evidence capture. C-EXPORT-9 is now documentation-only.**
+
 ## New conditions
 
 - **C-EXPORT-8 — Restrict the DEBUG evidence route to the synthetic card.** In
@@ -556,14 +584,14 @@ The C2 diff does not touch the C1 condition files, so current code equals `e05b2
   return without presenting. Keep the entire route inside `#if DEBUG`, and add an archive
   check that the Release binary contains neither `-export-preview` nor the synthetic title.
   No production behavior change.
-- **C-EXPORT-9 — Complete body block-marker coverage (non-blocking for privacy).**
-  `escapedBody` escapes only leading `#`, `>`, and backtick
-  (`Data/CardExport.swift:326-339`). A body line starting with `- `, `* `, `+ `, `N. `, `---`,
-  or `***` is reinterpreted as a list or rule, which is a block-level rendering change. Prefix
-  those starts with a backslash while preserving paragraph breaks and ordinary inline text,
-  and add harness checks. Also correct the stale comment at `Data/CardExport.swift:301-303`,
-  which claims `. - + ! ?` are handled in `escapedValue` when the code does not implement them;
-  values never start a line, so this is documentation-only.
+- **C-EXPORT-9 — Narrowed to a documentation correction; block coverage satisfied at
+  `34e6990`.** `escapedBody` now covers headings, quotes, code fences, uniform thematic breaks,
+  and setext underlines (`Data/CardExport.swift:329-351`), with harness pins. List-item
+  pass-through (`- item`, `1. item`) is accepted under Nova’s ruling: it preserves authored
+  text and adds no PII or false structure. Remaining: correct the stale `escapedValue` comment
+  (`Data/CardExport.swift:296-298`) that claims `. - + ! ?` are handled at value start; the
+  code does not implement that, and values never begin a line. Documentation-only; can ride
+  with C-EXPORT-8. Spaced thematic breaks (`- - -`) remain unescaped; rendering-only, accepted.
 
 ## Observations (non-blocking)
 
