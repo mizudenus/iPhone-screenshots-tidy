@@ -9,6 +9,7 @@ struct ScanView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     hero
+                    if model.showsDiskWarning && !model.isScanning { diskWarning }
                     statsGrid
                     if model.isScanning { progressCard }
                     controls
@@ -92,6 +93,34 @@ struct ScanView: View {
         }
     }
 
+    /// Blocking preflight for a nearly full disk. Scanning briefly downloads
+    /// iCloud originals; below the threshold those fetches fail (CPL:1005 on
+    /// device) and screenshots land in the failed state.
+    private var diskWarning: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label("Free up space before scanning", systemImage: "externaldrive.badge.exclamationmark")
+                .font(.headline)
+                .foregroundStyle(.orange)
+            Text(
+                "Scanning briefly downloads screenshots that live in iCloud. With only \(model.freeDiskGB) GB free, those downloads fail and screenshots are marked failed. Free up at least \(AppModel.minimumFreeDiskGB) GB (Settings > General > iPhone Storage), then scan."
+            )
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+            Button {
+                model.acknowledgeDiskWarningAndScan()
+            } label: {
+                Label("Continue Anyway", systemImage: "arrow.triangle.2.circlepath")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.large)
+            .accessibilityIdentifier("scan.disk-continue")
+        }
+        .padding(14)
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+        .accessibilityIdentifier("scan.disk-warning")
+    }
+
     @ViewBuilder
     private var controls: some View {
         if model.isScanning {
@@ -103,7 +132,7 @@ struct ScanView: View {
             }
             .buttonStyle(.bordered)
             .controlSize(.large)
-        } else {
+        } else if !model.showsDiskWarning {
             Button {
                 model.requestAccessAndScan()
             } label: {
