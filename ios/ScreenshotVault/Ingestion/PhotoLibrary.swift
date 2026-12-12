@@ -44,21 +44,28 @@ final class PhotoLibrary {
         PHPhotoLibrary.authorizationStatus(for: .readWrite)
     }
 
-    func screenshotAssets() async -> [PHAsset] {
-        await withCheckedContinuation { continuation in
+    /// Fetches screenshot assets, reads their metadata, and stops after `limit`
+    /// entries — all on a background queue. PHAsset property access is a
+    /// synchronous XPC round-trip, so none of it may run on the main actor.
+    func scanMetas(limit: Int) async -> [AssetMeta] {
+        guard limit > 0 else { return [] }
+        return await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
                 let options = PHFetchOptions()
                 options.sortDescriptors = [
                     NSSortDescriptor(key: "creationDate", ascending: false)
                 ]
                 let fetched = PHAsset.fetchAssets(with: .image, options: options)
-                var assets: [PHAsset] = []
-                fetched.enumerateObjects { asset, _, _ in
-                    if asset.mediaSubtypes.contains(.photoScreenshot) {
-                        assets.append(asset)
+                var metas: [AssetMeta] = []
+                metas.reserveCapacity(min(limit, 4096))
+                fetched.enumerateObjects { asset, _, stop in
+                    guard asset.mediaSubtypes.contains(.photoScreenshot) else { return }
+                    metas.append(self.meta(for: asset))
+                    if metas.count >= limit {
+                        stop.pointee = true
                     }
                 }
-                continuation.resume(returning: assets)
+                continuation.resume(returning: metas)
             }
         }
     }
