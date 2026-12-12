@@ -103,6 +103,10 @@ struct RootView: View {
             "failDomains": model.failDomains,
             "failCodes": model.failCodes,
             "failCloud": model.failCloud,
+            "fallbackAttempted": model.fallbackAttempted,
+            "fallbackSucceeded": model.fallbackSucceeded,
+            "failProbe": model.failProbe,
+            "freeDiskGB": model.freeDiskGB,
         ]
         // Boolean only: proves the backup exclusion ran, without exposing any path.
         if let backupExcluded = model.backupExcluded {

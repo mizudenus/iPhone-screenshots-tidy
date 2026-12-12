@@ -62,6 +62,9 @@ final class AppModel: ObservableObject {
     private var failureDomains: [String: Int] = [:]
     private var failureCodes: [String: Int] = [:]
     private var failureCloud = 0
+    private var fallbackAttemptedCount = 0
+    private var fallbackSucceededCount = 0
+    private var probeCounts = ["inCloud": 0, "local": 0, "unknown": 0]
 
     /// Read-only snapshot for gate.json: fixed camelCase names, integers only.
     var failureBuckets: [String: Int] {
@@ -79,6 +82,24 @@ final class AppModel: ObservableObject {
     /// Failing image fetches where PhotoKit reported PHImageResultIsInCloudKey.
     var failCloud: Int { failureCloud }
 
+    /// Original-resource fallback outcome for the current scan.
+    var fallbackAttempted: Int { fallbackAttemptedCount }
+    var fallbackSucceeded: Int { fallbackSucceededCount }
+
+    /// Cheap local-probe classification of final image-fetch failures.
+    var failProbe: [String: Int] { probeCounts }
+
+    /// Free space in whole GB, from the volume's important-usage capacity.
+    var freeDiskGB: Int {
+        let home = URL(fileURLWithPath: NSHomeDirectory())
+        guard let values = try? home.resourceValues(
+            forKeys: [.volumeAvailableCapacityForImportantUsageKey]
+        ), let bytes = values.volumeAvailableCapacityForImportantUsage else {
+            return 0
+        }
+        return max(0, Int(bytes / 1_000_000_000))
+    }
+
     private func recordFailure(_ bucket: FailureBucket, error: Error? = nil) {
         failureCounts[bucket, default: 0] += 1
         guard let error else { return }
@@ -87,6 +108,8 @@ final class AppModel: ObservableObject {
         if let imageError = error as? PhotoImageError {
             nsError = imageError.underlying
             if imageError.inCloud { failureCloud += 1 }
+        } else if let resourceError = error as? OriginalResourceError {
+            nsError = resourceError.underlying
         } else if error is PhotoLibraryError || error is OCRError
                     || error is DatabaseError || error is CancellationError {
             // Our own Swift error types are not meaningful NSError domains.
@@ -101,6 +124,11 @@ final class AppModel: ObservableObject {
     private func bucket(for error: Error) -> FailureBucket {
         if let imageError = error as? PhotoImageError {
             return imageError.underlying.domain == PHPhotosErrorDomain
+                ? .photoKitNetwork
+                : .other
+        }
+        if let resourceError = error as? OriginalResourceError {
+            return resourceError.underlying.domain == PHPhotosErrorDomain
                 ? .photoKitNetwork
                 : .other
         }
@@ -298,6 +326,9 @@ final class AppModel: ObservableObject {
         failureDomains.removeAll()
         failureCodes.removeAll()
         failureCloud = 0
+        fallbackAttemptedCount = 0
+        fallbackSucceededCount = 0
+        probeCounts = ["inCloud": 0, "local": 0, "unknown": 0]
         #endif
 
         if authorization == .notDetermined {
@@ -419,6 +450,40 @@ final class AppModel: ObservableObject {
         }
     }
 
+    #if DEBUG
+    /// Cheap, network-free classification of a final image-fetch failure.
+    /// Runs entirely off the main actor; returns "inCloud", "local", or "unknown".
+    private func probeImage(_ assetID: String) async -> String {
+        await Task.detached(priority: .utility) { () -> String in
+            guard let asset = PHAsset.fetchAssets(
+                withLocalIdentifiers: [assetID], options: nil
+            ).firstObject else {
+                return "unknown"
+            }
+            let options = PHImageRequestOptions()
+            options.deliveryMode = .fastFormat
+            options.resizeMode = .fast
+            options.version = .current
+            options.isNetworkAccessAllowed = false
+            options.isSynchronous = true
+            var outcome = "unknown"
+            PhotoLibrary.imageManager.requestImage(
+                for: asset,
+                targetSize: CGSize(width: 8, height: 8),
+                contentMode: .aspectFit,
+                options: options
+            ) { image, info in
+                if (info?[PHImageResultIsInCloudKey] as? Bool) == true {
+                    outcome = "inCloud"
+                } else if image != nil {
+                    outcome = "local"
+                }
+            }
+            return outcome
+        }.value
+    }
+    #endif
+
     private func index(_ assetID: String) async -> IndexOutcome {
         if Task.isCancelled { return .cancelled }
         guard let database else { return .failed }
@@ -434,7 +499,38 @@ final class AppModel: ObservableObject {
 
         do {
             try database.markIndexing(assetID)
-            let image = try await photoLibrary.image(for: photo)
+
+            let image: CGImage
+            do {
+                image = try await photoLibrary.image(for: photo)
+            } catch is CancellationError {
+                try? database.resetForRetry(assetID)
+                return .cancelled
+            } catch {
+                // The fast path failed (typically a CloudPhotoLibrary resource
+                // error). Try the original photo resource exactly once.
+                #if DEBUG
+                fallbackAttemptedCount += 1
+                #endif
+                do {
+                    image = try await photoLibrary.originalImage(for: assetID)
+                    #if DEBUG
+                    fallbackSucceededCount += 1
+                    #endif
+                } catch is CancellationError {
+                    try? database.resetForRetry(assetID)
+                    return .cancelled
+                } catch {
+                    #if DEBUG
+                    let outcome = await probeImage(assetID)
+                    probeCounts[outcome, default: 0] += 1
+                    recordFailure(bucket(for: error), error: error)
+                    #endif
+                    try? database.markFailed(assetID, error: error.localizedDescription)
+                    return .failed
+                }
+            }
+
             if Task.isCancelled { throw CancellationError() }
             let result = try await Task.detached(priority: .userInitiated) {
                 try VisionOCR().recognize(image)

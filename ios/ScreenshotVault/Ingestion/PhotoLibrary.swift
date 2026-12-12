@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import ImageIO
 import Photos
 import UIKit
 
@@ -23,6 +24,14 @@ enum PhotoLibraryError: LocalizedError {
 struct PhotoImageError: Error, LocalizedError {
     let underlying: NSError
     let inCloud: Bool
+
+    var errorDescription: String? { underlying.localizedDescription }
+}
+
+/// Original-resource fetch failure. The message stays on-device; gate evidence
+/// only ever uses the underlying NSError domain and code.
+struct OriginalResourceError: Error, LocalizedError {
+    let underlying: NSError
 
     var errorDescription: String? { underlying.localizedDescription }
 }
@@ -139,6 +148,85 @@ final class PhotoLibrary {
                 continuation.resume(returning: cgImage)
             }
         }
+    }
+
+    /// Fetches the original photo resource and downsamples it with ImageIO.
+    /// Used only when the fast PHImageManager path fails; the full-size bitmap
+    /// is never decoded into memory.
+    func originalImage(
+        for assetID: String, maxDimension: CGFloat = 2048
+    ) async throws -> CGImage {
+        guard let asset = asset(id: assetID) else {
+            throw PhotoLibraryError.assetMissing
+        }
+
+        let resources = PHAssetResource.assetResources(for: asset)
+        guard let resource = resources.first(where: { $0.type == .photo })
+            ?? resources.first(where: { $0.type == .fullSizePhoto })
+            ?? resources.first else {
+            throw PhotoLibraryError.imageUnavailable
+        }
+
+        let options = PHAssetResourceRequestOptions()
+        options.isNetworkAccessAllowed = true
+
+        let data: Data = try await withCheckedThrowingContinuation { continuation in
+            var finished = false
+            var buffer = Data()
+            PHAssetResourceManager.default().requestData(
+                for: resource,
+                options: options,
+                dataReceivedHandler: { chunk in
+                    buffer.append(chunk)
+                },
+                completionHandler: { error in
+                    guard !finished else { return }
+                    finished = true
+                    if let error {
+                        continuation.resume(
+                            throwing: OriginalResourceError(
+                                underlying: error as NSError
+                            )
+                        )
+                    } else {
+                        continuation.resume(returning: buffer)
+                    }
+                }
+            )
+        }
+
+        let sourceOptions = [kCGImageSourceShouldCache: false] as CFDictionary
+        guard let source = CGImageSourceCreateWithData(data as CFData, sourceOptions) else {
+            throw OriginalResourceError(
+                underlying: NSError(
+                    domain: "OriginalResource",
+                    code: 1,
+                    userInfo: [
+                        NSLocalizedDescriptionKey: "The original screenshot could not be decoded."
+                    ]
+                )
+            )
+        }
+
+        let downsampleOptions: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: max(1, Int(maxDimension.rounded())),
+            kCGImageSourceShouldCacheImmediately: true,
+        ]
+        guard let image = CGImageSourceCreateThumbnailAtIndex(
+            source, 0, downsampleOptions as CFDictionary
+        ) else {
+            throw OriginalResourceError(
+                underlying: NSError(
+                    domain: "OriginalResource",
+                    code: 2,
+                    userInfo: [
+                        NSLocalizedDescriptionKey: "The original screenshot could not be downsampled."
+                    ]
+                )
+            )
+        }
+        return image
     }
 
     func thumbnail(
