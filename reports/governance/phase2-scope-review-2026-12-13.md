@@ -443,16 +443,18 @@ C-ENTITY-2.
 
 ---
 
-# C2 addendum — single-card export X0 (rungs `0e4b68d`, `34e6990`, `5a2722b`)
+# C2 addendum — single-card export X0 (rungs `0e4b68d`, `34e6990`, `5a2722b`, `e945580`)
 
 Reviewed `git diff e05b2f0..0e4b68d` (8 files), the follow-up copy/escaping delta
-`0e4b68d..34e6990` (3 files), the C-EXPORT-8 fix delta `34e6990..5a2722b` (1 file), the current
+`0e4b68d..34e6990` (3 files), the C-EXPORT-8 fix delta `34e6990..5a2722b` (1 file), the
+comment-only delta `5a2722b..e945580` (1 file), the current
 `CardExport`/`CardExportSheet`/`CardScreenView`/`RootView` sources, the C1 condition-fix range
 `98b91f8..e05b2f0`, and local synthetic harness runs. No simulator or device gate was run;
 Vera gates independently.
 
-**VERDICT: APPROVED — all C2 conditions discharged at `5a2722b`.** The `0e4b68d` and
-`34e6990` rungs were approved with conditions C-EXPORT-8 and C-EXPORT-9; both are closed below.
+**VERDICT: APPROVED — all C2 conditions discharged at `5a2722b`; the last documentation nit
+closed at `e945580`.** The `0e4b68d` and `34e6990` rungs were approved with conditions
+C-EXPORT-8 and C-EXPORT-9; both are closed below.
 
 ## C-EXPORT-1 … C-EXPORT-7
 
@@ -595,11 +597,11 @@ before further evidence capture; C-EXPORT-9 was documentation-only. Both are clo
   `34e6990`.** `escapedBody` now covers headings, quotes, code fences, uniform thematic breaks,
   and setext underlines (`Data/CardExport.swift:329-351`), with harness pins. List-item
   pass-through (`- item`, `1. item`) is accepted under Nova’s ruling: it preserves authored
-  text and adds no PII or false structure. **CLOSED at `34e6990` as resolved by design.** The
-  stale `escapedValue` comment (`Data/CardExport.swift:296-298`) is downgraded to a
-  documentation observation; spaced thematic breaks (`- - -`) are accepted as rendering-only.
+  text and adds no PII or false structure. **CLOSED at `34e6990` as resolved by design; the
+  documentation nit was fixed at `e945580`.** Spaced thematic breaks (`- - -`) are accepted as
+  rendering-only.
 
-## Condition closure — `5a2722b`
+## Condition closure — `5a2722b` / `e945580`
 
 The `34e6990..5a2722b` delta changes one file (`App/RootView.swift`, +3/−1). It replaces the
 arbitrary “first card for the first asset” selection with a reuse only when the card title is
@@ -610,16 +612,21 @@ and still writes no export file before Share. The export allowlist, JSON schema 
 file protection, backup exclusion, cleanup, share-sheet egress, and gate evidence path are
 untouched.
 
+The `5a2722b..e945580` delta is comment-only: one file (`Data/CardExport.swift`, 3 lines
+changed). The `inlineSpecials` comment now states that `.`, `-`, `+`, `!`, and `?` are not
+escaped and that a leading `#` or `>` is neutralised (`Data/CardExport.swift:301-304`), matching
+the code.
+
 Local `ios/Harness/run.sh` at the merged rung: **233/233 checks, 0 failed**. A static egress
 scan again found no network, socket, pasteboard, analytics, or SDK reference. Iris reports
 `iphoneos` typecheck with 0 errors; this office did not independently re-run that typecheck.
 As the Release-absence check for C-EXPORT-8, an unsigned Release build at the merged rung
 succeeded, and the app binary contained **0** occurrences of `-export-preview` and **0** of
-`Synthetic export card`. Residual observations, all non-blocking and DEBUG/rendering-only: a
-DEBUG-vault card deliberately titled with the exact synthetic marker would still be reused; the
-stale `escapedValue` comment remains; spaced thematic breaks remain unescaped.
+`Synthetic export card`. Residual observations, both non-blocking and DEBUG/rendering-only: a
+DEBUG-vault card deliberately titled with the exact synthetic marker would still be reused;
+spaced thematic breaks remain unescaped.
 
-**C-EXPORT-8 CLOSED. C-EXPORT-9 CLOSED. C2 APPROVED at `5a2722b`.**
+**C-EXPORT-8 CLOSED. C-EXPORT-9 CLOSED. C2 APPROVED at `e945580`.**
 
 ## Observations (non-blocking)
 
