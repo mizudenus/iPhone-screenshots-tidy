@@ -76,7 +76,7 @@ do {
     // MARK: Source correction survives re-index and retry (C-ENTITY-2/C-SRC-3)
 
     var label = try database.sourceLabel(assetID: assetA)
-    checkEqual("guess label", label.app, "duolingo")
+    checkEqual("guess label", label.app, "Duolingo")
     checkEqual("guess band", label.band, .likely)
     check("guess not corrected", !label.corrected)
 
@@ -110,7 +110,7 @@ do {
 
     try database.clearSourceOverride(assetA)
     label = try database.sourceLabel(assetID: assetA)
-    checkEqual("cleared override falls back to guess", label.app, "receipt")
+    checkEqual("cleared override falls back to guess", label.app, "Receipts")
     checkEqual("cleared override band", label.band, .maybe)
     check("cleared override not corrected", !label.corrected)
 
@@ -255,13 +255,170 @@ do {
         check("card update validates", true)
     }
 
+    // MARK: C1 per-app precedence and card snapshots (Sentinel Ruling 2)
+
+    checkEqual(
+        "C1 precedence per-app over override",
+        SourceAppLabel.effective(
+            guess: "receipt", confidence: 0.7,
+            override: "Synthetic Override", appRule: "Synthetic Rule"
+        ),
+        SourceAppLabel(app: "Synthetic Rule", band: .none, corrected: true, scope: .perApp)
+    )
+    checkEqual(
+        "C1 precedence override over heuristic",
+        SourceAppLabel.effective(
+            guess: "receipt", confidence: 0.9, override: "Synthetic Override"
+        ),
+        SourceAppLabel(
+            app: "Synthetic Override", band: .none, corrected: true, scope: .perAsset
+        )
+    )
+    checkEqual(
+        "C1 heuristic carries display name and band",
+        SourceAppLabel.effective(guess: "receipt", confidence: 0.9, override: nil),
+        SourceAppLabel(app: "Receipts", band: .likely, corrected: false, scope: .heuristic)
+    )
+    checkEqual("C1 unknown cannot seed rule", SourceAppLabel.ruleKey(forGuess: "unknown"), nil)
+    checkEqual("C1 blank cannot seed rule", SourceAppLabel.ruleKey(forGuess: "  "), nil)
+    checkEqual("C1 rule key normalises", SourceAppLabel.ruleKey(forGuess: " Receipt "), "receipt")
+
+    let noteSnapshot = try database.card(id: note.id)?.sourceApp
+    checkEqual("C1 card snapshots heuristic label", noteSnapshot?.label, "Receipts")
+    checkEqual("C1 card snapshots heuristic scope", noteSnapshot?.scope, .heuristic)
+    check("C1 card snapshot not corrected", noteSnapshot?.corrected == false)
+
+    do {
+        try database.setAppRule(guess: "unknown", label: "Synthetic Rule")
+        check("C1 rule rejects unknown", false)
+    } catch {
+        check("C1 rule rejects unknown", true)
+    }
+
+    try database.setAppRule(guess: "receipt", label: "  Synthetic Receipts  ")
+    checkEqual("C1 app rule trims label", try database.appRule(guess: "receipt"), "Synthetic Receipts")
+    let perAppLabel = try database.sourceLabel(assetID: assetA)
+    checkEqual("C1 app rule wins in DB", perAppLabel.app, "Synthetic Receipts")
+    checkEqual("C1 app rule scope", perAppLabel.scope, .perApp)
+    check("C1 app rule corrected", perAppLabel.corrected)
+    check("C1 app rule has no band", perAppLabel.band == .none)
+
+    try database.setSourceOverride(assetA, label: "Synthetic Override")
+    checkEqual(
+        "C1 app rule beats override in DB",
+        try database.sourceLabel(assetID: assetA).app,
+        "Synthetic Receipts"
+    )
+    checkEqual(
+        "C1 saved card not rewritten by rule change",
+        try database.card(id: note.id)?.sourceApp?.label,
+        "Receipts"
+    )
+
+    let resnap = try database.updateCardSourceApp(id: note.id)
+    checkEqual("C1 update snapshot label", resnap.sourceApp?.label, "Synthetic Receipts")
+    checkEqual("C1 update snapshot scope", resnap.sourceApp?.scope, .perApp)
+
+    try database.clearAppRule(guess: "receipt")
+    let overrideLabel = try database.sourceLabel(assetID: assetA)
+    checkEqual("C1 cleared rule falls back to override", overrideLabel.app, "Synthetic Override")
+    checkEqual("C1 cleared rule scope", overrideLabel.scope, .perAsset)
+    let overrideSnap = try database.updateCardSourceApp(id: note.id)
+    checkEqual("C1 update snapshot override", overrideSnap.sourceApp?.label, "Synthetic Override")
+
+    try database.clearSourceOverride(assetA)
+    let heuristicLabel = try database.sourceLabel(assetID: assetA)
+    checkEqual("C1 cleared override falls back to heuristic", heuristicLabel.app, "Receipts")
+    checkEqual("C1 heuristic scope restored", heuristicLabel.scope, .heuristic)
+    _ = try database.updateCardSourceApp(id: note.id)
+
+    // MARK: C1 review queue read and pure ordering
+
+    let reviewRows = try database.reviewRows()
+    checkEqual("C1 review rows count", reviewRows.count, 2)
+    checkEqual(
+        "C1 review row decision",
+        reviewRows.first(where: { $0.assetID == assetA })?.decision,
+        .review
+    )
+    checkEqual(
+        "C1 review row band",
+        reviewRows.first(where: { $0.assetID == assetB })?.band,
+        .look
+    )
+    check("C1 review rows keep stored reasons", reviewRows.contains { $0.reason == "mixed signals" })
+
+    func syntheticRow(_ id: String, _ score: Double?, _ date: Date?) -> ReviewRow {
+        ReviewRow(
+            assetID: id, createdAt: date, score: score, reason: nil,
+            decision: nil, sourceApp: .none
+        )
+    }
+
+    let d1 = Date(timeIntervalSince1970: 1_700_000_001)
+    let d2 = Date(timeIntervalSince1970: 1_700_000_002)
+    let d3 = Date(timeIntervalSince1970: 1_700_000_003)
+    let d5 = Date(timeIntervalSince1970: 1_700_000_005)
+    let unsortedRows = [
+        syntheticRow("r-discard", 0.2, d5),
+        syntheticRow("r-likely-old", 0.9, d1),
+        syntheticRow("r-likely-new", 0.8, d3),
+        syntheticRow("r-unscored", nil, nil),
+        syntheticRow("r-look", 0.5, d2),
+    ]
+    let suggestedOrder = ReviewSorting.sorted(unsortedRows, by: .suggested)
+        .map { $0.assetID }
+    checkEqual(
+        "C1 sort suggested",
+        suggestedOrder,
+        ["r-likely-old", "r-likely-new", "r-look", "r-discard", "r-unscored"]
+    )
+    let newestOrder = ReviewSorting.sorted(unsortedRows, by: .newest).map { $0.assetID }
+    checkEqual(
+        "C1 sort newest",
+        newestOrder,
+        ["r-discard", "r-likely-new", "r-look", "r-likely-old", "r-unscored"]
+    )
+    let oldestOrder = ReviewSorting.sorted(unsortedRows, by: .oldest).map { $0.assetID }
+    checkEqual(
+        "C1 sort oldest",
+        oldestOrder,
+        ["r-likely-old", "r-look", "r-likely-new", "r-discard", "r-unscored"]
+    )
+    checkEqual(
+        "C1 band mapping uses scorer thresholds",
+        [0.75, 0.74, 0.35, 0.34].map { ReviewBand.from(score: $0) },
+        [.likely, .look, .notUseful, .notUseful]
+    )
+    check("C1 unscored has no band", ReviewBand.from(score: nil) == nil)
+
+    let decidedRow = unsortedRows[0].with(decision: .keep)
+    checkEqual("C1 decision is a label only", decidedRow.decision, .keep)
+    checkEqual("C1 decision keeps identity", decidedRow.assetID, "r-discard")
+    checkEqual("C1 decision keeps score", decidedRow.score, 0.2)
+    checkEqual("C1 decision keeps date", decidedRow.createdAt, d5)
+    checkEqual(
+        "C1 reason sentence stays closed-vocabulary",
+        ReviewCopy.reasonSentence("looks like a status bar"),
+        "Looks like the status bar."
+    )
+    check(
+        "C1 reason sentence degrades safely",
+        !ReviewCopy.reasonSentence("synthetic raw text 123").contains("123")
+    )
+    checkEqual(
+        "C1 batch copy is label-only",
+        ReviewCopy.batchQuestion(.discard, count: 12),
+        "Mark 12 as not useful? This only changes their label. Nothing is deleted."
+    )
+
     // MARK: Relaunch persistence
 
     let reopened = try VaultDatabase(url: databaseURL)
     let decisionReopened = try reopened.decision(forAsset: assetA)
     check("decision persists across relaunch", decisionReopened == .review)
     let reopenedLabel = try reopened.sourceLabel(assetID: assetA)
-    check("override persists across relaunch", reopenedLabel.app == "receipt")
+    check("override persists across relaunch", reopenedLabel.app == "Receipts")
     checkEqual("cards persist across relaunch", try reopened.recentCards(limit: 10).count, 5)
     let reopenedLink = try reopened.card(id: link.id)
     check("card read by id", reopenedLink?.fields["url"] == "https://example.com/synthetic")
@@ -276,12 +433,15 @@ do {
     check("card delete keeps decision", decisionAfterDelete == .review)
     checkEqual("card delete keeps other cards", try reopened.recentCards(limit: 10).count, 4)
 
-    // MARK: DEBUG full reindex keeps cards, clears decisions/overrides
+    // MARK: DEBUG full reindex keeps cards, clears decisions/overrides/rules
 
+    try reopened.setAppRule(guess: "chat", label: "Synthetic Chat")
+    checkEqual("C1 app rule persists across relaunch", try reopened.appRule(guess: "chat"), "Synthetic Chat")
     try reopened.resetIndex()
     let clearedDecision = try reopened.decision(forAsset: assetA)
     check("resetIndex clears decision", clearedDecision == nil)
     checkEqual("resetIndex clears override", try reopened.sourceLabel(assetID: assetA), .none)
+    checkEqual("resetIndex clears app rules", try reopened.appRule(guess: "chat"), nil)
     checkEqual("resetIndex keeps cards", try reopened.recentCards(limit: 10).count, 4)
 } catch {
     failures.append("unexpected error: \(type(of: error))")
@@ -411,7 +571,7 @@ for fixture in fixtures {
 check("cjk effective length", UsefulnessScorer.effectiveLength("翻訳画") == 6)
 check("latin effective length", UsefulnessScorer.effectiveLength("ab c") == 3)
 
-print("Stage B1 harness: \(passed) checks passed, \(failures.count) failed")
+print("Stage B1 + C1 harness: \(passed) checks passed, \(failures.count) failed")
 for failure in failures {
     print("FAIL: \(failure)")
 }

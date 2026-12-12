@@ -1,7 +1,7 @@
 #!/bin/bash
-# Stage B1 data-layer harness. Compiles the app's Data sources for macOS (no
+# Stage B1 + C1 data-layer harness. Compiles the app's Data sources for macOS (no
 # PhotoKit, Vision, or SwiftUI) and asserts schema, correction persistence,
-# review decisions, card CRUD, and usefulness parity with the Python reference.
+# per-app precedence, card snapshots, review ordering, card CRUD, and usefulness parity with the Python reference.
 # Synthetic fixtures only; output is aggregate pass/fail plus closed-vocabulary
 # reason names and scores.
 set -euo pipefail
@@ -18,6 +18,7 @@ swiftc -swift-version 5 -o "$WORK/harness" \
   "$REPO/ios/ScreenshotVault/Data/SourceAppLabel.swift" \
   "$REPO/ios/ScreenshotVault/Data/UsefulnessScorer.swift" \
   "$REPO/ios/ScreenshotVault/Data/Card.swift" \
+  "$REPO/ios/ScreenshotVault/Data/Review.swift" \
   "$REPO/ios/Harness/main.swift" \
   -lsqlite3
 

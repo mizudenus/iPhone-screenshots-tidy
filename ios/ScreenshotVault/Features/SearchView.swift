@@ -70,7 +70,7 @@ struct SearchView: View {
             Section {
                 ForEach(model.searchResults) { hit in
                     NavigationLink {
-                        AssetDetailView(assetID: hit.assetID)
+                        AssetDetailView(assetID: hit.assetID, allowsCapture: false)
                     } label: {
                         SearchResultRow(hit: hit, query: trimmedQuery)
                     }

@@ -57,14 +57,17 @@ enum CardKind: String, CaseIterable, Equatable {
 }
 
 /// A saved capture card. It snapshots its text at capture time and references
-/// the source screenshot only by plain `assetID` plus a display date; re-indexing
-/// the screenshot never rewrites a saved card.
+/// the source screenshot only by a plain `assetID` plus a display date;
+/// re-indexing the screenshot never rewrites a saved card.
 ///
-/// Deliberately absent: images, thumbnails, filenames, paths, PhotoKit
-/// identifiers, OCR text, coordinates, and scores (Sentinel D3/C-EXPORT-4).
-/// `assetID` is internal and is never exported or displayed.
+/// Deliberately absent: images, thumbnails, filenames, paths, OCR text,
+/// coordinates, and scores (Sentinel D3/C-EXPORT-4). The PhotoKit identifier is
+/// stored internally only, in `assetID`; it is never exported or displayed, and
+/// it is not a `View.id` or accessibility string (Sentinel C-CARD-1).
 struct CaptureCard: Identifiable, Equatable {
     let id: String
+    /// Internal PhotoKit reference, stored so a card can outlive its screenshot.
+    /// Never surfaced in UI, accessibility, logs, errors, or export.
     let assetID: String
     let kind: CardKind
     let title: String?
@@ -73,6 +76,9 @@ struct CaptureCard: Identifiable, Equatable {
     /// Screenshot creation date, day precision for display. Nil when Photos
     /// reported no date. Never a filename or identifier.
     let sourceDate: Date?
+    /// Source-app label snapshotted at capture time (C-UI-5). A later per-app
+    /// change never rewrites this; C2 offers Update source app instead.
+    let sourceApp: CardSourceApp?
     let createdAt: Date
     let updatedAt: Date
 }
