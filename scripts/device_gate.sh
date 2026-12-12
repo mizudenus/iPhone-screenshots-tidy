@@ -209,6 +209,11 @@ print(f"total {g.get('total')} indexed {g.get('indexed')} failed {g.get('failed'
       f"pending {g.get('pending')} lines {g.get('lines')}")
 print(f"searchHits {g.get('searchHits')}")
 print(f"backupExcluded {str(backup).lower() if isinstance(backup, bool) else backup}")
+for key in ("failBuckets", "failDomains", "failCodes"):
+    if key in g:
+        print(f"{key} {json.dumps(g[key], sort_keys=True)}")
+if "failCloud" in g:
+    print(f"failCloud {g['failCloud']}")
 if p50:
     print(f"p50 max {max(p50):.3f} ms over {len(p50)} fixed queries")
 if p95:
