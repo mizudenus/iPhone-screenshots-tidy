@@ -304,3 +304,139 @@ addition to C-EXPORT-1…7 and C-SRC-1…4:
 - W1/W4 remain open from prior audits.
 
 — Sentinel
+
+---
+
+## Addendum — Stage C1 UI, capture, cards (2026-12-13)
+
+- **Baseline:** `agent/sentinel` at `9c584ff` (merge of Stage C1 `16cbf56`; diff
+  `60c9482..9c584ff`).
+- **Verdict:** **APPROVED WITH CONDITIONS**. C1 has no privacy blocker, no new egress, and no
+  exposed PhotoKit identifier. The conditions are documentation/copy hygiene, one pre-existing
+  error-surface fix, and a reset regression guard.
+- **Method:** static diff/source audit plus the synthetic data-layer harness. No simulator or
+  device gate, and no vault database, Photos database, or image opened. `ios/Harness/run.sh`
+  exit 0: **158 checks passed, 0 failed**.
+
+### Rulings
+
+**C-SRC — PASS.**
+
+- Rule keys are normalized heuristic categories only. `SourceAppLabel.ruleKey(forGuess:)` trims,
+  lowercases, and rejects blank, `unknown`, and non-category values
+  (`ios/ScreenshotVault/Data/SourceAppLabel.swift:102-109`). `setAppRule` rejects invalid keys
+  before writing (`ios/ScreenshotVault/Data/VaultDatabase.swift:462-486`). The table is
+  `source_app_rule(guess TEXT PRIMARY KEY, label TEXT, updated_at REAL)`
+  (`:1250-1254`).
+- Precedence is identical in `sourceLabel` (`:428-446`), `reviewRows` (`:600-638`),
+  `reviewRow` (`:641-671`), `createCard` (`:690-744`), and `updateCardSourceApp`
+  (`:764-804`): per-app confirmed label > per-asset override > heuristic. The harness exercises
+  all three and the per-app-over-override case.
+- Snapshots store only label, band, corrected, and scope. `CardSourceApp` has no confidence
+  field (`SourceAppLabel.swift:120-143`); `card` has no confidence column
+  (`VaultDatabase.swift:1228-1242`).
+- Corrections survive re-index/retry. `markIndexed` does not write `source_override`
+  (`VaultDatabase.swift:150-211`); `resetForRetry` clears only heuristic/score fields
+  (`:324-343`); decisions and per-app rules live in separate tables. Harness covers relaunch,
+  re-index, and retry persistence.
+- No evidence export: `source_app_rule`, `source_override`, `source_confidence`, and card
+  fields have zero references in `RootView.swift` or the feature views.
+- No installed-app enumeration or free-form device read. `SourceAppChooser` uses a static local
+  suggestion list plus user-typed text; nothing is queried or transmitted
+  (`ios/ScreenshotVault/Features/SourceAppBadge.swift:230-280`).
+
+**C-CARD — PASS.**
+
+- `card.asset_id` remains internal: schema comment `VaultDatabase.swift:1223-1227`,
+  `CaptureCard` comment `ios/ScreenshotVault/Data/Card.swift:63-81`. No UI text,
+  accessibility string, View id, log, error, `fields_json`, or export use. `assetID`
+  occurrences in the feature files are internal plumbing only (thumbnail request, DB lookup,
+  navigation input); `ReviewItemView.swift:148` uses the card UUID (`savedCard.id`) as the
+  display identity, which C-CARD-1 permits.
+- Cards snapshot the card text and effective source label at capture
+  (`VaultDatabase.swift:690-744`). `updateCard` updates title/body/fields only and does not
+  touch the source snapshot (`:807-831`). The only snapshot rewrite is the explicit
+  `updateCardSourceApp` (`:764-804`), reached only from the user menu action
+  (`ios/ScreenshotVault/Features/CardScreenView.swift:38-49,325-332`).
+- Delete-card copy and behavior touch only the card: “Delete this card? The screenshot stays in
+  Photos.” (`CardScreenView.swift:246`); SQL is `DELETE FROM card WHERE id = ?`
+  (`VaultDatabase.swift:834-840`).
+
+**C-EXPORT — PASS.**
+
+- No share, export, pasteboard, document-picker, or file-writer code exists in C1. The only
+  `.write(to:)` in the app target is the pre-existing DEBUG `gate.json` evidence writer
+  (`ios/ScreenshotVault/App/RootView.swift:126`); it writes aggregate gate fields only.
+- The gate key set is unchanged by C1: 19 unconditional keys plus optional `backupExcluded`
+  equals **20 when present**; no card, rule, override, score, label, or asset field is present.
+  The `RootView` C1 diff adds only the Review tab.
+- No card file writer exists, so temporary-file protection and cleanup cannot regress in C1.
+  X0 remains Stage C2 and must satisfy C-EXPORT-1 through C-EXPORT-7 before any egress control
+  is enabled.
+
+**Privacy surfaces — PASS, with one pre-existing exception (C-UI-9).**
+
+- New C1 error and failure copy is fixed text, not interpolated:
+  `ReviewView.swift:322`, `ReviewItemView.swift:262-264`, `CardScreenView.swift:29-31,118`,
+  `CaptureSheet.swift:347`, `SourceAppBadge.swift:203,212,222`.
+- No C1 logging. The only `print` remains the fixed GATE_JSON line
+  (`RootView.swift:127`).
+- Dynamic accessibility labels derive only from display date, closed-vocabulary reason, band,
+  and source-app label; no OCR text, entity value, filename, asset ID, or card ID appears in an
+  accessibility identifier. Relevant checks: `ReviewView.swift:502`,
+  `CardScreenView.swift:143,166`, `CaptureSheet.swift:331`, `SourceAppBadge.swift:22,195`,
+  `AssetDetailView.swift:312`.
+- Review identifiers are benign: `ReviewRow.id` is the internal asset key used for row identity
+  and navigation, never announced; accessibility identifiers are fixed (`review.row`,
+  `review.*`), not per-asset strings.
+- OCR text is rendered only in the user-facing OCR preview and card editors, as designed; it is
+  not logged, used in identifiers, or added to gate evidence.
+- **Exception:** `AssetDetailView.swift:125` still renders stored `asset.error` raw. This is
+  pre-existing, not introduced by C1, but it is not fixed copy and could carry an
+  identifier-bearing localized error. See C-UI-9.
+
+### Reset-semantics ruling
+
+**ACCEPTABLE under C-ENTITY-2, with C-RESET-1.** The explicit DEBUG `-reset-index` path deletes
+`asset_decision`, `source_app_rule`, `asset_entity`, FTS rows, and OCR lines, and clears
+`source_guess`, `source_confidence`, `source_override`, and usefulness fields
+(`VaultDatabase.swift:353-384`). It keeps `card` rows, including their snapshots. The call site
+is inside `#if DEBUG` and requires the `-reset-index` argument (`AppModel.swift:611-623`).
+Normal re-index and retry do not clear corrections: `markIndexed` preserves `source_override`,
+`resetForRetry` preserves it, and per-app rules/decisions are separate tables. Therefore an
+explicit reset is a deliberate test wipe, not the normal re-index path prohibited by
+C-ENTITY-2.
+
+### New conditions
+
+- **C-CARD-6 — Correct the `createCard` comment.** `VaultDatabase.swift:687` still says no
+  local identifier is stored, but `asset_id` stores the PhotoKit identifier. Reword to match
+  `Card.swift:63-81` and the schema comment: the PhotoKit identifier is stored internally only
+  in `asset_id`, and is never surfaced, announced, logged, or exported. No runtime change.
+- **C-UI-8 — Treat share/export copy as forward-looking only.** `CardScreenView.swift:123`
+  (“until you share it”) and `CaptureSheet.swift:84` (“until you export them”) mention egress
+  that does not exist. This is copy only, not a path. Do not add a share button, pasteboard
+  writer, or file writer until X0 is reviewed under C-EXPORT-1 through C-EXPORT-7; if Product
+  wants no implied capability, reword both strings to “Stays on this iPhone.”
+- **C-UI-9 — Fixed error copy in asset detail.** `AssetDetailView.swift:125` renders
+  `asset.error` raw. Replace it with fixed copy or a closed mapping before Phase 2 exit; never
+  add `asset.error` to gate evidence, logs, reports, or export. Pre-existing, not a C1 blocker.
+- **C-RESET-1 — Keep the explicit reset a wipe, never an automatic step.** `resetIndex` must
+  remain reachable only from the `#if DEBUG` `-reset-index` path
+  (`AppModel.swift:611-623`), never from user UI or Release. Normal re-index/retry
+  (`VaultDatabase.swift:150-211,324-343`) must continue to preserve per-asset overrides,
+  per-app rules, and decisions; cards and their snapshots stay. Add a regression assertion if
+  reset semantics change.
+
+### Observations (non-blocking)
+
+- `CardScreenView.swift:123` and `CaptureSheet.swift:84` are the only share/export references;
+  neither is a path. There is no `UIActivityViewController`, `ShareLink`, `UIPasteboard`,
+  document picker, or card file writer in C1.
+- The pre-existing `textSelection(.enabled)` on OCR text at `AssetDetailView.swift:173` is a
+  user-initiated local copy affordance, not a card export path. It is not changed by C1.
+- “Use the guess” clears the per-app rule for the heuristic category as well as the per-asset
+  override. The provenance line says “Set by you for this app,” but the action’s scope should
+  stay explicit so a user does not unintentionally drop a category-wide correction.
+
+— Sentinel
