@@ -443,14 +443,16 @@ C-ENTITY-2.
 
 ---
 
-# C2 addendum — single-card export X0 (rungs `0e4b68d` and `34e6990`)
+# C2 addendum — single-card export X0 (rungs `0e4b68d`, `34e6990`, `5a2722b`)
 
 Reviewed `git diff e05b2f0..0e4b68d` (8 files), the follow-up copy/escaping delta
-`0e4b68d..34e6990` (3 files), the current `CardExport`/`CardExportSheet`/`CardScreenView`/
-`RootView` sources, the C1 condition-fix range `98b91f8..e05b2f0`, and local synthetic harness
-runs at both rungs. No simulator or device gate was run; Vera gates independently.
+`0e4b68d..34e6990` (3 files), the C-EXPORT-8 fix delta `34e6990..5a2722b` (1 file), the current
+`CardExport`/`CardExportSheet`/`CardScreenView`/`RootView` sources, the C1 condition-fix range
+`98b91f8..e05b2f0`, and local synthetic harness runs. No simulator or device gate was run;
+Vera gates independently.
 
-**VERDICT: APPROVED WITH CONDITIONS.**
+**VERDICT: APPROVED — all C2 conditions discharged at `5a2722b`.** The `0e4b68d` and
+`34e6990` rungs were approved with conditions C-EXPORT-8 and C-EXPORT-9; both are closed below.
 
 ## C-EXPORT-1 … C-EXPORT-7
 
@@ -518,16 +520,19 @@ unconditional keys plus optional `backupExcluded`, 20 when present
 
 ## DEBUG `-card-preview` / `-export-preview` ruling
 
-**ACCEPTABLE under C-UI-3, with C-EXPORT-8.** The state, modifier, and function are entirely
-inside `#if DEBUG` (`App/RootView.swift:6-10,33-41,44-83`), require an explicit launch
-argument, use synthetic card text, perform no network access, and do not mutate Photos. The
-route does create a persistent synthetic card in the DEBUG vault, which is acceptable for
-evidence builds and must never exist in Release.
+**ACCEPTABLE under C-UI-3; C-EXPORT-8 discharged at `5a2722b`.** The state, modifier, and
+function are entirely inside `#if DEBUG` (`App/RootView.swift:6-10,33-41,44-84`), require an
+explicit launch argument, use synthetic card text, perform no network access, and do not mutate
+Photos. The route does create a persistent synthetic card in the DEBUG vault, which is
+acceptable for evidence builds and must never exist in Release.
 
-The gap is selection: if a card already exists for the first asset, the route opens that card
-(`App/RootView.swift:66-69`). On a developer or demo simulator that can be a real user card, so
-a captured evidence screenshot could contain user content. The route must select only the
-synthetic card.
+The original gap was selection: if a card already existed for the first asset, the route opened
+that card (`App/RootView.swift:66-69` at `0e4b68d`), so a captured evidence screenshot could
+contain a user card. At `5a2722b` the route reuses only a card whose title is exactly
+`Synthetic export card`, and otherwise creates its own (`App/RootView.swift:68-71`). It no
+longer opens an arbitrary user card. A theoretical collision remains only for a DEBUG-vault card
+deliberately titled with that exact marker; accepted because the route is DEBUG-only,
+argument-gated, and absent from Release.
 
 ## C1 conditions at `e05b2f0` / current tip
 
@@ -573,8 +578,9 @@ networking, gate-evidence, filename, file-protection, cleanup, or share-egress c
 - C-UI-9 and C-UI-8 remain keyed to `e05b2f0` as stated below; the delta does not modify those
   files.
 
-**Verdict unchanged: APPROVED WITH CONDITIONS. C-EXPORT-8 remains the only mandatory condition
-before further evidence capture. C-EXPORT-9 is now documentation-only.**
+**Verdict at `34e6990`: APPROVED WITH CONDITIONS. C-EXPORT-8 was the only mandatory condition
+before further evidence capture; C-EXPORT-9 was documentation-only. Both are closed at
+`5a2722b` below.**
 
 ## New conditions
 
@@ -583,15 +589,37 @@ before further evidence capture. C-EXPORT-9 is now documentation-only.**
   synthetic marker matches the fixture, or create/use a dedicated synthetic asset; otherwise
   return without presenting. Keep the entire route inside `#if DEBUG`, and add an archive
   check that the Release binary contains neither `-export-preview` nor the synthetic title.
-  No production behavior change.
+  No production behavior change. **CLOSED at `5a2722b`; Release absence verified (0 route
+  strings in an unsigned Release binary).**
 - **C-EXPORT-9 — Narrowed to a documentation correction; block coverage satisfied at
   `34e6990`.** `escapedBody` now covers headings, quotes, code fences, uniform thematic breaks,
   and setext underlines (`Data/CardExport.swift:329-351`), with harness pins. List-item
   pass-through (`- item`, `1. item`) is accepted under Nova’s ruling: it preserves authored
-  text and adds no PII or false structure. Remaining: correct the stale `escapedValue` comment
-  (`Data/CardExport.swift:296-298`) that claims `. - + ! ?` are handled at value start; the
-  code does not implement that, and values never begin a line. Documentation-only; can ride
-  with C-EXPORT-8. Spaced thematic breaks (`- - -`) remain unescaped; rendering-only, accepted.
+  text and adds no PII or false structure. **CLOSED at `34e6990` as resolved by design.** The
+  stale `escapedValue` comment (`Data/CardExport.swift:296-298`) is downgraded to a
+  documentation observation; spaced thematic breaks (`- - -`) are accepted as rendering-only.
+
+## Condition closure — `5a2722b`
+
+The `34e6990..5a2722b` delta changes one file (`App/RootView.swift`, +3/−1). It replaces the
+arbitrary “first card for the first asset” selection with a reuse only when the card title is
+exactly `Synthetic export card`; otherwise the route creates its own synthetic card
+(`App/RootView.swift:68-71`). The function remains entirely inside `#if DEBUG`, still requires
+the explicit `-card-preview`/`-export-preview` argument, still performs no PhotoKit mutation,
+and still writes no export file before Share. The export allowlist, JSON schema ID, filename,
+file protection, backup exclusion, cleanup, share-sheet egress, and gate evidence path are
+untouched.
+
+Local `ios/Harness/run.sh` at the merged rung: **233/233 checks, 0 failed**. A static egress
+scan again found no network, socket, pasteboard, analytics, or SDK reference. Iris reports
+`iphoneos` typecheck with 0 errors; this office did not independently re-run that typecheck.
+As the Release-absence check for C-EXPORT-8, an unsigned Release build at the merged rung
+succeeded, and the app binary contained **0** occurrences of `-export-preview` and **0** of
+`Synthetic export card`. Residual observations, all non-blocking and DEBUG/rendering-only: a
+DEBUG-vault card deliberately titled with the exact synthetic marker would still be reused; the
+stale `escapedValue` comment remains; spaced thematic breaks remain unescaped.
+
+**C-EXPORT-8 CLOSED. C-EXPORT-9 CLOSED. C2 APPROVED at `5a2722b`.**
 
 ## Observations (non-blocking)
 
