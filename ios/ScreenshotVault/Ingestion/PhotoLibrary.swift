@@ -156,7 +156,19 @@ final class PhotoLibrary {
     func originalImage(
         for assetID: String, maxDimension: CGFloat = 2048
     ) async throws -> CGImage {
-        guard let asset = asset(id: assetID) else {
+        try await Task.detached(priority: .userInitiated) {
+            try await Self.loadOriginalImage(for: assetID, maxDimension: maxDimension)
+        }.value
+    }
+
+    /// Runs entirely off the main actor: original-resource I/O and ImageIO
+    /// downsampling can take long enough to stall the UI if left on main.
+    private static func loadOriginalImage(
+        for assetID: String, maxDimension: CGFloat
+    ) async throws -> CGImage {
+        guard let asset = PHAsset.fetchAssets(
+            withLocalIdentifiers: [assetID], options: nil
+        ).firstObject else {
             throw PhotoLibraryError.assetMissing
         }
 
