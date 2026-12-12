@@ -83,6 +83,11 @@ struct CardExportDocument: Equatable {
     var data: Data { Data(text.utf8) }
     var byteCount: Int { data.count }
 
+    /// "1 byte" / "N bytes" (Nova: pluralize; raw bytes, no KB/MB rounding).
+    var byteCountText: String {
+        byteCount == 1 ? "1 byte" : "\(byteCount) bytes"
+    }
+
     /// First three non-blank lines, used for the X0 preview. Truncation for
     /// display is the view's job.
     var previewLines: [String] {
@@ -321,17 +326,26 @@ enum CardExport {
     }
 
     /// Keeps the user's paragraph breaks and plain text, escaping only lines
-    /// that Markdown would otherwise reinterpret as a heading, quote, or code
-    /// fence (spec §10.1: never beyond what breaks rendering).
+    /// that Markdown would otherwise reinterpret as a heading, quote, code
+    /// fence, thematic break, or setext underline (spec §10.1: never beyond
+    /// what breaks rendering). List items stay untouched.
     static func escapedBody(_ raw: String) -> String {
         CardRules.normalizedBody(raw)
             .components(separatedBy: "\n")
             .map { line in
-                guard let first = line.first else { return line }
-                if first == "#" || first == ">" || first == "`" {
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                guard let first = trimmed.first else { return line }
+                let isHead = first == "#" || first == ">" || first == "`"
+                let uniformRun = trimmed.allSatisfy { $0 == first } && trimmed.count >= 3
+                let isThematic = uniformRun && (first == "-" || first == "*" || first == "_")
+                let isSetext = trimmed.allSatisfy { $0 == "=" }
+                guard isHead || isThematic || isSetext else { return line }
+                guard let index = line.firstIndex(where: { !$0.isWhitespace }) else {
                     return "\\" + line
                 }
-                return line
+                var out = line
+                out.insert("\\", at: index)
+                return out
             }
             .joined(separator: "\n")
     }
