@@ -225,8 +225,8 @@ struct CardScreenView: View {
         switch snapshot.scope {
         // A per-category rule, so the card never implies a per-app scope
         // (Nova §8: corrections apply to every screenshot in the category).
-        case .perApp: return "Set by you for screenshots like this one."
-        case .perAsset: return "Set by you for this screenshot."
+        case .perApp: return "Set by you."
+        case .perAsset: return "Set by you."
         case .heuristic: return "Captured label."
         }
     }

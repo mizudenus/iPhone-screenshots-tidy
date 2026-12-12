@@ -70,7 +70,7 @@ struct LibraryView: View {
             .font(.caption)
 
             if model.bannerError != nil {
-                Text("Something went wrong. Your screenshots are unchanged.")
+                Text("Couldn't load your library. Your screenshots are unchanged.")
                     .font(.caption)
                     .foregroundStyle(.red)
                     .accessibilityIdentifier("library.error")

@@ -142,7 +142,7 @@ struct SourceAppCorrectionSheet: View {
 
                     if savedNote {
                         Label(
-                            category.map { "Saved for all \($0) screenshots." } ?? "Saved.",
+                            category.map { "Your choice is saved for all \($0) screenshots." } ?? "Your choice is saved.",
                             systemImage: "checkmark.circle"
                         )
                         .font(.footnote)
@@ -181,10 +181,9 @@ struct SourceAppCorrectionSheet: View {
     private func provenanceLine() -> String {
         switch label.scope {
         case .perApp:
-            return category.map { "Set by you for all \($0) screenshots." }
-                ?? "Set by you for this category."
+            return "Set by you."
         case .perAsset:
-            return "Set by you for this screenshot."
+            return "Set by you."
         case .heuristic:
             return label.band == .likely
                 ? "An automatic guess. You can change it."

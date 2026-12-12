@@ -113,7 +113,7 @@ do {
     checkEqual(
         "scope clears caption exact",
         SourceAppDisplay.categoryScopeClearsSentence(category: "Messages"),
-        "Use the guess also clears it for all Messages screenshots."
+        "Use the guess also clears your choice for all Messages screenshots."
     )
     let chatScope = SourceAppDisplay.categoryScopeSentence(
         category: SourceAppDisplay.categoryName(forGuess: "chat") ?? ""

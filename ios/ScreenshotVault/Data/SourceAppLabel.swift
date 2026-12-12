@@ -69,7 +69,7 @@ enum SourceAppDisplay {
     /// The scope applies to Use the guess too: clearing reverts the whole
     /// category, not only this screenshot.
     static func categoryScopeClearsSentence(category: String) -> String {
-        "Use the guess also clears it for all \(category) screenshots."
+        "Use the guess also clears your choice for all \(category) screenshots."
     }
 }
 
