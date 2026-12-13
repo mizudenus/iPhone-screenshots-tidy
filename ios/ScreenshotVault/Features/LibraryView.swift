@@ -21,6 +21,16 @@ struct LibraryView: View {
             .navigationTitle("Screenshot Vault")
             .navigationBarTitleDisplayMode(.large)
             .toolbar {
+                // X1: saved cards are a screen off the Library toolbar, never
+                // a fifth tab (spec §3.1). Tabs stay Library/Search/Review/Scan.
+                ToolbarItem(placement: .topBarLeading) {
+                    NavigationLink {
+                        CardsListView()
+                    } label: {
+                        Text("Cards")
+                    }
+                    .accessibilityIdentifier("library.cards")
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     if model.isScanning {
                         Button("Pause") { model.pauseScan() }

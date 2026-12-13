@@ -864,6 +864,268 @@ do {
     check("export documents build", false)
 }
 
+// MARK: Export (X1) — batch builder, synthetic fixtures only
+// C-EXPORT-12/16/18/20: assertions inspect counts, content-free names, parsed
+// key names, byte sizes, and redaction booleans. No card value, title, body, or
+// asset id is printed, and no file is written by this harness.
+
+let batchNamePrefix = "screenshot-vault-card-2026-12-13-"
+
+/// Content-free batch shape: prefix, two ASCII digits, one extension, and
+/// exactly the six hyphens of the fixed segments (so no UUID or path fits).
+func isBatchShaped(_ name: String, extension ext: String) -> Bool {
+    let suffix = "." + ext
+    guard name.hasPrefix(batchNamePrefix), name.hasSuffix(suffix) else { return false }
+    let middle = name.dropFirst(batchNamePrefix.count).dropLast(suffix.count)
+    let digits: Set<Character> = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
+    guard middle.count == 2, middle.allSatisfy({ digits.contains($0) }) else { return false }
+    guard name.filter({ $0 == "-" }).count == 6 else { return false }
+    let allowed = Set("abcdefghijklmnopqrstuvwxyz0123456789.-")
+    return name.allSatisfy { allowed.contains($0) }
+}
+
+func makeBatchContent(_ index: Int) -> CardExportContent {
+    makeExportContent(
+        kind: .note,
+        title: "SENTINELTITLE\(index)",
+        body: "SENTINELBODY\(index)",
+        fields: [:]
+    )
+}
+
+func batchError(
+    _ contents: [CardExportContent], _ format: CardExportFormat
+) -> CardExportError? {
+    do {
+        _ = try CardExport.batch(
+            for: contents, format: format, exportedAt: exportNow, timeZone: exportTimeZone
+        )
+        return nil
+    } catch let error as CardExportError {
+        return error
+    } catch {
+        return nil
+    }
+}
+
+do {
+    // The UI cap and the builder cap are the same constant (C-EXPORT-17).
+    checkEqual("batch cap constant", CardExport.maxBatchCount, 50)
+    checkEqual("batch index zero padded", CardExport.paddedSelectionIndex(1), "01")
+    checkEqual("batch index two digits", CardExport.paddedSelectionIndex(9), "09")
+    checkEqual("batch index ten", CardExport.paddedSelectionIndex(10), "10")
+    checkEqual("batch index fifty", CardExport.paddedSelectionIndex(50), "50")
+
+    let contents = (1...3).map(makeBatchContent)
+    let md = try CardExport.batch(
+        for: contents, format: .markdown, exportedAt: exportNow, timeZone: exportTimeZone
+    )
+    checkEqual("batch md count", md.count, 3)
+    checkEqual("batch md format", md.format, .markdown)
+    checkEqual(
+        "batch md names in selection order",
+        md.documents.map(\.filename),
+        ["01", "02", "03"].map { batchNamePrefix + $0 + ".md" }
+    )
+    checkEqual(
+        "batch names unique in batch",
+        Set(md.documents.map(\.filename)).count,
+        md.count
+    )
+    check(
+        "batch md names shaped",
+        md.documents.allSatisfy { isBatchShaped($0.filename, extension: "md") }
+    )
+    check(
+        "batch names carry no card text",
+        md.documents.allSatisfy {
+            let name = $0.filename.lowercased()
+            return !name.contains("sentinel") && !name.contains("synthetic")
+                && !name.contains("example")
+        }
+    )
+    check(
+        "batch names use export date only",
+        md.documents.allSatisfy { !$0.filename.contains("2026-12-03") }
+    )
+    check(
+        "batch names fixed length",
+        md.documents.allSatisfy { $0.filename.count == 38 }
+    )
+    check(
+        "batch md keeps selection order in text",
+        md.documents[0].text.contains("SENTINELTITLE1")
+            && md.documents[1].text.contains("SENTINELTITLE2")
+            && !md.documents[0].text.contains("SENTINELTITLE2")
+    )
+    check("batch md documents nonempty", md.documents.allSatisfy { !$0.text.isEmpty })
+    checkEqual(
+        "batch md total bytes",
+        md.totalByteCount,
+        md.documents.reduce(0) { $0 + $1.byteCount }
+    )
+    checkEqual(
+        "batch md total caption",
+        md.totalByteCountText,
+        md.totalByteCount == 1 ? "1 byte" : "\(md.totalByteCount) bytes"
+    )
+
+    let json = try CardExport.batch(
+        for: contents, format: .json, exportedAt: exportNow, timeZone: exportTimeZone
+    )
+    checkEqual("batch json count", json.count, 3)
+    checkEqual("batch json format", json.format, .json)
+    check(
+        "batch json names shaped",
+        json.documents.allSatisfy { isBatchShaped($0.filename, extension: "json") }
+    )
+    checkEqual(
+        "batch json names differ only by extension",
+        json.documents.map { $0.filename.replacingOccurrences(of: ".json", with: "") },
+        md.documents.map { $0.filename.replacingOccurrences(of: ".md", with: "") }
+    )
+    // Every file must be valid JSON with the reviewed allowlist and no new keys.
+    let allowedTop: Set<String> = [
+        "schema", "kind", "title", "body", "fields", "source",
+        "createdAt", "updatedAt", "exportedAt",
+    ]
+    let allowedSource: Set<String> = ["capturedFrom", "capturedDate", "sourceApp"]
+    let allowedSourceApp: Set<String> = ["label", "confidence", "corrected"]
+    let forbiddenKeys: Set<String> = [
+        "id", "asset_id", "assetID", "path", "filename", "score", "bbox",
+        "boundingBox", "localIdentifier", "ocrLine", "lineIndex",
+    ]
+    var parsedAll = true
+    var schemaAll = true
+    var allowlistAll = true
+    var forbiddenFree = true
+    for document in json.documents {
+        guard let root = (try? JSONSerialization.jsonObject(with: document.data))
+            as? [String: Any] else {
+            parsedAll = false
+            continue
+        }
+        schemaAll = schemaAll && (root["schema"] as? String) == "screenshot-vault.card/v1"
+        let source = root["source"] as? [String: Any] ?? [:]
+        let sourceApp = source["sourceApp"] as? [String: Any] ?? [:]
+        let fields = root["fields"] as? [String: String] ?? [:]
+        var keys = Set(root.keys)
+        keys.formUnion(source.keys)
+        keys.formUnion(sourceApp.keys)
+        keys.formUnion(fields.keys)
+        allowlistAll = allowlistAll
+            && Set(root.keys).isSubset(of: allowedTop)
+            && Set(source.keys).isSubset(of: allowedSource)
+            && Set(sourceApp.keys).isSubset(of: allowedSourceApp)
+        forbiddenFree = forbiddenFree && keys.isDisjoint(with: forbiddenKeys)
+    }
+    check("batch json every file parses", parsedAll)
+    check("batch json every schema", schemaAll)
+    check("batch json no new keys", allowlistAll)
+    check("batch json no forbidden keys", forbiddenFree)
+    checkEqual(
+        "batch json total bytes",
+        json.totalByteCount,
+        json.documents.reduce(0) { $0 + $1.data.count }
+    )
+
+    // Identical cards still get unique fixed-width names.
+    let duplicates = try CardExport.batch(
+        for: [makeBatchContent(1), makeBatchContent(1)],
+        format: .markdown,
+        exportedAt: exportNow,
+        timeZone: exportTimeZone
+    )
+    checkEqual(
+        "batch duplicate cards unique names",
+        duplicates.documents.map(\.filename),
+        [batchNamePrefix + "01.md", batchNamePrefix + "02.md"]
+    )
+
+    // Reversing the selection reverses the numbering, never the names' shape.
+    let reversed = try CardExport.batch(
+        for: Array(contents.reversed()), format: .markdown, exportedAt: exportNow,
+        timeZone: exportTimeZone
+    )
+    check(
+        "batch reservation follows snapshot order",
+        reversed.documents[0].text.contains("SENTINELTITLE3")
+            && reversed.documents[0].filename == batchNamePrefix + "01.md"
+    )
+
+    // X0 single-card naming stays byte-identical: no batch suffix.
+    let single = try CardExport.document(
+        for: contents[0], format: .markdown, exportedAt: exportNow, timeZone: exportTimeZone
+    )
+    checkEqual(
+        "single filename unchanged",
+        single.filename,
+        "screenshot-vault-card-2026-12-13.md"
+    )
+    check("single filename has no batch index", !single.filename.contains("-01"))
+    checkEqual("batch does not rename single", CardExport.filename(
+        for: .markdown, exportedAt: exportNow, timeZone: exportTimeZone
+    ), single.filename)
+
+    // The direct [CardExportDocument] builder is the same in-memory path.
+    let directDocuments = try CardExport.documents(
+        for: Array(contents.prefix(2)), format: .json, exportedAt: exportNow,
+        timeZone: exportTimeZone
+    )
+    checkEqual("batch documents builder count", directDocuments.count, 2)
+    checkEqual(
+        "batch documents builder names",
+        directDocuments.map(\.filename),
+        [batchNamePrefix + "01.json", batchNamePrefix + "02.json"]
+    )
+    check(
+        "batch documents builder json parses",
+        directDocuments.allSatisfy {
+            (try? JSONSerialization.jsonObject(with: $0.data)) != nil
+        }
+    )
+
+    // Cap boundary: exactly 50 builds; 51 is rejected before any file exists.
+    let atCap = (1...50).map(makeBatchContent)
+    let capped = try CardExport.batch(
+        for: atCap, format: .markdown, exportedAt: exportNow, timeZone: exportTimeZone
+    )
+    checkEqual("batch 50 allowed", capped.count, 50)
+    checkEqual(
+        "batch 50 last name",
+        capped.documents.last?.filename,
+        batchNamePrefix + "50.md"
+    )
+    checkEqual(
+        "batch 50 first name",
+        capped.documents.first?.filename,
+        batchNamePrefix + "01.md"
+    )
+    checkEqual(
+        "batch 50 names unique",
+        Set(capped.documents.map(\.filename)).count,
+        50
+    )
+    checkEqual("batch 51 rejected", batchError((1...51).map(makeBatchContent), .markdown), .tooManyCards(51))
+    checkEqual("batch empty selection rejected", batchError([], .markdown), .noCards)
+
+    // Empty card blocks before preparation (spec §3.1, C-EXPORT-10).
+    let empty = makeExportContent(title: "  ", body: "\n\n", fields: ["merchant": " "])
+    checkEqual("batch empty card rejected", batchError([empty], .markdown), .emptyCard)
+    checkEqual(
+        "batch empty card anywhere rejected",
+        batchError([makeBatchContent(1), empty, makeBatchContent(3)], .json),
+        .emptyCard
+    )
+    checkEqual(
+        "batch empty json rejected",
+        batchError([empty], .json),
+        .emptyCard
+    )
+} catch {
+    check("batch documents build", false)
+}
+
 // MARK: DEBUG -mark-pending evidence hook (forced-failure retry test)
 
 do {

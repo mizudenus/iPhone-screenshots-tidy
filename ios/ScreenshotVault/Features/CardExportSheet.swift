@@ -17,7 +17,7 @@ struct CardExportSheet: View {
     @State private var exportedAt = Date()
     @State private var documents: [CardExportFormat: CardExportDocument] = [:]
     @State private var shareItem: ShareItem?
-    @State private var pendingFileURL: URL?
+    @State private var pendingFileURLs: [URL] = []
     @State private var prepareFailed = false
 
     private var isEmpty: Bool { CardExport.isEmpty(content) }
@@ -88,7 +88,7 @@ struct CardExportSheet: View {
             CardExportFile.removeStaleFiles()
         }
         .sheet(item: $shareItem, onDismiss: { cleanupShareFile() }) { item in
-            ActivityShareSheet(url: item.url) { cleanupShareFile() }
+            ActivityShareSheet(urls: item.urls) { cleanupShareFile() }
         }
         .accessibilityIdentifier("export.sheet")
     }
@@ -201,42 +201,43 @@ struct CardExportSheet: View {
         }
         do {
             let url = try CardExportFile.write(document)
-            pendingFileURL = url
-            shareItem = ShareItem(url: url)
+            pendingFileURLs = [url]
+            shareItem = ShareItem(urls: [url])
         } catch {
             prepareFailed = true
         }
     }
 
     /// Removes the temp file after success, cancel, or error. Uses the stored
-    /// URL because SwiftUI may clear the sheet binding before `onDismiss` runs.
+    /// URLs because SwiftUI may clear the sheet binding before `onDismiss` runs.
     private func cleanupShareFile() {
-        if let url = pendingFileURL {
+        for url in pendingFileURLs {
             CardExportFile.remove(url)
         }
-        pendingFileURL = nil
+        pendingFileURLs = []
         shareItem = nil
     }
 }
 
 // MARK: - Share sheet glue
 
-/// Identity wrapper so the same file cannot be presented twice by accident.
+/// Identity wrapper so the same file set cannot be presented twice by accident.
 struct ShareItem: Identifiable, Equatable {
     let id = UUID()
-    let url: URL
+    /// X0 passes one URL; X1 passes N in one presentation (C-EXPORT-18).
+    let urls: [URL]
 }
 
-/// The one system share sheet. `activityItems` holds exactly one file URL
-/// (C-EXPORT-1); the completion handler deletes the temp file on success,
-/// cancel, and error (C-EXPORT-3).
+/// The one system share sheet. `activityItems` holds exactly the prepared file
+/// URLs: one for X0, N for X1 in a single presentation. The completion handler
+/// deletes the temp files on success, cancel, and error (C-EXPORT-3/19).
 struct ActivityShareSheet: UIViewControllerRepresentable {
-    let url: URL
+    let urls: [URL]
     let onFinish: () -> Void
 
     func makeUIViewController(context: Context) -> UIActivityViewController {
         let controller = UIActivityViewController(
-            activityItems: [url], applicationActivities: nil
+            activityItems: urls, applicationActivities: nil
         )
         controller.completionWithItemsHandler = { _, _, _, _ in
             DispatchQueue.main.async { onFinish() }
@@ -285,6 +286,35 @@ enum CardExportFile {
         var file = url
         try? file.setResourceValues(values)
         return url
+    }
+
+    /// X1: writes exactly one protected temp file per document into the one
+    /// export directory and returns the URLs in selection order (C-EXPORT-18).
+    /// All-or-nothing: any failure deletes every file this batch created (plus
+    /// the prefix sweep) and rethrows, so the caller opens no sheet (C-EXPORT-13).
+    static func writeBatch(_ documents: [CardExportDocument]) throws -> [URL] {
+        let dir = try directory()
+        removeStaleFiles()
+        var urls: [URL] = []
+        urls.reserveCapacity(documents.count)
+        do {
+            for document in documents {
+                let url = dir.appendingPathComponent(document.filename, isDirectory: false)
+                try document.data.write(
+                    to: url, options: [.atomic, .completeFileProtection]
+                )
+                var values = URLResourceValues()
+                values.isExcludedFromBackup = true
+                var file = url
+                try? file.setResourceValues(values)
+                urls.append(url)
+            }
+            return urls
+        } catch {
+            for url in urls { remove(url) }
+            removeStaleFiles()
+            throw error
+        }
     }
 
     static func remove(_ url: URL) {

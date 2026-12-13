@@ -601,6 +601,18 @@ final class AppModel: ObservableObject {
         return (try? database.cards(assetID: assetID)) ?? []
     }
 
+    /// Every saved card, newest first, for the Cards screen (X1). A high bound
+    /// keeps this one query; cards are small and the screen scrolls the result.
+    /// Queried off the main actor so opening Cards never blocks the UI.
+    nonisolated static let recentCardsLimit = 5_000
+
+    func recentCards() async -> [CaptureCard]? {
+        guard let database else { return nil }
+        return await Task.detached(priority: .userInitiated) {
+            try? database.recentCards(limit: AppModel.recentCardsLimit)
+        }.value
+    }
+
     func card(id: String) -> CaptureCard? {
         guard let database else { return nil }
         return try? database.card(id: id)
