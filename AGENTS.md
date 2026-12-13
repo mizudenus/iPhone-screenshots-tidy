@@ -144,6 +144,17 @@ Duolingo case), so this app owns its OCR and its own full-text index.
   and storage conditions closed: self-test 9/9 with the R2 chrome false-drops pinned, and
   §4 amended to the measured chunked layout and pilot-total budget. Human usefulness
   labels and VoiceOver remain human tasks; thresholds stay frozen until then.
+- Phase 4 scoping (2026-12-13): Nova's `docs/specs/phase4.md` draft merged at `a386148`
+  — reviewed deletion of originals, **spec only**; no deletion code, `performChanges`,
+  schema, permission, or tab change exists. Hard rules restated: nothing is ever deleted
+  automatically; text review is mandatory per item; one PhotoKit delete request for the
+  explicitly confirmed selection; originals land in Recently Deleted and the app offers no
+  purge; cards survive; evidence is aggregate-only; no new permission, entitlement,
+  background mode, or network. Atlas rulings (DEV_PLAN): Cleanup entry in the Review
+  footer (no fifth tab), 50-cap, Keep wins over card linkage, no in-app undo, no
+  per-asset deletion log, row removal including FTS, per-asset delete out of scope.
+  Sentinel's C-DEL scope review is the gate before any implementation, and a device
+  deletion run requires explicit user approval.
 
 ## Team roster
 

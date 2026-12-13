@@ -25,7 +25,8 @@ Three claims this phase must make visibly true:
 Evidence base (aggregate only):
 
 - Phase 1 retrieval is signed off; Phase 2 capture/review/export is signed at `f710a6c`
-  (14,979/14,979 indexed, 0 failed, 547,855 OCR lines, post-scan p95 3.825 ms on device).
+  (14,979/14,979 indexed, 0 failed, 547,855 OCR lines, post-scan p95 4.8 ms at exit; the
+  later entity-v3 window measured 3.825 ms on device).
 - Phase 3 X1 multi-card export is merged at `0427afc`; entity candidate generation v3 is
   merged at `68bbc7c` (`09f5b6c` wording/test fixup). Usefulness v1 bands and the
   keep/review/discard labels are in force.

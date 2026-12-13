@@ -1212,3 +1212,28 @@ locally; it outputs a report without uploading anything.
   plus Atlas clarity `eaad468`), no `ios/` change in the chain. Workstream B resumes
   only under a new scoped brief; otherwise it stays unshipped. Phase 3 delivery is
   therefore X1 + entity v3.
+
+### 2026-12-13 — Phase 4 scoping (reviewed deletion) — draft merged
+
+- Nova's `docs/specs/phase4.md` merged at `a386148` (draft; Sentinel's C-DEL scope review
+  is the gate). Spec only: no deletion code, no `performChanges`, no schema change, no new
+  permission, no tab change. One Atlas integration edit fixed the p95 attribution
+  (Phase 2 exit 4.8 ms; entity-v3 window 3.825 ms).
+- **Atlas rulings (spec §8 numbering):** (1) entry is a **Cleanup** action in the Review
+  footer — no fifth tab, `-initial-tab` untouched; (2) cap **50**, matching export, enforced
+  at selection and before execution; (3) Not-useful assets with no OCR text and no
+  non-empty card are **excluded** (nothing to review), and a card-linked but unscored
+  asset is **held until scoring**; (4) **Keep wins** over card linkage — excluded until the
+  user changes the label; (5) **no in-app undo** — Recently Deleted is the only recovery
+  path; (6) **no per-asset deletion log**; the early `delete_log` sketch is superseded by
+  privacy minimization, deletion leaves no history row; (7) remove the deleted asset's own
+  rows in one transaction per asset, **including the FTS rows**, cards and all other vault
+  rows untouched; (8) per-asset delete from detail or search stays **out of scope**.
+  `asset_decision` cascades with the asset; no tombstone unless Sentinel requires one.
+- Sentinel asked for canonical C-DEL-1…n and rulings on: `.limited` Photos access
+  (proposal: cleanup requires `.authorized`), iCloud-only originals offline (failure is
+  reported; no network access added), Recently Deleted retention copy (never name a day
+  count), interrupted-batch reconciliation (transient pending-batch marker vs a
+  PhotoKit-missing reconciliation pass), audit vs no record, tombstone vs row removal.
+- No bot may implement any of this until Sentinel approves the scope and Atlas gives a
+  go-ahead; device deletion runs need explicit user approval and synthetic fixtures.
