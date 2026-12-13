@@ -1262,3 +1262,38 @@ locally; it outputs a report without uploading anything.
   in the build task. Integration requires Sentinel's code-scope review; a runtime deletion
   test requires a dedicated synthetic library, and a device deletion run needs explicit
   user approval on top of it.
+
+### 2026-12-13 — Phase 4 code-scope review + closure (C4-1…C4-10)
+
+- Iris's implementation on `agent/iris` (`cf26749`, footer copy `8f64ac3`) has one
+  `performChanges` site (`CleanupPhotoLibrary.deleteConfirmedAssets`, `deleteAssets`,
+  nil fetch options, `.authorized` only), marker-before-PhotoKit ordering, presence
+  before/after classification, row removal only on PhotoKit-absence evidence, and
+  marker-scoped launch reconciliation.
+- Sentinel's code-scope review (`reports/governance/phase4-code-scope-review-2026-12-13.md`,
+  merged `a1fb7fd`; delta addendum `3a9f3ab`) ruled **APPROVED WITH CONDITIONS** C4-1…C4-8:
+  re-verify the reviewed batch inside the run before any mutation; invalidate acks on
+  snapshot change; a failed marker clear must not report the marker gone; never clear the
+  marker when rows were not removed; exact Recently Deleted copy with exact-string
+  assertions; SQL/Swift card-content parity; no trapping duplicate-ID uniquing; pin
+  requestFailed+absence as a claim bucket, not a retention bucket. Rulings: requestFailed
+  + successful absence removes rows (test-pinned); the clear-flag gap is real (C4-3);
+  trapping initializers are not shippable; eligibility parity held except malformed
+  fields_json.
+- Iris closed C4-1…C4-8 at `71bb35f` (harness 869/869, typecheck 0, Debug/Release
+  BUILD SUCCEEDED). Nova ruled the C4-5 copy in spec §8 ruling 14 (`89e6ca5`, merged
+  `74505b8`): footer and index-failure body are the exact approved sentence
+  "Photos keeps deleted items in Recently Deleted. Open Recently Deleted in Photos to
+  restore them."; `unverified` stays as pre-existing §3.6 tier-4 status copy. Nova also
+  replaced the Review-tab footer with the shipped line (`9d6c55b`; code `8f64ac3`) and
+  refreshed the capture-filter quotes (`d291d61`).
+- Sentinel's re-review (`reports/governance/phase4-code-scope-rereview-2026-12-14.md`,
+  merged `3b1720a`) **CLOSED C4-1…C4-8** (C4-6 partial only for damaged cards) and opened
+  two blockers: **C4-9** — a malformed card row must decode fail-closed (content-free),
+  never abort the whole C0 candidate read; **C4-10** — the orchestrator must keep
+  main-actor state on the main actor and run row removal off it (strict-concurrency warns
+  at `AppModel.swift:803`; `removeDeletedAssets` uses `queue.sync`). Re-review evidence:
+  independent harness 869/869, Debug+Release builds with `CODE_SIGNING_ALLOWED=NO`.
+- Pre-device gate: Vera measures C0 candidate-read latency on a synthetic 14,979-row
+  vault (provisional budget p95 ≤ 500 ms, p50 ≤ 250 ms) after merge; no PhotoKit deletion
+  is authorized by either review.

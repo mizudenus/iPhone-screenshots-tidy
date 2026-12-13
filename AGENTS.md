@@ -161,6 +161,24 @@ Duolingo case), so this app owns its OCR and its own full-text index.
   names a day count. The conditions are folded into the spec (`190c0d4`). Implementation
   is in progress; integration needs Sentinel's code-scope review, and any device deletion
   run needs explicit user approval on a synthetic library.
+- Phase 4 implementation (2026-12-13/14): Iris's Cleanup flow on `agent/iris`
+  (`cf26749` + footer copy `8f64ac3`) is the app's only `performChanges` site
+  (`deleteAssets`, `nil` fetch options, `.authorized` only), with a marker written before
+  PhotoKit, presence-before/after classification, row removal only on absence evidence,
+  and marker-scoped launch reconciliation. Sentinel's code-scope review
+  (`reports/governance/phase4-code-scope-review-2026-12-13.md`, merged `a1fb7fd`) is
+  **APPROVED WITH CONDITIONS** C4-1…C4-8; Iris closed them at `71bb35f` (harness
+  869/869). Sentinel's re-review
+  (`reports/governance/phase4-code-scope-rereview-2026-12-14.md`, merged `3b1720a`)
+  closed C4-1…C4-8 but opened **C4-9** (a damaged card must decode fail-closed, never
+  abort the whole C0 read) and **C4-10** (orchestrator actor isolation; row removal must
+  run off the main actor — the strict-concurrency build flags `AppModel.swift:803`).
+  Merge stays blocked until C4-9/C4-10 close and Sentinel re-reviews. Nova's C4-5 ruling
+  (§8 ruling 14, `89e6ca5`, merged `74505b8`) fixes the footer and index-failure copy to
+  the exact approved Recently Deleted sentence and keeps `unverified` as status copy.
+  Vera owns the pre-device C0 latency gate on a synthetic 14,979-row vault (provisional
+  budget p95 ≤ 500 ms, p50 ≤ 250 ms). No PhotoKit deletion has been run; any device
+  deletion still needs explicit user approval on a synthetic library.
 
 ## Team roster
 
