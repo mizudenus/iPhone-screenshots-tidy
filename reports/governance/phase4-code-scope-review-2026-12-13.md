@@ -97,3 +97,15 @@ Required: add a harness test for (i) `requestFailed` + absent => removable, and 
 Required before merge: **C4-1 through C4-7**, plus the C4-8 test/comment. Recommended hardening: a model-level `guard !cleanupMarkerFile.exists` at the start of `runCleanupDeletion` (the UI already blocks via `cleanupMarkerPending`), and access/Settings guidance in the interrupted state.
 
 Next owner: Iris for the code and test fixes; Nova/Atlas if the copy needs a spec amendment; then Sentinel re-review, then Vera D1–D8 evidence. A device deletion run still requires explicit user approval on a synthetic library and is not authorized by this review.
+
+## Scope-delta addendum — 8f64ac3
+
+**Commit under review:** `cf2674983bcb2b358017fe446821d8bec8eeb2de` + `8f64ac3c5a436660f4b9bc41d3c01cbfbc63be1c`  
+**Delta:** one file, one line, `ios/ScreenshotVault/Data/Review.swift` (`ReviewCopy.footerLine`); parent `cf26749`; no other commit or path changed. `git merge-tree --write-tree main 8f64ac3` is clean.
+
+**Old:** `Nothing here deletes a screenshot. Cleanup comes later, with your review.`  
+**New:** `Nothing here deletes a screenshot by itself. Cleanup lets you choose, with review first.`
+
+**Ruling:** no new condition. The line is Review-footer copy, not one of the C-DEL-4 Recently Deleted strings; it names no day count, restore guarantee, identifier, or interpolated content, and it correctly says deletion is user-chosen with review first. It removes a now-stale statement that Cleanup "comes later." `headerLine`, `footerPrivacy`, and every `CleanupCopy` string are untouched. No deletion path, permission, entitlement, background mode, network API, schema, gate key, or tab changed. C4-1 through C4-7 and the C4-8 test/comment remain open; this delta closes none and weakens none.
+
+**Verdict for the combined target:** **APPROVED WITH CONDITIONS** for `cf26749 + 8f64ac3`. The addendum's harness 787/787 and swiftc exit 0 are Iris-reported and were not independently rerun here; no PhotoKit deletion or device run was performed.
