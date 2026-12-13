@@ -1,6 +1,9 @@
 # Phase 3 scoping — multi-card export and local semantic search
 
-Owner: Nova · Status: X1 approved with conditions C-EXPORT-17…20; semantic search approved in scope with C-SEM-6…10 pending the offline proof · Date: 2026-12-13
+Owner: Nova · Date: 2026-12-13
+Status: X1 approved with conditions C-EXPORT-17…20 (implemented). Workstream B is **PARKED /
+unshipped**: C-SEM-6 came back NOT INSPECTABLE on iOS, Sentinel ruled NO-GO on 2026-12-13, and
+no model, index, or toggle ships.
 Scope: two Phase 3 workstreams only. Deletion, sync, and organizing have their own specs.
 
 ## 1. Purpose and evidence base
@@ -9,7 +12,8 @@ Phase 2 is signed at `f710a6c` (Sentinel APPROVED, Vera PASS): 14,979/14,979 ind
 547,855 OCR lines, post-scan p95 4.8 ms; forced-failure retry recovered 3 injected failures with
 the index intact. Phase 1 safety and Phase 2 egress rules are the baseline. Phase 3 asks: can
 multi-card export stay one user-initiated action, and can on-device meaning search help at 14,979
-screenshots without regressing exact search, latency, or privacy? This draft proposes contracts.
+screenshots without regressing exact search, latency, or privacy? This spec records both
+contracts; only X1 is implemented, and B is parked unshipped (§4).
 
 ## 2. Non-goals
 
@@ -98,34 +102,82 @@ reuse; **18** Batch temp set integrity and content-free names; **19** Batch life
 
 ## 4. Workstream B — optional local semantic search
 
+**PARKED / unshipped (2026-12-13).** C-SEM-6 is NOT INSPECTABLE on iOS and Sentinel ruled
+NO-GO; no production code, index, or toggle exists. This section stays a spec for future work
+and may not be implemented without a new brief.
+
 ### 4.1 Value case and limits
 
 Exact FTS5 search is already strong: it recovers visible text at 4.8 ms p95. Semantic search is
 justified only for vocabulary mismatch and cross-language recall, not as a replacement. OCR is
-dominated by UI chrome, so embed filtered content lines only (drop confidence < 0.5 and
-status-bar patterns; cap 1,000 characters). Echo freezes that filter; it defines the index.
+dominated by UI chrome, so embed filtered content lines only. Echo froze this filter
+(`benchmarks/semantic/filter_rules.py`); Sentinel signed R1–R7, including R4, on 2026-12-13.
+
+The frozen content-line filter (R1–R7) is **semantic-index-only**: it shapes only the text sent
+to an embedding model. It must never be applied to FTS rows, OCR storage, the deletion/review
+path, or evidence; those keep every line exactly as OCR produced it.
+
+1. **R1** — confidence < 0.5: drop.
+2. **R2** — status-bar chrome, matched on the whole line after NFKC and whitespace collapse:
+   clock `\d{1,2}:\d{2}`, clock with AM/PM, battery `\d{1,3}\s?%`, and
+   `5G|5G+|LTE|4G|3G|E|Wi-Fi|WLAN|VPN|SOS|No SIM|Searching…`: drop.
+3. **R3** — empty line: drop.
+4. **R4** — normalized length < 2 (added after R3; the only addition beyond the pre-amendment
+   §4.1): drop.
+5. **R5** — exact duplicate normalized line: keep the first, drop the rest.
+6. **R6** — join survivors with one space and cut at the last whole line that keeps ≤ 1,000
+   characters.
+7. **R7** — if nothing survives: no vector, no semantic hit.
+
+Known false drops recorded for R4 — a line that is only a clock, or only `83%` — are status-bar
+chrome already matched by R2, so they cost no content; both cases stay in the filter self-test.
+No stemming, lowercasing, or language detection: extra normalization is not reproducible across
+model revisions.
 
 ### 4.2 On-device model options
 
-- **NLEmbedding.sentenceEmbedding (chosen):** ships with iOS, on-device, no download or SDK.
-  Verify on iOS 18: per-language availability (do not assume zh-Hans/ja-JP), runtime
-  `dimension`, and that loading performs no network access.
-- **NLContextualEmbedding (deferred):** stronger, token-level cost and pooling complexity.
+- **NLEmbedding.sentenceEmbedding — NOT accepted for implementation (Sentinel, 2026-12-13).**
+  Sentinel ruled that an OS-delivered MobileAsset is conditional availability, not a
+  fresh-device guarantee. Any future model must be present on a fresh, never-networked supported
+  iOS device, load with a clean iOS runtime trace (no OS fetch), and its absence must mean
+  feature-off. Redefining this bar requires a spec amendment plus the same proof, not a waiver.
+- **Measured availability (aggregate only, 2026-12-13):** absent in both the iOS 18.6 and
+  iOS 27.2 simulators. On macOS 27.2, en is 512 dims rev 1, zh-Hans is 640 dims, and ja is
+  absent. No host tested has shown ja; the macOS trace cannot sign off an iOS gate, and both
+  simulators lack the asset entirely, so ja-JP stays unsupported and unclaimed.
+- **NLContextualEmbedding (deferred):** stronger, token-level cost and pooling complexity; its
+  assets are an OTA download by design (`hasAvailableAssets` false everywhere tested).
   **CLIP (rejected):** image-text model; it reads pixels for no proven gain over OCR text.
-- If the model is unavailable for the query's language, semantic search is off for that query;
+- If a model is unavailable for the query's language, semantic search is off for that query;
   never embed CJK text with an English model.
 
-### 4.3 Storage estimate and budget
+### 4.3 Storage — measured at N = 14,979
 
-Asset-level vector, one per screenshot, N = 14,979. Size = N × dimension × bytes/component.
+Storage is measured, not projected. `benchmarks/semantic/storage_model.py` builds a real SQLite
+database at the current vault size with metadata included (asset id, 46 B model id, revision,
+quantization tag, created). en is 512 dims × Float16 (1,024 B per vector); zh-Hans is 640 dims
+× Float16 (1,280 B per vector).
 
-| Dimension | Float32 | Float16 | Int8 |
-|---|---|---|---|
-| 512 (assumed English) | 30.7 MB | 15.3 MB | 7.7 MB |
-| 300 | 18.0 MB | 9.0 MB | 4.5 MB |
+| Layout | en Float16 | zh-Hans Float16 | en Int8 | zh-Hans Int8 |
+|---|---|---|---|---|
+| Row-per-asset | 20.50 MB FAIL | 20.50 MB FAIL | 8.79 MB | 12.31 MB |
+| Chunk-256 fixed stride (required) | **15.63 MB PASS** | **19.47 MB PASS** | 7.96 MB | 9.88 MB |
+| Sidecar file + meta table (measured, not chosen) | 16.32 MB | 20.16 MB FAIL | 8.65 MB | 10.57 MB |
 
-Decision (accepted): Float16 asset-level, **≤ 20 MB** incl. metadata; Int8 fallback if measured
-dimension exceeds it. Table is a projection until Echo measures; chunk-level (2–3×) needs a new budget.
+Row-per-asset is rejected: Float16 at 512 dims spills payloads over ~1,004 B on a 4 KiB page,
+so even en lands at 20.50 MB and fails the ceiling. Chunk-256 fixed stride is required and
+passes with 22% (en) and 2.7% (zh) headroom; it is a precondition for any future implementation
+(Sentinel, 2026-12-13). Int8 passes on size (7.96 / 9.88 MB) but is allowed only after a C-SEM-9
+quality evaluation; no Int8 or zh-Hans retrieval evaluation exists yet.
+
+**Budget: 20 MB total for the pilot (Atlas, 2026-12-13).** en plus zh (15.63 + 19.47 MB) does
+not fit, so at most one language index is enabled at a time; enabling another language deletes
+the first index and rebuilds. Over budget is a hard fail with semantic search off for that
+language — never silent truncation.
+
+Store model identifier, dimension, and revision per index; rebuild on revision change (the OS
+can change vectors with no app change, and the revision is storable, not pinnable); keep C-SEM-3
+parity and cascade delete. Storage values not in this table are unmeasured.
 
 ### 4.4 Index lifecycle
 
@@ -135,6 +187,9 @@ dimension exceeds it. Table is a projection until Echo measures; chunk-level (2�
   counted in Scan and FTS never blocks on embedding.
 - Store model identifier, dimension, and version per vector; re-embed on model change or OCR
   rewrite; delete with the asset; no separate history.
+
+None of this exists: workstream B is parked (C-SEM-6 NOT INSPECTABLE), so there is no index, no
+build pass, and no **Related results** toggle in the app.
 
 ### 4.5 Hybrid ranking
 
@@ -149,6 +204,11 @@ UI (extends `search-ux.md`): **Related by meaning**, caption **Not an exact text
 on this iPhone.** When FTS finds nothing but related results exist, S4 becomes **No exact text
 matches** above that section. A partial index adds **Covers N of M screenshots.** Toggle off
 means Phase 2 behavior exactly.
+
+None of this is shipped: B is parked, so there is no hybrid ranker, no related section, and no
+UI. The latency figures here are unmeasured projections; the only measured numbers are §4.1
+filter self-tests, §4.3 storage at N = 14,979, the macOS availability table, and the 11/20
+paraphrase result.
 
 ### 4.6 Privacy and governance (Sentinel)
 
@@ -165,12 +225,22 @@ C-SEM-1…5 are accepted as written; 6…10 are added by title only (the review 
 **6** Network-surface proof before integration; **7** Vector storage parity and lifecycle; **8**
 Query and vector confidentiality; **9** Quantization acceptance; **10** Ranking and scope guard.
 
-### 4.7 Acceptance criteria (QA-testable)
+**C-SEM-6 status (2026-12-13): NOT INSPECTABLE / NO-GO on iOS.** Echo's proof
+(`benchmarks/semantic/OFFLINE-PROOF-2026-12-13.md`, merged `022d01b`) could produce no iOS
+trace: `sentenceEmbedding` has no assets in the iOS 18.6 or iOS 27.2 simulators, so there was
+nothing to load or trace. The only clean zero-socket trace with a working positive control is
+macOS 27.2 — the wrong platform to sign off an iOS gate. Sentinel accepted NOT INSPECTABLE as
+the compliant outcome, ruled that an OS-delivered MobileAsset is conditional availability, not a
+fresh-device guarantee (§4.2), and requires the model question to be re-scoped under a new brief
+before any implementation. No device probe is authorized; B stays parked with no device mutation.
+
+### 4.7 Acceptance criteria (future workstream B only — none of this is shipped behavior)
 
 - S3-1: Duolingo gate stays 23/23 returned, 115/115 token recall; exact results are unchanged.
 - S3-2: A 30-query regression set returns identical top-10 exact results with semantic on/off.
 - S3-3: On a 20-probe synthetic paraphrase set, the target appears in the related top 10 for
-  at least 12 probes (threshold to be validated by Echo; synthetic fixtures only).
+  at least 12 probes. Echo measured 11/20 hit@10 on macOS on 2026-12-13, below the threshold;
+  the 12/20 threshold is unchanged and not lowered. Synthetic fixtures only.
 - S3-4: p95 under 30 ms at 14,979 assets with semantic on and ≤ 5 ms added; storage ≤ 20 MB,
   reported as a size, never content.
 - S3-5: Toggle off restores Phase 2 and removes vectors; unsupported language shows no section
@@ -184,16 +254,30 @@ Query and vector confidentiality; **9** Quantization acceptance; **10** Ranking 
 - Automatic deletion, cleanup, batch deletion, or any trash affordance — never in this product;
   also no image/thumbnail embedding, CLIP, visual search, or OCR re-runs for semantics.
 
-## 6. Open questions for Atlas and Sentinel
+## 6. Question log and rulings (status 2026-12-13)
 
-1. **Sentinel (answered):** one share action with N URLs is accepted under C-EXPORT-10…20; model
-   loading is a network surface to prove offline (C-SEM-6). Full text in the review.
+1. **Sentinel (answered):** one share action with N URLs is accepted under C-EXPORT-10…20.
+   Model loading is a network surface to prove offline (C-SEM-6); the proof came back
+   NOT INSPECTABLE / NO-GO on iOS, and an OS model delivered as a MobileAsset is conditional
+   availability, not a fresh-device guarantee. B requires a model present on a fresh,
+   never-networked supported device with a clean iOS load trace — a spec amendment plus the
+   same proof, not a waiver. No device probe is authorized; ja-JP stays unsupported; R1–R7
+   (including R4) are signed as a semantic-only filter; chunk-256 storage is a precondition.
+   Full text in the review.
 2. **Atlas (decided 2026-12-13):** 50-card cap; Cards screen in the Library toolbar, not a
-   fifth tab; Related results default off; N files over zip; Float16 asset-level ≤ 20 MB with
-   Int8 fallback. Numbers remain projections until Echo measures.
-3. **Echo:** confirm language coverage and dimension on iOS 18, freeze the content-line filter,
-   and own the paraphrase eval set before any threshold is promised.
-4. **Iris:** verify multi-item share behavior across Files and AirDrop on iOS 18.
+   fifth tab; Related results off for the pilot; N files over zip. Budget: Float16 baseline,
+   chunk-256 fixed stride, 20 MB total for the pilot — one language index at a time, so
+   enabling another deletes and rebuilds the first; Int8 only after C-SEM-9. Measured values
+   replace the earlier projections.
+3. **Echo (answered):** proof merged `022d01b`. Language coverage and dimension measured
+   (en 512 rev 1, zh-Hans 640, ja absent on macOS; all absent in both iOS simulators); the
+   content-line filter is frozen at R1–R7; the paraphrase eval set is delivered at 11/20
+   hit@10 against the unchanged 12/20 threshold. No Int8 or zh-Hans retrieval evaluation
+   exists yet.
+4. **Iris:** real N>1 share across Files and AirDrop remains NOT INSPECTABLE on this host (no
+   tap automation); X1 shipped with N=1 routing to the X0 sheet. This is not a pass.
 
-Model disclosure: no wireframe or behavior here is shipped; numbers are aggregate evidence or
-projections, and semantic latency/recall claims need a fresh run from code.
+Model disclosure: X1 (§3) is implemented and merged; nothing in §4 is shipped — workstream B is
+parked and its designs are future work. Numbers here are aggregate measurements from Echo's
+2026-12-13 proof or explicitly labeled projections, and any semantic latency or recall claim
+needs a fresh run from code.
