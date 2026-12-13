@@ -71,17 +71,17 @@ are closed. R1 conditions R1-1…R1-9 bind the current implementation.
 
 | ID | Requirement | Status |
 |---|---|---|
-| F6.1 | **C-DEL-1 — confirmed selection only.** Eligible = indexed screenshots with reviewable content (non-whitespace OCR line or non-empty saved card; tolerant damaged-card path). Decision and score are never gates. Zero-content is unselectable, counted, and reachable via a **No text to review** filter. Cap 50 at selection and execution. Select All is the bounded §3.3 action. | Two-class version shipped; **R1 ruled, implementation in progress (unmerged)** |
+| F6.1 | **C-DEL-1 — confirmed selection only.** Eligible = indexed screenshots with reviewable content (non-whitespace OCR line or non-empty saved card; tolerant damaged-card path). Decision and score are never gates. Zero-content is unselectable, counted, and reachable via a **No text to review** filter. Cap 50 at selection and execution. Select All is the bounded §3.3 action. | **Shipped** at `6045d3b` (R1 merged `0d98c13`); gate PASS with tap halves NOT INSPECTABLE |
 | F6.2 | **C-DEL-2 — per-item text review.** Every selected item shows its own OCR/card content and requires **I reviewed this** (off by default) before Delete enables. | Shipped; R1 extends to all reviewable assets and Kept items |
 | F6.3 | **C-DEL-3 — aggregate-only evidence.** No deletion log, no identifiers; gate stays at 20 keys. | Shipped |
 | F6.4 | **C-DEL-4 — one confirm, Recently Deleted only.** Exact approved copy; one `performChanges` with `deleteAssets` per confirmed batch; no purge, no undo, no in-app restore; no control labeled "Restore". | Shipped |
 | F6.5 | **C-DEL-5 / access.** `.authorized` only; `.limited` is blocked; no new permission, entitlement, background mode, or network. | Shipped |
 | F6.6 | **C-DEL-6 — marker and reconciliation.** A protected, backup-excluded identifiers-only marker is written before PhotoKit and cleared only after complete row removal; launch reconciliation is marker-scoped. | Shipped |
 | F6.7 | **C-DEL-7 — row removal, no tombstones.** On absence evidence, delete the asset's FTS and asset rows; cards survive; no tombstone. | Shipped |
-| F6.8 | **R1 grid.** Photos-like newest-first grid with filters/badges; Select mode with N Selected / Done; Keep · Select All/Deselect All · Review N…; paging 200. | Ruled `18c8af7`; implementation in progress |
-| F6.9 | **R1 Keep rail.** Kept tile selectable only by explicit tap; never bulk-selected; exact T1 line "You marked this Keep. Deleting it removes it anyway." before and independent of the ack. Strict exclusion is the fallback. | Ruled; in progress |
-| F6.10 | **R1 Select All.** In-memory only: 0 PhotoKit, 0 vault writes, 0 marker writes, no T1/T2/alert, no identifier persistence; exact filter count/order; ≤50 including existing Kept selections; 51st manual check refused; no silent growth; disabled in no-content/empty/loading/failed/blocked states. | Ruled; in progress |
-| F6.11 | **R1 filter change** in select mode clears selection and acks with the list-changed notice; no hidden off-filter selections. | Ruled; in progress |
+| F6.8 | **R1 grid.** Photos-like newest-first grid with filters/badges; Select mode with N Selected / Done; Keep · Select All/Deselect All · Review N…; paging 200. | **Shipped** at `6045d3b`; static/harness gated, tap paths NOT INSPECTABLE |
+| F6.9 | **R1 Keep rail.** Kept tile selectable only by explicit tap; never bulk-selected; exact T1 line "You marked this Keep. Deleting it removes it anyway." before and independent of the ack. Strict exclusion is the fallback. | **Shipped** at `6045d3b`; verbatim line pinned by harness, rendering tap-dependent |
+| F6.10 | **R1 Select All.** In-memory only: 0 PhotoKit, 0 vault writes, 0 marker writes, no T1/T2/alert, no identifier persistence; exact filter count/order; ≤50 including existing Kept selections; 51st manual check refused; no silent growth; disabled in no-content/empty/loading/failed/blocked states. | **Shipped** at `6045d3b`; O-1 fixed `2ddd547` (pages to the 50-cap); D9.9 harness 31 checks; tap halves NOT INSPECTABLE |
+| F6.11 | **R1 filter change** in select mode clears selection and acks with the list-changed notice; no hidden off-filter selections. | **Shipped** at `6045d3b`; static/harness gated, tap path NOT INSPECTABLE |
 
 ## F7 — Semantic search (parked)
 

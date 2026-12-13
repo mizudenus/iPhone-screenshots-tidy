@@ -806,6 +806,32 @@ snapshots — current truth lives in `docs/plan/PLAN.md` and `AGENTS.md`.
 - Documentation restructure this date: PLAN / REQUIREMENTS / TECH_DESIGN / WORKLOG split out of
   DEV_PLAN v2; DEV_PLAN becomes an index + decision log.
 
+### 2026-12-14 — Phase 4 R1 merged and gated
+
+- Wave head frozen at `717c6a8` (Iris's `1f7b400` + docs-only main). Atlas pre-verified:
+  harness 1009/1009, typecheck 0 errors (iPhoneOS 27.2 SDK), merge-tree clean.
+- Sentinel's single wave-boundary review
+  (`reports/governance/phase4-r1-wave-review-2026-12-14.md`, `a753eff`) is **APPROVED**:
+  R1-1…R1-9 closed for statically/harness-verifiable parts; O-1…O-4 are non-blocking
+  observations.
+- O-1 fixed by Iris at `2ddd547`: Select All walks the active filter in shipped keyset
+  order to `min(50, eligible)`, bounded by a page budget and a non-advancing-cursor break,
+  generation-guarded, in-memory only; the cap notice appears only when the cap actually
+  blocked the fill. Harness 1040/1040 (+31 D9.9 checks, with teeth checks failing the old
+  condition and the one-page walk); typecheck 0 errors; Debug build succeeded.
+- Echo rewrote `benchmarks/cleanup_latency/` for the R1 first-page pair
+  (`cleanupCounts` + `cleanupPage(.all, nil, 200)`) at `8b7d39c`, keeping the plan-derived
+  oracle, ≥20-iteration floor, realistic-only exit, and DB-path refusal; realistic run
+  p50 50.4 / p95 64.9 ms, full keyset walk match, negative checks exit 2.
+- Main: R1 `0d98c13`, ruling `519c3e5`, benchmark `db5504c`, O-1 `6045d3b`.
+- Vera's gate at `6045d3b` is **PASS WITH GAPS**: harness 1040/1040; sim gate 23/23,
+  0 failed, 939 lines, 23 `duolingo` hits, exactly 20 keys, `backupExcluded` true, worst
+  p95 0.631 ms; C0 realistic p50 44.9 / p95 46.7 ms (bar 250/500), dense diagnostic
+  85.2/87.5 ms; seven synthetic preview screens; guardrail audit one `performChanges`
+  site, identifiers-only marker, no new permission/network/schema. Gaps: tap paths,
+  Recently Deleted, VoiceOver, Dynamic Type, `.limited` state, device C0 are
+  NOT INSPECTABLE. No device deletion was run.
+
 ---
 
 ## Appendix A — Reference implementations from initial research

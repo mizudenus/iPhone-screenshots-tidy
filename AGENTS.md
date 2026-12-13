@@ -57,7 +57,8 @@ Duolingo case), so this app owns its OCR and its own full-text index.
   `fallbackAttempted`, `fallbackSucceeded`, `freeDiskGB`).
 - Scan crash fix (kept): `pendingIDs(limit: Int.max)` trapped on `Int32`; LIMIT
   binds now use `sqlite3_bind_int64`. XCUITest cannot run on this host
-  (macOS 27 + Xcode 16.4 testmanagerd handshake); the simctl gate is the evidence path.
+  (macOS 27.2 + Xcode 27.2 testmanagerd handshake; older notes said 16.4 — the host
+  toolchain is 27.2); the simctl gate is the evidence path.
 - Latency evidence: the reproducible synthetic harness in `benchmarks/latency_1000/`
   (1,000 assets / 40,000 lines) measures worst p95 12.7 ms against the 30 ms gate; the
   real-OCR harness measured 1.59 ms over 39,983 lines; the full device pass measured
@@ -198,7 +199,22 @@ Duolingo case), so this app owns its OCR and its own full-text index.
   (0 PhotoKit/vault/marker), exact-count, ≤50, no silent growth. Canonical C-DEL-1 must
   be replaced with Sentinel's §7 paragraph (Nova, pre-code) and D9–D13 are the amended
   evidence set. 50-cap unchanged (Atlas ruling 16); "restore" means Keep/back-out before
-  the single confirm — no in-app restore, Recently Deleted only. No R1 code exists yet.
+  the single confirm — no in-app restore, Recently Deleted only.
+- Phase 4 R1 integrated (2026-12-14): Iris's grid merged `0d98c13` from wave HEAD
+  `717c6a8`; Sentinel's single wave review
+  (`reports/governance/phase4-r1-wave-review-2026-12-14.md`) is **APPROVED**, closing
+  R1-1…R1-9 for the statically/harness-verifiable parts with four observations
+  (O-1…O-4), none blocking. O-1 (Select All filled only the loaded page) is fixed at
+  `2ddd547` — a bounded, generation-guarded walk to the 50-cap in shipped keyset order,
+  with the cap notice only when the cap actually blocked the fill. The R1 benchmark
+  `db5504c` measures the real first-page pair (`cleanupCounts` + `cleanupPage`). Vera's
+  gate at `6045d3b` is **PASS WITH GAPS**: harness 1040/1040 (+31 O-1 checks), sim 23/23,
+  939 lines, exactly 20 gate keys, `backupExcluded` true, worst p95 0.631 ms, C0 realistic
+  p50 44.9 / p95 46.7 ms (bar 250/500), seven synthetic preview screens. Gaps =
+  NOT INSPECTABLE: every tap path, real PhotoKit deletion and Recently Deleted,
+  VoiceOver, Dynamic Type, `.limited` as a real permission state, device C0/frame
+  pacing. Device deletion on a synthetic library remains the only device evidence left
+  and still needs explicit user approval; no deletion has been run.
 
 ## Team roster
 
