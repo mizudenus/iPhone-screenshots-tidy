@@ -4142,6 +4142,239 @@ do {
     check("D9: Deselect All clears acknowledgements", selection.acknowledged.isEmpty)
 }
 
+// D9.9 (Sentinel O-1): Select All pages through the whole filter in shipped
+// order, so a Kept-dense first page cannot under-fill while claiming the cap,
+// and the notice always names what stopped the fill. Synthetic pages only; the
+// walk is pure and in-memory, exactly as shipped.
+do {
+    func syntheticPage(
+        _ candidates: [CleanupCandidate], cursor: String, hasMore: Bool
+    ) -> CleanupPage {
+        CleanupPage(
+            candidates: candidates,
+            nextCursor: hasMore
+                ? CleanupPageCursor(createdAtRaw: 0, assetID: cursor)
+                : nil,
+            hasMore: hasMore
+        )
+    }
+
+    let keptDenseFirstPage = (0..<150).map {
+        syntheticSelectionCandidate("d9-o1-a-kept-\($0)", decision: .keep)
+    } + (0..<50).map {
+        syntheticSelectionCandidate("d9-o1-a-zero-\($0)", ocr: false, card: false)
+    }
+    let eligibleSecondPage = (0..<60).map {
+        syntheticSelectionCandidate("d9-o1-b-\($0)")
+    }
+    let eligibleThirdPage = (0..<10).map {
+        syntheticSelectionCandidate("d9-o1-c-\($0)")
+    }
+    let pages = [
+        syntheticPage(keptDenseFirstPage, cursor: "d9-o1-cursor-1", hasMore: true),
+        syntheticPage(eligibleSecondPage, cursor: "d9-o1-cursor-2", hasMore: true),
+        syntheticPage(eligibleThirdPage, cursor: "d9-o1-cursor-3", hasMore: false),
+    ]
+    var pageIndex = 0
+    let pagedWalk = await CleanupSelectAll.walk(
+        filter: .all,
+        exactFilterCount: 220,
+        room: Cleanup.maxSelectionCount,
+        alreadySelected: []
+    ) { _ in
+        guard pageIndex < pages.count else { return nil }
+        defer { pageIndex += 1 }
+        return pages[pageIndex]
+    }
+    checkEqual("D9: O-1 walk reaches the cap past a Kept-dense first page",
+               pagedWalk.candidates.count, 50)
+    checkEqual("D9: O-1 walk reports the cap, not exhaustion",
+               pagedWalk.stop, .cap)
+    checkEqual("D9: O-1 walk reads only the pages it needs", pagedWalk.pagesRead, 2)
+    check("D9: O-1 walk never offers a Kept tile",
+          pagedWalk.candidates.allSatisfy { !$0.isKept })
+    check("D9: O-1 walk never offers a zero-content tile",
+          pagedWalk.candidates.allSatisfy { $0.hasContent })
+    checkEqual("D9: O-1 walk offers no duplicate tile",
+               Set(pagedWalk.candidates.map(\.assetID)).count,
+               pagedWalk.candidates.count)
+
+    var pagedSelection = CleanupSelection()
+    let pagedChange = pagedSelection.selectAll(
+        pagedWalk.candidates, filter: .all,
+        exactFilterCount: 220, exactFilterKeptCount: 150
+    )
+    checkEqual("D9: O-1 paged Select All fills exactly 50", pagedSelection.count, 50)
+    checkEqual("D9: O-1 paged Select All selects no Kept tile",
+               pagedSelection.selectedKeptCount, 0)
+    checkEqual("D9: O-1 reaches the cap exactly once", pagedChange.notices,
+               [.cap, .keptSkipped])
+    check("D9: O-1 the cap-limited set stays incomplete", !pagedSelection.isComplete(
+        filterCount: 220, filterKeptCount: 150
+    ))
+
+    // Exhaustion: every eligible tile fits, so the notice never claims a cap.
+    let exhaustFirstPage = (0..<190).map {
+        syntheticSelectionCandidate("d9-o1-e-kept-\($0)", decision: .keep)
+    } + (0..<10).map {
+        syntheticSelectionCandidate("d9-o1-e-zero-\($0)", ocr: false, card: false)
+    }
+    let exhaustSecondPage = (0..<30).map {
+        syntheticSelectionCandidate("d9-o1-e-\($0)")
+    }
+    let exhaustPages = [
+        syntheticPage(exhaustFirstPage, cursor: "d9-o1-e-1", hasMore: true),
+        syntheticPage(exhaustSecondPage, cursor: "d9-o1-e-2", hasMore: false),
+    ]
+    var exhaustIndex = 0
+    let exhaustedWalk = await CleanupSelectAll.walk(
+        filter: .all,
+        exactFilterCount: 220,
+        room: Cleanup.maxSelectionCount,
+        alreadySelected: []
+    ) { _ in
+        guard exhaustIndex < exhaustPages.count else { return nil }
+        defer { exhaustIndex += 1 }
+        return exhaustPages[exhaustIndex]
+    }
+    checkEqual("D9: O-1 an exhausted filter offers every eligible tile",
+               exhaustedWalk.candidates.count, 30)
+    checkEqual("D9: O-1 an exhausted filter reports exhaustion",
+               exhaustedWalk.stop, .exhausted)
+    var exhaustiveSelection = CleanupSelection()
+    let exhaustiveChange = exhaustiveSelection.selectAll(
+        exhaustedWalk.candidates, filter: .all,
+        exactFilterCount: 220, exactFilterKeptCount: 190
+    )
+    check("D9: O-1 exhaustion is never labeled a cap",
+          !exhaustiveChange.notices.contains(.cap))
+    checkEqual("D9: O-1 exhaustion still reports skipped Kept tiles",
+               exhaustiveChange.notices, [.keptSkipped])
+    check("D9: O-1 the exhausted set is complete", exhaustiveSelection.isComplete(
+        filterCount: 220, filterKeptCount: 190
+    ))
+    checkEqual(
+        "D9: O-1 the exhausted set offers Deselect All",
+        exhaustiveSelection.middleActionTitle(filterCount: 220, filterKeptCount: 190),
+        CleanupCopy.deselectAll
+    )
+
+    // An existing explicit Kept selection keeps its cap room; the walk fills 49.
+    var roomSelection = CleanupSelection()
+    let keptRoomTile = syntheticSelectionCandidate(
+        "d9-o1-room-kept", decision: .keep
+    )
+    _ = roomSelection.toggle(keptRoomTile)
+    let roomPages = [
+        syntheticPage((0..<60).map {
+            syntheticSelectionCandidate("d9-o1-room-\($0)")
+        }, cursor: "d9-o1-room-1", hasMore: false)
+    ]
+    var roomIndex = 0
+    let roomWalk = await CleanupSelectAll.walk(
+        filter: .all,
+        exactFilterCount: 61,
+        room: Cleanup.maxSelectionCount - roomSelection.count,
+        alreadySelected: roomSelection.identifiers
+    ) { _ in
+        guard roomIndex < roomPages.count else { return nil }
+        defer { roomIndex += 1 }
+        return roomPages[roomIndex]
+    }
+    checkEqual("D9: O-1 an existing Kept selection keeps its cap room",
+               roomWalk.candidates.count, 49)
+    _ = roomSelection.selectAll(
+        roomWalk.candidates, filter: .all,
+        exactFilterCount: 61, exactFilterKeptCount: 1
+    )
+    checkEqual("D9: O-1 the paged fill never exceeds the cap",
+               roomSelection.count, 50)
+    checkEqual("D9: O-1 the Kept tile stays selected",
+               roomSelection.selectedKeptCount, 1)
+    check("D9: O-1 the walk never re-offers an existing selection",
+          !roomWalk.candidates.contains { $0.assetID == keptRoomTile.assetID })
+
+    // Bounded loop: a cursor that never advances stalls instead of spinning.
+    let stickyPage = syntheticPage(
+        (0..<5).map { syntheticSelectionCandidate("d9-o1-stick-\($0)") },
+        cursor: "d9-o1-sticky", hasMore: true
+    )
+    let stalledWalk = await CleanupSelectAll.walk(
+        filter: .all,
+        exactFilterCount: 2000,
+        room: Cleanup.maxSelectionCount,
+        alreadySelected: []
+    ) { cursor in
+        guard let cursor else { return stickyPage }
+        return CleanupPage(
+            candidates: stickyPage.candidates,
+            nextCursor: cursor,
+            hasMore: true
+        )
+    }
+    checkEqual("D9: O-1 a non-advancing cursor stalls", stalledWalk.stop, .stalled)
+    check("D9: O-1 a stalled walk stays bounded", stalledWalk.pagesRead <= 2)
+
+    // Page budget: only Kept tiles and more pages forever still terminates.
+    var budgetCalls = 0
+    let budgetWalk = await CleanupSelectAll.walk(
+        filter: .all,
+        exactFilterCount: 220,
+        room: Cleanup.maxSelectionCount,
+        alreadySelected: []
+    ) { cursor in
+        budgetCalls += 1
+        let marker = "d9-o1-budget-\(budgetCalls)"
+        return CleanupPage(
+            candidates: (0..<5).map {
+                syntheticSelectionCandidate("\(marker)-\($0)", decision: .keep)
+            },
+            nextCursor: CleanupPageCursor(createdAtRaw: 0, assetID: marker),
+            hasMore: true
+        )
+    }
+    checkEqual("D9: O-1 the page budget bounds the walk", budgetWalk.stop, .stalled)
+    checkEqual(
+        "D9: O-1 the page budget follows the exact count",
+        budgetWalk.pagesRead,
+        (220 + Cleanup.pageSize - 1) / Cleanup.pageSize + 1
+    )
+    check("D9: O-1 the budgeted walk reads nothing oversized",
+          budgetWalk.candidates.isEmpty)
+
+    // .noContent never reads and never selects; a full cap never reads either.
+    var noContentCalls = 0
+    let noContentWalk = await CleanupSelectAll.walk(
+        filter: .noContent, exactFilterCount: 12,
+        room: Cleanup.maxSelectionCount, alreadySelected: []
+    ) { _ in
+        noContentCalls += 1
+        return nil
+    }
+    checkEqual("D9: O-1 the No text filter reads no page", noContentCalls, 0)
+    check("D9: O-1 the No text filter selects nothing",
+          noContentWalk.candidates.isEmpty)
+    var fullCapCalls = 0
+    let fullCapWalk = await CleanupSelectAll.walk(
+        filter: .all, exactFilterCount: 12, room: 0, alreadySelected: []
+    ) { _ in
+        fullCapCalls += 1
+        return nil
+    }
+    checkEqual("D9: O-1 a full cap reads no page", fullCapCalls, 0)
+    checkEqual("D9: O-1 a full cap reports the cap", fullCapWalk.stop, .cap)
+
+    // A short fill (stale counts, or an exhausted filter) never claims the cap.
+    var shortSelection = CleanupSelection()
+    let shortChange = shortSelection.selectAll(
+        (0..<30).map { syntheticSelectionCandidate("d9-o1-short-\($0)") },
+        filter: .all, exactFilterCount: 80, exactFilterKeptCount: 0
+    )
+    check("D9: O-1 a short fill is not labeled a cap", shortChange.notices.isEmpty)
+    checkEqual("D9: O-1 a short fill keeps every tile it found",
+               shortSelection.count, 30)
+}
+
 // D10: keyset order on equal dates uses the local identifier, pages never
 // overlap, and a failed/empty page never looks like a complete read.
 do {
