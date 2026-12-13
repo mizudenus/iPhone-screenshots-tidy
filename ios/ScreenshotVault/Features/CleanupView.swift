@@ -46,6 +46,12 @@ struct CleanupView: View {
     /// In-memory, session-only selection + acknowledgements. Cleared on
     /// deselect, filter change, back-out, and relaunch (C-DEL-2).
     @State private var selection = CleanupSelection()
+    /// True while a tapped Select All walks the filter's pages (Sentinel O-1).
+    /// In-memory only; it never deletes or persists anything.
+    @State private var selectingAll = false
+    /// Bumped by every filter change, back-out, and Select All tap so a stale
+    /// page walk can never apply onto a different filter or a cleared selection.
+    @State private var selectAllGeneration = 0
     @State private var preparingReview = false
     @State private var batch: CleanupBatch?
     @State private var showReview = false
@@ -508,7 +514,7 @@ struct CleanupView: View {
     }
 
     private var canUseMiddleButton: Bool {
-        guard !preparingReview else { return false }
+        guard !preparingReview, !selectingAll else { return false }
         if let counts,
            selection.isComplete(
                filterCount: counts.total(for: filter),
@@ -540,14 +546,56 @@ struct CleanupView: View {
             _ = selection.deselectAll()
             return
         }
-        let change = selection.selectAll(
-            candidates,
-            filter: filter,
-            exactFilterCount: counts.total(for: filter),
-            exactFilterKeptCount: counts.keptCount(for: filter)
-        )
-        if let text = change.noticeText {
-            showNotice(text)
+        let requestedFilter = filter
+        let exactCount = counts.total(for: requestedFilter)
+        let exactKept = counts.keptCount(for: requestedFilter)
+
+        // Preview fixtures are already in memory; no database read.
+        if usesPreviewFixtures {
+            let change = selection.selectAll(
+                candidates,
+                filter: requestedFilter,
+                exactFilterCount: exactCount,
+                exactFilterKeptCount: exactKept
+            )
+            handleSelectionChange(change)
+            return
+        }
+
+        guard !selectingAll else { return }
+        selectingAll = true
+        selectAllGeneration += 1
+        let generation = selectAllGeneration
+        // Sentinel O-1: a Kept-dense first page must not under-fill while
+        // claiming the cap. Walk the filter's shipped order until the cap or
+        // the end. Still in-memory selection only: no PhotoKit, no vault write,
+        // no marker.
+        Task { @MainActor in
+            let plan = await CleanupSelectAll.walk(
+                filter: requestedFilter,
+                exactFilterCount: exactCount,
+                room: Cleanup.maxSelectionCount - selection.count,
+                alreadySelected: selection.identifiers
+            ) { cursor in
+                await model.loadCleanupPage(filter: requestedFilter, after: cursor)
+            }
+            guard generation == selectAllGeneration,
+                  filter == requestedFilter, selectMode else { return }
+            selectingAll = false
+            // Spec §3.3.5: a failed page read keeps the loaded tiles and the
+            // current selection and shows the failure line with Try Again. It
+            // never applies a partial set. A stalled walk is the same story.
+            guard plan.stop == .cap || plan.stop == .exhausted else {
+                pageFailed = true
+                return
+            }
+            let change = selection.selectAll(
+                plan.candidates,
+                filter: requestedFilter,
+                exactFilterCount: exactCount,
+                exactFilterKeptCount: exactKept
+            )
+            handleSelectionChange(change)
         }
     }
 
@@ -1059,6 +1107,8 @@ struct CleanupView: View {
     private func backOut() {
         selection.clear()
         selectMode = false
+        selectingAll = false
+        selectAllGeneration += 1
         batch = nil
         confirmBatch = nil
         showReview = false
@@ -1416,6 +1466,8 @@ struct CleanupView: View {
         let wasSelecting = selectMode
         filter = newFilter
         selection.clear()
+        selectingAll = false
+        selectAllGeneration += 1
         batch = nil
         confirmBatch = nil
         if wasSelecting {

@@ -15,9 +15,10 @@ enum Cleanup {
     /// before the snapshot.
     static let maxSelectionCount = 50
 
-    /// R1: the grid pages 200 tiles at a time. The first page is always large
-    /// enough to hold the whole selection cap, so Select All never needs a
-    /// second page to find the newest 50 eligible non-Kept tiles.
+    /// R1: the grid pages 200 tiles at a time, and this is also the per-read
+    /// bound of the Select All walk. A first page can be Kept-dense, so Select
+    /// All re-pages the filter in this same order (`CleanupSelectAll`) until it
+    /// fills the 50-item cap or runs out of eligible tiles (Sentinel O-1).
     static let pageSize = 200
 
     /// A card counts as saved content only when its title, body, or at least
@@ -365,8 +366,14 @@ struct CleanupSelection: Equatable {
     }
 
     /// Bounded Select All over the active filter's display order. Existing Kept
-    /// selections consume cap room; Kept tiles are never added here. The exact
-    /// filter counts decide the cap notice and completeness, not the loaded page.
+    /// selections consume cap room; Kept tiles are never added here. The caller
+    /// passes the tiles in shipped order — in the app, the paged walk from
+    /// `CleanupSelectAll`, which covers the whole filter until the cap or the
+    /// end (Sentinel O-1), so a Kept-dense first page cannot under-fill.
+    ///
+    /// The cap notice means the cap actually stopped the fill: it is emitted
+    /// only when the selection is full and eligible tiles are still unselected.
+    /// An exhausted filter is never labeled a cap.
     mutating func selectAll(
         _ orderedCandidates: [CleanupCandidate],
         filter: CleanupFilter,
@@ -391,7 +398,8 @@ struct CleanupSelection: Equatable {
         }
 
         let selectedNonKept = items.values.filter { !$0.isKept }.count
-        if selectedNonKept < eligibleNonKept {
+        if items.count >= Cleanup.maxSelectionCount,
+           selectedNonKept < eligibleNonKept {
             change.notices.append(.cap)
         }
         if exactFilterKeptCount > selectedKeptCount {
@@ -442,6 +450,97 @@ struct CleanupSelection: Equatable {
             }
         }
         return change
+    }
+}
+
+/// Sentinel O-1: Select All fills from the whole filter, not just the tiles the
+/// grid happens to have loaded. The walk follows the shipped keyset order
+/// (`created_at DESC, id ASC`) page by page until it holds the cap's worth of
+/// reviewable non-Kept tiles or the filter is exhausted.
+///
+/// Pure and in-memory: the caller supplies the page reader, so the app passes
+/// `AppModel.loadCleanupPage` and the harness passes synthetic pages. Nothing
+/// here calls PhotoKit, writes the vault, or writes the marker, and the walk is
+/// bounded both by the cap and by a page budget, so it cannot spin.
+enum CleanupSelectAll {
+    enum Stop: Equatable {
+        /// The cap is full and eligible tiles remain further down the filter.
+        case cap
+        /// The filter has no more tiles in this order.
+        case exhausted
+        /// A page read failed; the caller surfaces the failure and keeps the
+        /// tiles it already has.
+        case failed
+        /// Defensive bound: the page budget ran out or a cursor did not
+        /// advance. Never reported as a cap or as completeness.
+        case stalled
+    }
+
+    struct Plan: Equatable {
+        var candidates: [CleanupCandidate] = []
+        var stop: Stop = .exhausted
+        var pagesRead = 0
+    }
+
+    /// Hard ceiling on pages read by one tap, independent of the exact counts.
+    static let maxPages = 512
+
+    /// - Parameters:
+    ///   - filter: the active chip. `.noContent` never yields a candidate.
+    ///   - exactFilterCount: the exact number of tiles in the filter.
+    ///   - room: free cap slots (`maxSelectionCount - selection.count`).
+    ///   - alreadySelected: identifiers to skip; they already consume room.
+    ///   - page: reads one keyset page after `nil`/the given cursor.
+    static func walk(
+        filter: CleanupFilter,
+        exactFilterCount: Int,
+        room: Int,
+        alreadySelected: Set<String>,
+        page: (CleanupPageCursor?) async -> CleanupPage?
+    ) async -> Plan {
+        var plan = Plan()
+        guard filter != .noContent else { return plan }
+        guard room > 0 else {
+            plan.stop = .cap
+            return plan
+        }
+
+        // One page covers at most `pageSize` tiles, so covering the whole filter
+        // needs at most ceil(count / pageSize) pages; one spare page proves an
+        // exhausted walk instead of reporting a false stall.
+        let total = max(0, exactFilterCount)
+        let budget = (total + Cleanup.pageSize - 1) / Cleanup.pageSize + 1
+        let maxPages = max(1, min(Self.maxPages, budget))
+
+        var cursor: CleanupPageCursor?
+        var seen = alreadySelected
+        while plan.candidates.count < room && plan.pagesRead < maxPages {
+            plan.pagesRead += 1
+            guard let loaded = await page(cursor) else {
+                plan.stop = .failed
+                return plan
+            }
+            for candidate in loaded.candidates {
+                guard plan.candidates.count < room else { break }
+                guard !seen.contains(candidate.assetID),
+                      candidate.hasContent,
+                      filter.matches(candidate),
+                      !candidate.isKept else { continue }
+                seen.insert(candidate.assetID)
+                plan.candidates.append(candidate)
+            }
+            guard loaded.hasMore else {
+                plan.stop = .exhausted
+                return plan
+            }
+            guard let next = loaded.nextCursor, next != cursor else {
+                plan.stop = .stalled
+                return plan
+            }
+            cursor = next
+        }
+        plan.stop = plan.candidates.count >= room ? .cap : .stalled
+        return plan
     }
 }
 
