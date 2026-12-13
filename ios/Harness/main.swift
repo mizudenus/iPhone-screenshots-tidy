@@ -4504,6 +4504,126 @@ checkEqual(
     "You marked this Keep. Deleting it removes it anyway."
 )
 
+// MARK: R2 §3.7 C0 tile VoiceOver (browse, select, no-content)
+
+// The shared grid tile's spoken parts are built in `CleanupCopy` so this
+// wording — not a copy of it — is pinned here. Browse: "{date}. {tag}.
+// {Saved card.} Double-tap to review." Select: the same, then "{Checked | Not
+// checked}. Double-tap to toggle." A zero-content tile announces the
+// no-content sentence and is never a control.
+let tileDate = "14 Dec 2026"
+let tileCases: [(ReviewDecision?, String)] = [
+    (nil, "Unreviewed"),
+    (.review, "Needs a look"),
+    (.discard, "Not useful"),
+    (.keep, "Kept"),
+]
+for (decision, tag) in tileCases {
+    checkEqual(
+        "§3.7: browse tile is date, tag, then nothing else (\(tag))",
+        CleanupCopy.tileLabel(date: tileDate, decision: decision, hasCard: false, hasContent: true),
+        "14 Dec 2026. \(tag)."
+    )
+}
+checkEqual(
+    "§3.7: a saved card reads 'Saved card.'",
+    CleanupCopy.tileLabel(date: tileDate, decision: .keep, hasCard: true, hasContent: true),
+    "14 Dec 2026. Kept. Saved card."
+)
+checkEqual(
+    "§3.7: 'Card.' is not the tile wording",
+    CleanupCopy.tileLabel(date: tileDate, decision: nil, hasCard: true, hasContent: true),
+    "14 Dec 2026. Unreviewed. Saved card."
+)
+checkEqual(
+    "§3.7: select tile announces Checked",
+    CleanupCopy.tileValue(selectMode: true, selected: true, hasContent: true), "Checked"
+)
+checkEqual(
+    "§3.7: select tile announces Not checked",
+    CleanupCopy.tileValue(selectMode: true, selected: false, hasContent: true), "Not checked"
+)
+checkEqual(
+    "§3.7: browse tile carries no state value",
+    CleanupCopy.tileValue(selectMode: false, selected: false, hasContent: true), ""
+)
+checkEqual(
+    "§3.7: browse tile carries no state value when checked",
+    CleanupCopy.tileValue(selectMode: false, selected: true, hasContent: true), ""
+)
+checkEqual(
+    "§3.7: browse hint is the review action",
+    CleanupCopy.tileHint(selectMode: false, hasContent: true), "Double-tap to review."
+)
+checkEqual(
+    "§3.7: select hint is the toggle action",
+    CleanupCopy.tileHint(selectMode: true, hasContent: true), "Double-tap to toggle."
+)
+checkEqual(
+    "§3.7: select-mode spoken order (label, value, hint)",
+    [
+        CleanupCopy.tileLabel(date: tileDate, decision: .keep, hasCard: true, hasContent: true),
+        CleanupCopy.tileValue(selectMode: true, selected: false, hasContent: true) + ".",
+        CleanupCopy.tileHint(selectMode: true, hasContent: true),
+    ].joined(separator: " "),
+    "14 Dec 2026. Kept. Saved card. Not checked. Double-tap to toggle."
+)
+checkEqual(
+    "§3.7: no-content tile is the exact sentence after the date",
+    CleanupCopy.tileLabel(date: tileDate, decision: nil, hasCard: false, hasContent: false),
+    "14 Dec 2026. No text to review. Not available."
+)
+checkEqual(
+    "§3.7: no-content label ignores a tag",
+    CleanupCopy.tileLabel(date: tileDate, decision: .keep, hasCard: true, hasContent: false),
+    "14 Dec 2026. No text to review. Not available."
+)
+checkEqual(
+    "§3.7: no-content tile has no value",
+    CleanupCopy.tileValue(selectMode: true, selected: true, hasContent: false), ""
+)
+checkEqual(
+    "§3.7: no-content tile has no hint",
+    CleanupCopy.tileHint(selectMode: true, hasContent: false), ""
+)
+checkEqual(
+    "§3.7: no-content tile has no hint in browse",
+    CleanupCopy.tileHint(selectMode: false, hasContent: false), ""
+)
+checkEqual(
+    "§3.7: checkmark overlay label never repeats the date or tag",
+    CleanupCopy.selectOverlayLabel, "Screenshot"
+)
+checkEqual(
+    "§3.7: checkmark value uses the Checked vocabulary",
+    CleanupCopy.checkedValue, "Checked"
+)
+checkEqual(
+    "§3.7: checkmark unchecked value uses the Checked vocabulary",
+    CleanupCopy.notCheckedValue, "Not checked"
+)
+check(
+    "§3.7: 'Reviewable' is retired from every tile string",
+    !tileCases.contains { entry in
+        CleanupCopy.tileLabel(
+            date: tileDate, decision: entry.0, hasCard: true, hasContent: true
+        ).contains("Reviewable")
+    }
+)
+check(
+    "§3.7: Kept is never said twice on one tile",
+    tileCases.allSatisfy { entry in
+        CleanupCopy.tileLabel(
+            date: tileDate, decision: entry.0, hasCard: true, hasContent: true
+        ).components(separatedBy: "Kept").count - 1
+            == (entry.0 == .keep ? 1 : 0)
+    }
+)
+check(
+    "§3.7: the retired select-mode hint wording is gone",
+    CleanupCopy.tileHint(selectMode: true, hasContent: true) != "Double-tap to select or deselect."
+)
+
 // MARK: R2 tag chips, per-chip Select All, and Cleanup as a selection action
 // (F6.12–F6.15)
 

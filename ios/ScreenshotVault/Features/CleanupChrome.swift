@@ -49,18 +49,23 @@ struct CleanupGridTile: View {
             .accessibilityIdentifier(
                 isNoContent ? "cleanup.grid.tile.nocontent" : "cleanup.grid.tile"
             )
-            .accessibilityLabel(label)
+            .accessibilityLabel(
+                CleanupCopy.tileLabel(
+                    date: dateText,
+                    decision: candidate.decision,
+                    hasCard: candidate.hasCardContent,
+                    hasContent: !isNoContent
+                )
+            )
             .accessibilityValue(
-                selectMode && !isNoContent
-                    ? (selected ? "Selected" : "Not selected")
-                    : ""
+                CleanupCopy.tileValue(
+                    selectMode: selectMode,
+                    selected: selected,
+                    hasContent: !isNoContent
+                )
             )
             .accessibilityHint(
-                isNoContent
-                    ? ""
-                    : (selectMode
-                        ? "Double-tap to select or deselect."
-                        : "Double-tap to review.")
+                CleanupCopy.tileHint(selectMode: selectMode, hasContent: !isNoContent)
             )
 
             if selectMode && !isNoContent {
@@ -78,8 +83,11 @@ struct CleanupGridTile: View {
                 .buttonStyle(.plain)
                 .padding(2)
                 .accessibilityIdentifier("cleanup.grid.tile.select")
-                .accessibilityLabel(selected ? "Deselect screenshot" : "Select screenshot")
-                .accessibilityValue(selected ? "Selected" : "Not selected")
+                .accessibilityLabel(CleanupCopy.selectOverlayLabel)
+                .accessibilityValue(
+                    selected ? CleanupCopy.checkedValue : CleanupCopy.notCheckedValue
+                )
+                .accessibilityHint(CleanupCopy.tileToggleHint)
             }
         }
     }
@@ -112,24 +120,7 @@ struct CleanupGridTile: View {
             .background(.thinMaterial, in: Capsule())
     }
 
-    private var label: String {
-        if isNoContent {
-            return "\(CleanupChrome.dateText(candidate.createdAt)). "
-                + "No text to review. Not available."
-        }
-        var parts = [
-            "\(CleanupChrome.dateText(candidate.createdAt)).",
-            candidate.decisionLabel + "."
-        ]
-        if candidate.hasCardContent {
-            parts.append(CleanupCopy.cardBadge + ".")
-        }
-        if candidate.isKept {
-            parts.append(CleanupCopy.keptBadge + ".")
-        }
-        parts.append(selectMode ? "Reviewable." : "Reviewable. Double-tap to review.")
-        return parts.joined(separator: " ")
-    }
+    private var dateText: String { CleanupChrome.dateText(candidate.createdAt) }
 
     @ViewBuilder
     private func thumbnail(size: CGSize) -> some View {

@@ -1288,6 +1288,48 @@ enum CleanupCopy {
         }
     }
 
+    // MARK: C0 tile VoiceOver (spec §3.7)
+
+    // The shared grid tile's spoken parts live here, not in the view, so the
+    // exact §3.7 wording is pinned by the data-layer harness. The tag already
+    // covers Kept, so the label never appends a second Kept. A zero-content
+    // tile announces the no-content sentence and has no value or hint.
+
+    static let tileReviewHint = "Double-tap to review."
+    static let tileToggleHint = "Double-tap to toggle."
+    static let checkedValue = "Checked"
+    static let notCheckedValue = "Not checked"
+    static let noContentTileLabel = "No text to review. Not available."
+    /// The 44 pt checkmark overlay is a separate toggle; it never repeats the
+    /// date, tag, or snippet.
+    static let selectOverlayLabel = "Screenshot"
+
+    /// Browse: "{date}. {tag}. {Saved card.} Double-tap to review."
+    /// Select: "{date}. {tag}. {Saved card.}. {Checked | Not checked}.
+    /// Double-tap to toggle." — the state rides on `tileValue` and the action
+    /// on `tileHint`, so nothing is said twice.
+    static func tileLabel(
+        date: String, decision: ReviewDecision?, hasCard: Bool, hasContent: Bool
+    ) -> String {
+        guard hasContent else { return "\(date). \(noContentTileLabel)" }
+        var parts = ["\(date).", decisionLabel(decision) + "."]
+        if hasCard { parts.append("Saved card.") }
+        return parts.joined(separator: " ")
+    }
+
+    /// "Checked" / "Not checked" in select mode only; empty (unspoken)
+    /// otherwise.
+    static func tileValue(selectMode: Bool, selected: Bool, hasContent: Bool) -> String {
+        guard selectMode, hasContent else { return "" }
+        return selected ? checkedValue : notCheckedValue
+    }
+
+    /// A zero-content tile is not a control, so it carries no hint.
+    static func tileHint(selectMode: Bool, hasContent: Bool) -> String {
+        guard hasContent else { return "" }
+        return selectMode ? tileToggleHint : tileReviewHint
+    }
+
     static func reviewButton(_ count: Int) -> String {
         "Review \(count)…"
     }
