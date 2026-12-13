@@ -7,7 +7,8 @@ screen performs when it opens: `VaultDatabase.cleanupCandidates()` with the ship
 That query has **no SQL LIMIT**. It scans every eligible row, does a per-candidate card
 read plus JSON decode (`contentCardCountLocked`), reads the first two OCR lines for each
 row's snippet, and only then applies `prefix(limit)` in Swift
-(`VaultDatabase.swift:1170-1232` at `71bb35f`). That is an N+1 read pattern: correctness
+(`VaultDatabase.swift:1212-1276`, with `contentCardCountLocked` at `:1117`, both at
+`6ecdaff`). That is an N+1 read pattern: correctness
 was pinned by reviewers, cost was not. Sentinel's re-review
 (`reports/governance/phase4-code-scope-rereview-2026-12-14.md`) makes this a gate before
 any device deletion run, on a synthetic 14,979-row vault, aggregate p50/p95 only.
