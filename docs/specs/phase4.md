@@ -609,6 +609,24 @@ The draft's open questions are resolved below. Each answer is a ruling, not a pr
     protected, backup-excluded marker (identifiers only; no new table or column) plus
     marker-scoped launch reconciliation**; **no broad PhotoKit-missing pass**, no automatic
     deletion or resume, and unverified rows stay.
+13. **Review-tab footer copy once Cleanup is reachable (Nova).** Resolved: retire the old queue
+    footer line ("Nothing here deletes a screenshot. Cleanup comes later, with your review.")
+    because it becomes false the moment the Cleanup row is tappable. Authoritative replacement,
+    88 characters:
+
+    `Nothing here deletes a screenshot by itself. Cleanup lets you choose, with review first.`
+
+    Approved alternate if the single line wraps badly at AX sizes (79 characters):
+    `Cleanup is where you confirm, one screenshot at a time, after reading the text.`
+
+    The pick keeps the no-automatic-deletion promise, names where deletion is actually
+    confirmed, and promises nothing beyond C-DEL-2 (text review first). It carries no day
+    count, no retention guarantee (C-DEL-4), no "permanent"/"forever" wording, and no in-app
+    undo (ruling 5). The adjacent privacy line ("Usefulness is scored on this iPhone. Nothing
+    is uploaded.") is unchanged. Sentinel's verbatim Recently Deleted copy in §3.5, §3.6, and
+    §6 is untouched; this footer is a separate, shorter line and makes no retention claim.
+    Copy is authoritative here; Iris applies it in code. No screenshot of the new string
+    exists yet, so it must not be described as shipped.
 
 ## 9. Evidence status and model disclosure
 
