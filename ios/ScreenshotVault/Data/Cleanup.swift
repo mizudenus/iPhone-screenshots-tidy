@@ -338,23 +338,29 @@ enum CleanupDeleteOutcome: Equatable {
 /// marker file, and the vault; the harness injects recording fakes, so the
 /// order of operations and every no-mutation gate are testable off-device
 /// (C4-1, C4-3, C4-4). Nothing here reads, stores, or returns card or OCR text.
+///
+/// C4-10: `run` is `@MainActor`, and every closure that touches main-actor
+/// state (the marker flag, the vault handle) is typed `@MainActor` too, so the
+/// orchestrator never sends a main-actor value across an isolation boundary.
+/// Row removal is `async` so it can hop to a detached task instead of running
+/// the vault's synchronous `queue.sync` on the UI thread.
 struct CleanupRunEnvironment {
     /// Full Photos access right now (the app also requires a readable vault).
     var accessGranted: () -> Bool
     /// A marker from an earlier batch is still present.
-    var markerExists: () -> Bool
+    var markerExists: @MainActor () -> Bool
     /// Re-reads live content and compares it with the reviewed snapshot.
-    var verifySnapshot: () async -> Bool
+    var verifySnapshot: @MainActor () async -> Bool
     /// Writes the marker; throws when it cannot be written.
-    var writeMarker: ([String]) throws -> Void
+    var writeMarker: @MainActor ([String]) throws -> Void
     /// Identifier -> present map, or nil when access is not full.
     var presence: ([String]) async -> [String: Bool]?
     /// The single PhotoKit change request.
     var delete: ([String]) async -> CleanupDeleteOutcome
-    /// Vault row removal for confirmed-absent identifiers.
-    var removeRows: ([String]) -> CleanupRowRemoval
+    /// Vault row removal for confirmed-absent identifiers, off the main actor.
+    var removeRows: @MainActor ([String]) async -> CleanupRowRemoval
     /// Attempts the marker clear and reports whether the file is gone.
-    var clearMarker: () -> Bool
+    var clearMarker: @MainActor () -> Bool
 }
 
 extension CleanupDeletion {
@@ -367,6 +373,13 @@ extension CleanupDeletion {
     ///
     /// Every failing gate returns a no-mutation summary: no PhotoKit call, no
     /// row removal, and no marker clear happen past it.
+    ///
+    /// C4-10: the orchestrator stays on the main actor because the marker flag
+    /// and the vault handle it touches are main-actor state. The long waits
+    /// (snapshot re-read, presence, the PhotoKit request, row removal) are
+    /// async, and the app's row-removal closure runs the vault work in a
+    /// detached task, so nothing blocks the UI thread.
+    @MainActor
     static func run(
         batch: CleanupBatch,
         env: CleanupRunEnvironment
@@ -375,7 +388,12 @@ extension CleanupDeletion {
         var summary = CleanupRunSummary(
             selected: min(confirmed.count, Cleanup.maxSelectionCount)
         )
-        guard !batch.items.isEmpty, batch.isWellFormed else { return summary }
+        // C4-9 defense in depth: a snapshot with nothing to review can only
+        // reach a mutation through a bug, so refuse it here as well as in the
+        // UI. No marker write, no PhotoKit call, no row removal.
+        guard !batch.items.isEmpty, batch.isWellFormed, batch.isReviewable else {
+            return summary
+        }
 
         guard env.accessGranted() else {
             summary.accessDenied = true
@@ -440,7 +458,9 @@ extension CleanupDeletion {
             alreadyGone: alreadyGone,
             presentAfter: presentAfter
         )
-        let removal = removable.isEmpty ? CleanupRowRemoval() : env.removeRows(removable)
+        let removal = removable.isEmpty
+            ? CleanupRowRemoval()
+            : await env.removeRows(removable)
         summary.indexUpdateFailed = !removal.isComplete
         summary.pendingIndexIdentifiers = summary.indexUpdateFailed ? removal.failedIDs : []
 

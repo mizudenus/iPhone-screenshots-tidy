@@ -2314,7 +2314,9 @@ func insertRawCard(
     assetID: String,
     cardID: String,
     body: String,
-    fieldsJSON: String
+    fieldsJSON: String,
+    kind: String = "note",
+    createdAt: Int64 = 1
 ) -> Bool {
     var handle: OpaquePointer?
     guard sqlite3_open_v2(url.path, &handle, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK,
@@ -2323,7 +2325,7 @@ func insertRawCard(
     let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
     let sql = """
     INSERT INTO card (id, asset_id, kind, title, body, fields_json, created_at, updated_at)
-    VALUES (?, ?, 'note', NULL, ?, ?, 1, 1)
+    VALUES (?, ?, ?, NULL, ?, ?, ?, ?)
     """
     var statement: OpaquePointer?
     guard sqlite3_prepare_v2(handle, sql, -1, &statement, nil) == SQLITE_OK,
@@ -2331,8 +2333,11 @@ func insertRawCard(
     defer { sqlite3_finalize(statement) }
     _ = cardID.withCString { sqlite3_bind_text(statement, 1, $0, -1, transient) }
     _ = assetID.withCString { sqlite3_bind_text(statement, 2, $0, -1, transient) }
-    _ = body.withCString { sqlite3_bind_text(statement, 3, $0, -1, transient) }
-    _ = fieldsJSON.withCString { sqlite3_bind_text(statement, 4, $0, -1, transient) }
+    _ = kind.withCString { sqlite3_bind_text(statement, 3, $0, -1, transient) }
+    _ = body.withCString { sqlite3_bind_text(statement, 4, $0, -1, transient) }
+    _ = fieldsJSON.withCString { sqlite3_bind_text(statement, 5, $0, -1, transient) }
+    sqlite3_bind_int64(statement, 6, createdAt)
+    sqlite3_bind_int64(statement, 7, createdAt)
     return sqlite3_step(statement) == SQLITE_DONE
 }
 
@@ -2532,6 +2537,13 @@ do {
     let cFieldEmpty = "synthetic-cleanup-fieldempty"     // "" field value: no content
     let cWhitespaceBody = "synthetic-cleanup-wsbody"     // whitespace body: no content
     let cFieldValue = "synthetic-cleanup-fieldvalue"     // whitespace body + real field
+    // C4-9 fixtures: rows that will not decode. Registered and indexed before
+    // the baseline read, damaged cards inserted after it, so none may disturb
+    // the valid candidate list.
+    let cDamagedCard = "synthetic-cleanup-damaged-card"   // malformed fields_json
+    let cBadKindCard = "synthetic-cleanup-badkind-card"   // unknown kind
+    let cBadDateCard = "synthetic-cleanup-baddate-card"   // unreadable timestamp
+    let cReadablePlusDamaged = "synthetic-cleanup-readable-damaged" // 1 good, 1 damaged
 
     let base = Date(timeIntervalSince1970: 1_767_369_600)
     func day(_ offset: Int) -> Date { base.addingTimeInterval(Double(offset) * 3_600) }
@@ -2540,6 +2552,8 @@ do {
         (cNC, 0), (cKeep, 1), (cReview, 2), (cUnscored, 3), (cClassB, 4),
         (cBoth, 5), (cDiscardCard, 6), (cEmptyCard, 7), (cNoContent, 8),
         (cRemove, 10), (cFieldEmpty, 12), (cWhitespaceBody, 13), (cFieldValue, -1),
+        (cDamagedCard, 20), (cBadKindCard, 21), (cBadDateCard, 22),
+        (cReadablePlusDamaged, -2),
     ] {
         try register(db, id: id, created: day(offset))
     }
@@ -2600,6 +2614,14 @@ do {
                        usefulnessScore: 0.5, usefulnessReason: "mixed signals")
     try db.markIndexed(cFieldValue, sourceGuess: nil, sourceConfidence: nil,
                        usefulnessScore: 0.55, usefulnessReason: "mixed signals")
+    try db.markIndexed(cDamagedCard, sourceGuess: nil, sourceConfidence: nil,
+                       usefulnessScore: 0.5, usefulnessReason: "mixed signals")
+    try db.markIndexed(cBadKindCard, sourceGuess: nil, sourceConfidence: nil,
+                       usefulnessScore: 0.5, usefulnessReason: "mixed signals")
+    try db.markIndexed(cBadDateCard, sourceGuess: nil, sourceConfidence: nil,
+                       usefulnessScore: 0.5, usefulnessReason: "mixed signals")
+    try db.markIndexed(cReadablePlusDamaged, sourceGuess: nil, sourceConfidence: nil,
+                       usefulnessScore: 0.5, usefulnessReason: "mixed signals")
 
     try db.setDecision(.discard, forAsset: cNC)
     try db.setDecision(.keep, forAsset: cKeep)
@@ -2612,6 +2634,8 @@ do {
     try db.setDecision(.discard, forAsset: cFieldEmpty)
     try db.setDecision(.discard, forAsset: cWhitespaceBody)
     try db.setDecision(.discard, forAsset: cFieldValue)
+    try db.setDecision(.discard, forAsset: cBadKindCard)
+    try db.setDecision(.discard, forAsset: cBadDateCard)
 
     _ = try db.createCard(assetID: cKeep, kind: .note, body: "Synthetic keep body")
     _ = try db.createCard(assetID: cUnscored, kind: .note, body: "Synthetic unscored body")
@@ -2810,6 +2834,151 @@ do {
     }
     check("snapshot: card-only asset reviewable", classBItem != nil)
     checkEqual("snapshot: card-only has no OCR lines", classBItem?.ocrLines.count, 0)
+
+    // C4-9: one damaged card must not abort the C0 read. A row that cannot
+    // decode is content-free for counting and review — never an outage, never
+    // eligibility through card content, never a trap.
+    check(
+        "C4-9 fixture writes a malformed fields_json card",
+        insertRawCard(
+            cleanupURL, assetID: cDamagedCard,
+            cardID: "synthetic-cleanup-damaged-card-row",
+            body: "Synthetic damaged body",
+            fieldsJSON: #"{"merchant":"Example""#  // truncated JSON, not decodable
+        )
+    )
+    check(
+        "C4-9 fixture writes an unknown-kind card",
+        insertRawCard(
+            cleanupURL, assetID: cBadKindCard,
+            cardID: "synthetic-cleanup-badkind-card-row",
+            body: "Synthetic unknown-kind body",
+            fieldsJSON: "{}",
+            kind: "synthetic-unknown-kind"
+        )
+    )
+    check(
+        "C4-9 fixture writes an unreadable-date card",
+        insertRawCard(
+            cleanupURL, assetID: cBadDateCard,
+            cardID: "synthetic-cleanup-baddate-card-row",
+            body: "Synthetic bad-date body",
+            fieldsJSON: "{}",
+            createdAt: 0
+        )
+    )
+    // The same damage on a text asset that stays eligible for its OCR lines,
+    // and a readable card sharing an asset with a damaged one.
+    check(
+        "C4-9 fixture writes a malformed card on a text asset",
+        insertRawCard(
+            cleanupURL, assetID: cNC,
+            cardID: "synthetic-cleanup-nc-damaged-card",
+            body: "Synthetic damaged body",
+            fieldsJSON: "not json"
+        )
+    )
+    _ = try db.createCard(
+        assetID: cReadablePlusDamaged, kind: .note, body: "Synthetic readable body"
+    )
+    check(
+        "C4-9 fixture writes a damaged card beside a readable one",
+        insertRawCard(
+            cleanupURL, assetID: cReadablePlusDamaged,
+            cardID: "synthetic-cleanup-readable-damaged-row",
+            body: "Synthetic damaged body",
+            fieldsJSON: #"{"amount":42}"#
+        )
+    )
+
+    let damagedCandidates = try db.cleanupCandidates()
+    checkEqual(
+        "C4-9: the candidate read succeeds with damaged cards present",
+        damagedCandidates.map(\.assetID),
+        candidates.map(\.assetID) + [cReadablePlusDamaged]
+    )
+    checkEqual(
+        "C4-9: valid candidates keep their counts",
+        damagedCandidates.filter { $0.assetID != cReadablePlusDamaged }.map(\.cardCount),
+        candidates.map(\.cardCount)
+    )
+    check(
+        "C4-9: a malformed-card-only asset is not eligible",
+        !damagedCandidates.contains { $0.assetID == cDamagedCard }
+    )
+    check(
+        "C4-9: an unknown-kind-only asset is not eligible",
+        !damagedCandidates.contains { $0.assetID == cBadKindCard }
+    )
+    check(
+        "C4-9: an unreadable-date-only asset is not eligible",
+        !damagedCandidates.contains { $0.assetID == cBadDateCard }
+    )
+    let damagedByCandidate = Dictionary(
+        uniqueKeysWithValues: damagedCandidates.map { ($0.assetID, $0) }
+    )
+    checkEqual(
+        "C4-9: a damaged card on a text asset still yields a text candidate",
+        damagedByCandidate[cNC]?.reasons, [.markedNotUseful]
+    )
+    checkEqual(
+        "C4-9: the damaged card adds no candidate card count",
+        damagedByCandidate[cNC]?.cardCount, 0
+    )
+    checkEqual(
+        "C4-9: the damaged card leaves the OCR line count",
+        damagedByCandidate[cNC]?.lineCount, 3
+    )
+    checkEqual(
+        "C4-9: a readable card beside a damaged one still counts",
+        damagedByCandidate[cReadablePlusDamaged]?.cardCount, 1
+    )
+    checkEqual(
+        "C4-9: the readable-plus-damaged asset reasons",
+        damagedByCandidate[cReadablePlusDamaged]?.reasons, [.savedInCard]
+    )
+
+    let ncCardsAfterDamage = try db.readableCards(assetID: cNC)
+    checkEqual("C4-9: review content drops the damaged card", ncCardsAfterDamage.count, 0)
+    let ncLinesAfterDamage = try db.lines(assetID: cNC)
+    checkEqual("C4-9: review content keeps every OCR line", ncLinesAfterDamage.count, 3)
+    let ncItemAfterDamage = damagedByCandidate[cNC].flatMap {
+        CleanupBatchRules.make(
+            candidate: $0, lines: ncLinesAfterDamage, cards: ncCardsAfterDamage
+        )
+    }
+    check("C4-9: a text asset with a damaged card is reviewable", ncItemAfterDamage != nil)
+    checkEqual(
+        "C4-9: the snapshot shows zero cards for a damaged card",
+        ncItemAfterDamage?.cards.count, 0
+    )
+    check(
+        "C4-9: the candidate and snapshot agree with a damaged card",
+        ncItemAfterDamage.map {
+            CleanupBatchRules.isCurrent(
+                $0, candidate: damagedByCandidate[cNC],
+                lines: ncLinesAfterDamage, cards: ncCardsAfterDamage
+            )
+        } ?? false
+    )
+    let readableBesideDamaged = try db.readableCards(assetID: cReadablePlusDamaged)
+    checkEqual(
+        "C4-9: the damaged row is skipped beside the readable one",
+        readableBesideDamaged.filter(Cleanup.cardHasContent).count, 1
+    )
+    var damagedStrictReadThrew = false
+    do { _ = try db.cards(assetID: cNC) } catch { damagedStrictReadThrew = true }
+    check("C4-9: the strict card read still surfaces a damaged row", damagedStrictReadThrew)
+    var damagedParity = true
+    for candidate in damagedCandidates {
+        let readableContent = try db.readableCards(assetID: candidate.assetID)
+            .filter(Cleanup.cardHasContent).count
+        if readableContent != candidate.cardCount { damagedParity = false }
+    }
+    check(
+        "C4-9: every candidate count matches the readable-card content rule",
+        damagedParity
+    )
 
     // Acknowledgement invalidation (C4-2): an ack survives only for an item
     // whose identifier and content are identical to the previously reviewed one.
@@ -3238,6 +3407,35 @@ do {
             "uniquing: a duplicated snapshot reports no mutation",
             !duplicatedSummary.reviewStale && duplicatedSummary.counts.total == 0
         )
+
+        // C4-9 defense in depth: a well-formed snapshot with nothing to review
+        // (no lines, no readable cards) never reaches a mutation gate either.
+        let unreviewableItem = CleanupBatchItem(
+            assetID: ncItem.assetID,
+            decision: .discard,
+            reasons: [.markedNotUseful],
+            lineCount: 0,
+            cardCount: 0,
+            ocrLines: [],
+            cards: []
+        )
+        let unreviewableBatch = CleanupBatch(items: [unreviewableItem])
+        check(
+            "run: an unreviewable snapshot is well formed but not reviewable",
+            unreviewableBatch.isWellFormed && !unreviewableBatch.isReviewable
+        )
+        let unreviewableRun = CleanupRunRecorder()
+        let unreviewableSummary = await CleanupDeletion.run(
+            batch: unreviewableBatch, env: unreviewableRun.environment()
+        )
+        checkEqual("run: an unreviewable snapshot stops before any gate",
+                   unreviewableRun.events, [])
+        check(
+            "run: an unreviewable snapshot reports no mutation",
+            !unreviewableSummary.reviewStale && unreviewableSummary.counts.total == 0
+                && !unreviewableSummary.markerBlocked
+                && !unreviewableSummary.indexUpdateFailed
+        )
     }
 
     // Marker-scoped reconciliation plan (C-DEL-6).
@@ -3533,7 +3731,7 @@ do {
     checkEqual(
         "removal does not change the candidate set",
         try db.cleanupCandidates().map(\.assetID),
-        [cDiscardCard, cBoth, cClassB, cNC, cFieldValue]
+        [cDiscardCard, cBoth, cClassB, cNC, cFieldValue, cReadablePlusDamaged]
     )
 } catch {
     check("cleanup scratch database", false)

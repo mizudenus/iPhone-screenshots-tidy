@@ -1074,10 +1074,48 @@ final class VaultDatabase: @unchecked Sendable {
         return cards
     }
 
-    /// How many of one screenshot's cards carry saved content, using the same
-    /// decoding and the same rule as the review snapshot (C4-6).
+    /// Cleanup's per-screenshot card read: only cards that decode (C4-9).
+    ///
+    /// A card row that cannot be decoded — an unknown kind, an unreadable
+    /// timestamp, or a malformed `fields_json` — is skipped here instead of
+    /// throwing. One damaged row must never abort the whole candidate read: it
+    /// carries no reviewable content, so skipping it can only leave the
+    /// screenshot judged on its OCR lines, never make it eligible through card
+    /// content. The strict `cards(assetID:)` read keeps failing loudly for the
+    /// card screens, where a damaged row is a visible error, not a list outage.
+    func readableCards(assetID: String) throws -> [CaptureCard] {
+        try queue.sync { try readableCardsLocked(assetID: assetID) }
+    }
+
+    /// The same read as `readableCards(assetID:)`, on the open connection, so
+    /// callers already inside `queue.sync` (the candidate query) never re-enter
+    /// it. Only a statement failure throws; a decode failure skips one row.
+    private func readableCardsLocked(assetID: String) throws -> [CaptureCard] {
+        let statement = try prepare(
+            """
+            SELECT id, asset_id, kind, title, body, fields_json, source_date,
+              created_at, updated_at, source_app_label, source_app_band,
+              source_app_corrected, source_app_scope
+            FROM card
+            WHERE asset_id = ?
+            ORDER BY created_at DESC, rowid DESC
+            """
+        )
+        defer { sqlite3_finalize(statement) }
+        bind(statement, 1, assetID)
+        var cards: [CaptureCard] = []
+        while sqlite3_step(statement) == SQLITE_ROW {
+            if let card = try? captureCard(from: statement) { cards.append(card) }
+        }
+        return cards
+    }
+
+    /// How many of one screenshot's readable cards carry saved content, using
+    /// the same decoding and the same rule as the review snapshot (C4-6).
+    /// Damaged rows are dropped before the rule runs (C4-9), so this can never
+    /// count a card the reviewer could not see.
     private func contentCardCountLocked(assetID: String) throws -> Int {
-        try cardsLocked(assetID: assetID).filter(Cleanup.cardHasContent).count
+        try readableCardsLocked(assetID: assetID).filter(Cleanup.cardHasContent).count
     }
 
     /// Most recently captured cards across the vault.
@@ -1164,6 +1202,10 @@ final class VaultDatabase: @unchecked Sendable {
     /// same call the review snapshot uses. A legacy card whose field object
     /// holds an empty value, or a whitespace-only body, is therefore never
     /// counted here and never mismatches the snapshot. No JSON1 dependency.
+    /// C4-9: an undecodable card row is dropped by `contentCardCountLocked`
+    /// instead of failing this read, so one damaged row cannot take the whole
+    /// cleanup list down; a dropped card contributes no content and can never
+    /// make its screenshot eligible.
     /// Because the content decision happens after decoding, the `limit` is
     /// applied in Swift to the eligible rows, not in SQL: a limited SQL scan
     /// could otherwise spend its budget on content-free rows and return short.

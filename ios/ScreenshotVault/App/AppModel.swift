@@ -700,6 +700,10 @@ final class AppModel: ObservableObject {
     }
 
     /// T1 content: full OCR lines in reading order plus non-empty saved cards.
+    /// A damaged card row is skipped, never fatal: `readableCards` drops a row
+    /// that will not decode, so a damaged card contributes nothing while the
+    /// readable cards and every OCR line still show (C4-9). Nil only when the
+    /// lines themselves cannot be read.
     func cleanupReviewContent(
         assetID: String
     ) async -> (lines: [OCRLine], cards: [CaptureCard])? {
@@ -707,7 +711,7 @@ final class AppModel: ObservableObject {
         return await Task.detached(priority: .userInitiated) {
             () -> (lines: [OCRLine], cards: [CaptureCard])? in
             guard let lines = try? database.lines(assetID: assetID) else { return nil }
-            let cards = (try? database.cards(assetID: assetID)) ?? []
+            let cards = (try? database.readableCards(assetID: assetID)) ?? []
             return (lines, cards.filter(Cleanup.cardHasContent))
         }.value
     }
@@ -796,7 +800,14 @@ final class AppModel: ObservableObject {
                 guard let database = self.database else {
                     return CleanupRowRemoval(failedIDs: identifiers)
                 }
-                return database.removeDeletedAssets(identifiers)
+                // C4-10: `removeDeletedAssets` serializes on `queue.sync`, so
+                // the vault work runs detached (as the launch reconciliation
+                // and index-only retry already do) instead of blocking the
+                // main actor. The handle is `@unchecked Sendable` and the
+                // identifiers are value types.
+                return await Task.detached(priority: .userInitiated) {
+                    database.removeDeletedAssets(identifiers)
+                }.value
             },
             clearMarker: { self.clearCleanupMarker() }
         )
