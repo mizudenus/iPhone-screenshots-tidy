@@ -1190,89 +1190,343 @@ final class VaultDatabase: @unchecked Sendable {
         )
     }
 
-    // MARK: - Cleanup (Phase 4, C-DEL-1/7)
+    // MARK: - Cleanup (Phase 4, C-DEL-1/7, R1)
 
-    /// Eligible cleanup candidates for C0. The query narrows to indexed assets
-    /// with no decision or a discard decision; `CleanupEligibility` decides the
-    /// two classes from the counts, so the rules stay testable and identical to
-    /// the harness. Read-only: nothing here deletes or labels anything.
-    ///
-    /// C4-6: SQL only tests that a card row exists; whether that card carries
-    /// content is decided by `Cleanup.cardHasContent` on the decoded row, the
-    /// same call the review snapshot uses. A legacy card whose field object
-    /// holds an empty value, or a whitespace-only body, is therefore never
-    /// counted here and never mismatches the snapshot. No JSON1 dependency.
-    /// C4-9: an undecodable card row is dropped by `contentCardCountLocked`
-    /// instead of failing this read, so one damaged row cannot take the whole
-    /// cleanup list down; a dropped card contributes no content and can never
-    /// make its screenshot eligible.
-    /// Because the content decision happens after decoding, the `limit` is
-    /// applied in Swift to the eligible rows, not in SQL: a limited SQL scan
-    /// could otherwise spend its budget on content-free rows and return short.
-    func cleanupCandidates(limit: Int = Cleanup.candidateLimit) throws -> [CleanupCandidate] {
-        guard limit > 0 else { return [] }
-        return try queue.sync {
+    /// SQL character set matching Swift's `.whitespacesAndNewlines`. `trim(X,Y)`
+    /// removes any leading/trailing character present in Y; listing the full
+    /// Unicode set keeps the SQL "non-whitespace" predicate identical to
+    /// `CleanupContent.textHasContent`.
+    private static let cleanupWhitespaceSQL = """
+        ' ' || char(9) || char(10) || char(11) || char(12) || char(13) \
+        || char(133) || char(160) || char(5760) || char(8192) || char(8193) \
+        || char(8194) || char(8195) || char(8196) || char(8197) || char(8198) \
+        || char(8199) || char(8200) || char(8201) || char(8202) || char(8232) \
+        || char(8233) || char(8239) || char(8287) || char(12288)
+        """
+
+    /// The one SQL non-whitespace predicate, used by every cleanup count and
+    /// page query. No OCR text is selected or loaded.
+    private func cleanupTextHasContentSQL(_ column: String) -> String {
+        "length(trim(\(column), \(Self.cleanupWhitespaceSQL))) > 0"
+    }
+
+    private var cleanupHasOCRTextSQL: String {
+        """
+        (EXISTS (
+          SELECT 1 FROM ocr_line l
+          WHERE l.asset_id = a.id AND \(cleanupTextHasContentSQL("l.text"))
+        ))
+        """
+    }
+
+    private var cleanupHasCardRowSQL: String {
+        "(EXISTS (SELECT 1 FROM card c WHERE c.asset_id = a.id))"
+    }
+
+    /// R1 counts. Indexed rows and the OCR-content decision are computed in
+    /// SQL; the card-content decision decodes only the `card` table through the
+    /// C4-9 tolerant path (all card rows, never OCR text). That is the bounded
+    /// decode this read permits: card rows are far smaller than OCR text, and
+    /// every damaged row is skipped exactly as T1 skips it. A failed card read
+    /// cannot be misreported as zero content because statement failures throw.
+    func cleanupCounts() throws -> CleanupGridCounts {
+        try queue.sync {
+            var counts = CleanupGridCounts()
             let statement = try prepare(
                 """
-                SELECT a.id, a.created_at, a.usefulness_score, d.decision,
-                  (SELECT COUNT(*) FROM ocr_line l WHERE l.asset_id = a.id),
-                  (SELECT COUNT(*) FROM card c WHERE c.asset_id = a.id)
+                SELECT COUNT(*),
+                  SUM(CASE WHEN \(cleanupHasOCRTextSQL) THEN 1 ELSE 0 END),
+                  SUM(CASE WHEN \(cleanupHasOCRTextSQL)
+                    AND d.decision = 'discard' THEN 1 ELSE 0 END),
+                  SUM(CASE WHEN \(cleanupHasOCRTextSQL)
+                    AND d.decision = 'keep' THEN 1 ELSE 0 END)
                 FROM asset a
                 LEFT JOIN asset_decision d ON d.asset_id = a.id
                 WHERE a.state = 'indexed'
-                  AND (d.decision IS NULL OR d.decision = 'discard')
-                  AND (
-                    (d.decision = 'discard' AND (
-                      EXISTS (SELECT 1 FROM ocr_line l WHERE l.asset_id = a.id)
-                      OR EXISTS (SELECT 1 FROM card c WHERE c.asset_id = a.id)
-                    ))
-                    OR (
-                      d.decision IS NULL
-                      AND a.usefulness_score IS NOT NULL
-                      AND EXISTS (SELECT 1 FROM card c WHERE c.asset_id = a.id)
-                    )
-                  )
-                ORDER BY a.created_at DESC, a.id
                 """
             )
             defer { sqlite3_finalize(statement) }
+            guard sqlite3_step(statement) == SQLITE_ROW else { return counts }
+            counts.indexed = Int(sqlite3_column_int(statement, 0))
+            let ocrReady = Int(sqlite3_column_int(statement, 1))
+            let ocrNotUseful = Int(sqlite3_column_int(statement, 2))
+            let ocrKept = Int(sqlite3_column_int(statement, 3))
 
-            var candidates: [CleanupCandidate] = []
-            while sqlite3_step(statement) == SQLITE_ROW {
-                let decision = optionalText(statement, 3)
-                    .flatMap { ReviewDecision(rawValue: $0) }
-                let assetID = text(statement, 0)
-                let cardRowCount = Int(sqlite3_column_int(statement, 5))
-                let input = CleanupEligibility.Input(
-                    indexed: true,
-                    decision: decision,
-                    lineCount: Int(sqlite3_column_int(statement, 4)),
-                    nonEmptyCardCount: cardRowCount > 0
-                        ? try contentCardCountLocked(assetID: assetID)
-                        : 0,
-                    score: optionalDouble(statement, 2)
-                )
-                let reasons = CleanupEligibility.reasons(input)
-                guard !reasons.isEmpty else { continue }
-
-                let snippet = input.lineCount > 0
-                    ? try cleanupSnippetLocked(assetID: assetID)
-                    : nil
-                candidates.append(
-                    CleanupCandidate(
-                        assetID: assetID,
-                        createdAt: date(statement, 1),
-                        score: input.score,
-                        decision: decision,
-                        lineCount: input.lineCount,
-                        cardCount: input.nonEmptyCardCount,
-                        reasons: reasons,
-                        snippet: snippet
-                    )
-                )
+            let cardAssets = try contentCardAssetsLocked()
+            var cardOnlyReady = 0
+            var cardOnlyNotUseful = 0
+            var cardOnlyKept = 0
+            var cardKept = 0
+            var cardNotUseful = 0
+            for info in cardAssets.values {
+                counts.savedCards += 1
+                counts.inCard += 1
+                if info.decision == .keep { cardKept += 1 }
+                if info.decision == .discard { cardNotUseful += 1 }
+                guard !info.hasOCRText else { continue }
+                cardOnlyReady += 1
+                if info.decision == .discard { cardOnlyNotUseful += 1 }
+                if info.decision == .keep { cardOnlyKept += 1 }
             }
-            return Array(candidates.prefix(limit))
+            counts.ready = ocrReady + cardOnlyReady
+            counts.notUseful = ocrNotUseful + cardOnlyNotUseful
+            counts.kept = ocrKept + cardOnlyKept
+            counts.notUsefulCards = cardNotUseful
+            counts.inCardKept = cardKept
+            counts.noContent = max(0, counts.indexed - counts.ready)
+            return counts
         }
+    }
+
+    /// One page, newest first, with keyset paging on `(created_at, id)`.
+    ///
+    /// The SQL narrows to indexed rows with OCR content or a card row, then the
+    /// same Swift content rule the review uses decides eligibility. The cap is
+    /// 200, so card decoding per call is bounded by the page (plus any
+    /// content-free rows skipped while filling it).
+    func cleanupPage(
+        filter: CleanupFilter,
+        after cursor: CleanupPageCursor? = nil,
+        limit: Int = Cleanup.pageSize
+    ) throws -> CleanupPage {
+        let limit = min(max(1, limit), Cleanup.pageSize)
+        return try queue.sync {
+            var collected: [CleanupCandidate] = []
+            var lastRow: CleanupBroadRow?
+            var nextCursor = cursor
+            var hasMore = false
+            var exhausted = false
+
+            while collected.count <= limit {
+                let remaining = limit - collected.count + 1
+                let rows = try cleanupBroadRowsLocked(
+                    filter: filter, after: nextCursor, limit: remaining
+                )
+                if rows.isEmpty { exhausted = true; break }
+                for row in rows {
+                    nextCursor = row.cursor
+                    guard let candidate = try cleanupCandidate(from: row, filter: filter)
+                    else { continue }
+                    collected.append(candidate)
+                    if collected.count <= limit { lastRow = row }
+                    if collected.count > limit { break }
+                }
+                if collected.count > limit { break }
+                if rows.count < remaining { exhausted = true; break }
+            }
+
+            if collected.count > limit {
+                collected.removeLast()
+                hasMore = true
+            }
+            if exhausted { hasMore = false }
+            let pageCursor = hasMore ? lastRow?.cursor : nil
+            return CleanupPage(
+                candidates: collected,
+                nextCursor: pageCursor,
+                hasMore: hasMore && pageCursor != nil
+            )
+        }
+    }
+
+    /// One live candidate for T1 preparation and snapshot verification.
+    func cleanupCandidate(assetID: String) throws -> CleanupCandidate? {
+        try queue.sync {
+            let row = try cleanupRowLocked(assetID: assetID, limit: 1)
+            guard let row else { return nil }
+            return try cleanupCandidate(from: row, filter: .all)
+        }
+    }
+
+    private struct CleanupBroadRow {
+        let assetID: String
+        let createdAtRaw: Double?
+        let score: Double?
+        let decision: ReviewDecision?
+        let lineCount: Int
+        let cardRowCount: Int
+        let hasOCRText: Bool
+        var cursor: CleanupPageCursor {
+            CleanupPageCursor(createdAtRaw: createdAtRaw, assetID: assetID)
+        }
+    }
+
+    private func cleanupBroadRowsLocked(
+        filter: CleanupFilter,
+        after cursor: CleanupPageCursor?,
+        limit: Int
+    ) throws -> [CleanupBroadRow] {
+        let predicate: String
+        switch filter {
+        case .all:
+            predicate = "(\(cleanupHasOCRTextSQL) OR \(cleanupHasCardRowSQL))"
+        case .notUseful:
+            predicate =
+                "(d.decision = 'discard' AND (\(cleanupHasOCRTextSQL) OR \(cleanupHasCardRowSQL)))"
+        case .inCard:
+            predicate = cleanupHasCardRowSQL
+        case .noContent:
+            predicate = "(NOT \(cleanupHasOCRTextSQL))"
+        }
+        var keyset = ""
+        if let cursor {
+            if cursor.createdAtRaw != nil {
+                keyset = """
+                    AND (a.created_at < ? OR a.created_at IS NULL
+                         OR (a.created_at = ? AND a.id > ?))
+                    """
+            } else {
+                keyset = "AND (a.created_at IS NULL AND a.id > ?)"
+            }
+        }
+        let statement = try prepare(
+            """
+            SELECT a.id, a.created_at, a.usefulness_score, d.decision,
+              (SELECT COUNT(*) FROM ocr_line l WHERE l.asset_id = a.id),
+              \(cleanupHasOCRTextSQL),
+              \(cleanupHasCardRowSQL),
+              (SELECT COUNT(*) FROM card c WHERE c.asset_id = a.id)
+            FROM asset a
+            LEFT JOIN asset_decision d ON d.asset_id = a.id
+            WHERE a.state = 'indexed'
+              AND \(predicate)
+              \(keyset)
+            ORDER BY a.created_at DESC, a.id
+            LIMIT ?
+            """
+        )
+        defer { sqlite3_finalize(statement) }
+        var index: Int32 = 1
+        if let cursor {
+            if let raw = cursor.createdAtRaw {
+                sqlite3_bind_double(statement, index, raw); index += 1
+                sqlite3_bind_double(statement, index, raw); index += 1
+            }
+            bind(statement, index, cursor.assetID); index += 1
+        }
+        sqlite3_bind_int64(statement, index, Int64(limit))
+
+        var rows: [CleanupBroadRow] = []
+        while true {
+            let step = sqlite3_step(statement)
+            if step == SQLITE_DONE { break }
+            guard step == SQLITE_ROW else { throw lastError() }
+            rows.append(
+                CleanupBroadRow(
+                    assetID: text(statement, 0),
+                    createdAtRaw: optionalDouble(statement, 1),
+                    score: optionalDouble(statement, 2),
+                    decision: optionalText(statement, 3)
+                        .flatMap { ReviewDecision(rawValue: $0) },
+                    lineCount: Int(sqlite3_column_int(statement, 4)),
+                    cardRowCount: Int(sqlite3_column_int(statement, 7)),
+                    hasOCRText: sqlite3_column_int(statement, 5) != 0
+                )
+            )
+        }
+        return rows
+    }
+
+    private func cleanupRowLocked(
+        assetID: String, limit: Int
+    ) throws -> CleanupBroadRow? {
+        let statement = try prepare(
+            """
+            SELECT a.id, a.created_at, a.usefulness_score, d.decision,
+              (SELECT COUNT(*) FROM ocr_line l WHERE l.asset_id = a.id),
+              \(cleanupHasOCRTextSQL),
+              \(cleanupHasCardRowSQL),
+              (SELECT COUNT(*) FROM card c WHERE c.asset_id = a.id)
+            FROM asset a
+            LEFT JOIN asset_decision d ON d.asset_id = a.id
+            WHERE a.state = 'indexed' AND a.id = ?
+            LIMIT ?
+            """
+        )
+        defer { sqlite3_finalize(statement) }
+        bind(statement, 1, assetID)
+        sqlite3_bind_int64(statement, 2, Int64(limit))
+        guard sqlite3_step(statement) == SQLITE_ROW else { return nil }
+        return CleanupBroadRow(
+            assetID: text(statement, 0),
+            createdAtRaw: optionalDouble(statement, 1),
+            score: optionalDouble(statement, 2),
+            decision: optionalText(statement, 3)
+                .flatMap { ReviewDecision(rawValue: $0) },
+            lineCount: Int(sqlite3_column_int(statement, 4)),
+            cardRowCount: Int(sqlite3_column_int(statement, 7)),
+            hasOCRText: sqlite3_column_int(statement, 5) != 0
+        )
+    }
+
+    private func cleanupCandidate(
+        from row: CleanupBroadRow, filter: CleanupFilter
+    ) throws -> CleanupCandidate? {
+        let cardCount = row.cardRowCount > 0
+            ? try contentCardCountLocked(assetID: row.assetID)
+            : 0
+        let hasCardContent = cardCount > 0
+        let hasContent = row.hasOCRText || hasCardContent
+        switch filter {
+        case .all, .notUseful:
+            guard hasContent else { return nil }
+        case .inCard:
+            guard hasCardContent else { return nil }
+        case .noContent:
+            guard !hasContent else { return nil }
+        }
+        return CleanupCandidate(
+            assetID: row.assetID,
+            createdAt: row.createdAtRaw.flatMap {
+                $0 > 0 ? Date(timeIntervalSince1970: $0) : nil
+            },
+            score: row.score,
+            decision: row.decision,
+            lineCount: row.lineCount,
+            cardCount: cardCount,
+            hasOCRText: row.hasOCRText,
+            hasCardContent: hasCardContent
+        )
+    }
+
+    private struct CardAssetInfo {
+        let decision: ReviewDecision?
+        let hasOCRText: Bool
+    }
+
+    /// Decodes the card table once, through the tolerant path. Returns only
+    /// assets that have at least one readable non-empty card. No OCR text is
+    /// read. This is the bounded card decode behind the exact R1 counts.
+    private func contentCardAssetsLocked() throws -> [String: CardAssetInfo] {
+        let statement = try prepare(
+            """
+            SELECT c.id, c.asset_id, c.kind, c.title, c.body, c.fields_json,
+              c.source_date, c.created_at, c.updated_at, c.source_app_label,
+              c.source_app_band, c.source_app_corrected, c.source_app_scope,
+              d.decision, \(cleanupHasOCRTextSQL)
+            FROM card c
+            JOIN asset a ON a.id = c.asset_id AND a.state = 'indexed'
+            LEFT JOIN asset_decision d ON d.asset_id = c.asset_id
+            ORDER BY c.asset_id
+            """
+        )
+        defer { sqlite3_finalize(statement) }
+        var assets: [String: CardAssetInfo] = [:]
+        while true {
+            let step = sqlite3_step(statement)
+            if step == SQLITE_DONE { break }
+            guard step == SQLITE_ROW else { throw lastError() }
+            guard let card = try? captureCard(from: statement),
+                  Cleanup.cardHasContent(card) else { continue }
+            let assetID = text(statement, 1)
+            guard assets[assetID] == nil else { continue }
+            assets[assetID] = CardAssetInfo(
+                decision: optionalText(statement, 13)
+                    .flatMap { ReviewDecision(rawValue: $0) },
+                hasOCRText: sqlite3_column_int(statement, 14) != 0
+            )
+        }
+        return assets
     }
 
     private func cleanupSnippetLocked(assetID: String, limit: Int = 2) throws -> String? {
