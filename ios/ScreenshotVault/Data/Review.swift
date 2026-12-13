@@ -192,8 +192,8 @@ enum ReviewCopy {
 
     // MARK: R2 tag chips (F6.12/F6.14/F6.15)
 
-    // Interim strings from the R2 brief, kept as single constants so Nova's
-    // binding spec copy is a one-file swap. A tag *is* the stored decision.
+    // Binding copy from Nova's R2 spec §8 ruling 23. A tag *is* the stored
+    // decision.
     static let chipAll = "All"
     static let chipUnreviewed = "Unreviewed"
     static let chipKeep = "Keep"
@@ -205,9 +205,10 @@ enum ReviewCopy {
         "\(title) \(count)"
     }
 
-    /// The select-mode Cleanup action, e.g. "Cleanup 3".
+    /// The select-mode Cleanup action, e.g. "Review 3…" (N = 0 stays visible
+    /// and disabled). Never labeled "Delete".
     static func cleanupAction(_ count: Int) -> String {
-        "Cleanup \(count)"
+        "Review \(count)…"
     }
 
     /// VoiceOver hints for one row: unchanged outside select mode; in select

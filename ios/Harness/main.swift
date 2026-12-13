@@ -4522,7 +4522,7 @@ do {
                ReviewCopy.chipLabel(ReviewChip.unreviewed.title, count: 12),
                "Unreviewed 12")
     checkEqual("R2: cleanup action carries the count",
-               ReviewCopy.cleanupAction(3), "Cleanup 3")
+               ReviewCopy.cleanupAction(3), "Review 3…")
     checkEqual("R2: tab identifiers", ReviewChip.notUseful.identifier,
                "review.chip.notuseful")
 
@@ -4577,9 +4577,9 @@ do {
     check("R2: cleanup action is enabled at the cap",
           ReviewCleanupAction.isEnabled(Cleanup.maxSelectionCount))
     checkEqual("R2: cleanup action title at zero",
-               ReviewCleanupAction.title(0), "Cleanup 0")
+               ReviewCleanupAction.title(0), "Review 0…")
     checkEqual("R2: cleanup action title at N",
-               ReviewCleanupAction.title(50), "Cleanup 50")
+               ReviewCleanupAction.title(50), "Review 50…")
 
     // A chip change clears the selection only in select mode, and says so with
     // the existing list-changed notice.
