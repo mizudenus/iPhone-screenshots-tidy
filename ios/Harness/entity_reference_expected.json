@@ -1,0 +1,337 @@
+{
+ "note": "Literal expected entities for entity_probe_lines.json, derived by running the Python reference (benchmarks/usefulness/entities.py, v3 parity) over the same synthetic lines. Accepted date/phone spans only; every string is authored fiction. Totals: 20 of 21 date lines, 5 of 18 phone lines, 0 of 8 negative lines.",
+ "lines": [
+  {
+   "group": "date",
+   "text": "Due 2026-12-13",
+   "dates": [
+    "2026-12-13"
+   ],
+   "phones": []
+  },
+  {
+   "group": "date",
+   "text": "Ships 2026-12-13",
+   "dates": [
+    "2026-12-13"
+   ],
+   "phones": []
+  },
+  {
+   "group": "date",
+   "text": "2026-12-13",
+   "dates": [
+    "2026-12-13"
+   ],
+   "phones": []
+  },
+  {
+   "group": "date",
+   "text": "Paid 2026-12-13",
+   "dates": [
+    "2026-12-13"
+   ],
+   "phones": []
+  },
+  {
+   "group": "date",
+   "text": "Order placed 2026-12-13 at 09:41",
+   "dates": [
+    "2026-12-13"
+   ],
+   "phones": []
+  },
+  {
+   "group": "date",
+   "text": "Timestamp 2026-12-13 09:41",
+   "dates": [
+    "2026-12-13"
+   ],
+   "phones": []
+  },
+  {
+   "group": "date",
+   "text": "Expires 12/25/2026",
+   "dates": [
+    "12/25/2026"
+   ],
+   "phones": []
+  },
+  {
+   "group": "date",
+   "text": "Expires on 12/25/2026",
+   "dates": [
+    "12/25/2026"
+   ],
+   "phones": []
+  },
+  {
+   "group": "date",
+   "text": "Due 2026/12/13",
+   "dates": [
+    "2026/12/13"
+   ],
+   "phones": []
+  },
+  {
+   "group": "date",
+   "text": "Due 25.12.2026",
+   "dates": [
+    "25.12.2026"
+   ],
+   "phones": []
+  },
+  {
+   "group": "date",
+   "text": "Due 25/12/2026",
+   "dates": [
+    "25/12/2026"
+   ],
+   "phones": []
+  },
+  {
+   "group": "date",
+   "text": "Ships Dec 25",
+   "dates": [
+    "Dec 25"
+   ],
+   "phones": []
+  },
+  {
+   "group": "date",
+   "text": "Delivery by Jan 5",
+   "dates": [
+    "Jan 5"
+   ],
+   "phones": []
+  },
+  {
+   "group": "date",
+   "text": "Order placed on December 25, 2026",
+   "dates": [
+    "December 25, 2026"
+   ],
+   "phones": []
+  },
+  {
+   "group": "date",
+   "text": "Due Dec. 25",
+   "dates": [
+    "Dec. 25"
+   ],
+   "phones": []
+  },
+  {
+   "group": "date",
+   "text": "Fri, Dec 25",
+   "dates": [
+    "Dec 25"
+   ],
+   "phones": []
+  },
+  {
+   "group": "date",
+   "text": "Friday, December 25, 2026",
+   "dates": [
+    "December 25, 2026"
+   ],
+   "phones": []
+  },
+  {
+   "group": "date",
+   "text": "Meeting Dec 25 at 10:30",
+   "dates": [
+    "Dec 25"
+   ],
+   "phones": []
+  },
+  {
+   "group": "date",
+   "text": "Dec 2026",
+   "dates": [],
+   "phones": []
+  },
+  {
+   "group": "date",
+   "text": "Sat Dec 25",
+   "dates": [
+    "Dec 25"
+   ],
+   "phones": []
+  },
+  {
+   "group": "date",
+   "text": "Ticket 2026-12-13",
+   "dates": [
+    "2026-12-13"
+   ],
+   "phones": []
+  },
+  {
+   "group": "phone",
+   "text": "Order 555-0142",
+   "dates": [],
+   "phones": []
+  },
+  {
+   "group": "phone",
+   "text": "Call 555-0142 today",
+   "dates": [],
+   "phones": []
+  },
+  {
+   "group": "phone",
+   "text": "PIN 123-45-67",
+   "dates": [],
+   "phones": []
+  },
+  {
+   "group": "phone",
+   "text": "555-0142",
+   "dates": [],
+   "phones": []
+  },
+  {
+   "group": "phone",
+   "text": "123-4567",
+   "dates": [],
+   "phones": []
+  },
+  {
+   "group": "phone",
+   "text": "1234 5678",
+   "dates": [],
+   "phones": []
+  },
+  {
+   "group": "phone",
+   "text": "123-45-67",
+   "dates": [],
+   "phones": []
+  },
+  {
+   "group": "phone",
+   "text": "12345-678",
+   "dates": [],
+   "phones": []
+  },
+  {
+   "group": "phone",
+   "text": "1234-567-890",
+   "dates": [],
+   "phones": []
+  },
+  {
+   "group": "phone",
+   "text": "020 7946 0958",
+   "dates": [],
+   "phones": []
+  },
+  {
+   "group": "phone",
+   "text": "1-800-555-0100",
+   "dates": [],
+   "phones": []
+  },
+  {
+   "group": "phone",
+   "text": "123456789",
+   "dates": [],
+   "phones": []
+  },
+  {
+   "group": "phone",
+   "text": "1234567890",
+   "dates": [],
+   "phones": []
+  },
+  {
+   "group": "phone",
+   "text": "(415) 555-0100",
+   "dates": [],
+   "phones": [
+    "(415) 555-0100"
+   ]
+  },
+  {
+   "group": "phone",
+   "text": "415-555-0100",
+   "dates": [],
+   "phones": [
+    "415-555-0100"
+   ]
+  },
+  {
+   "group": "phone",
+   "text": "415.555.0100",
+   "dates": [],
+   "phones": [
+    "415.555.0100"
+   ]
+  },
+  {
+   "group": "phone",
+   "text": "+1 415 555 0100",
+   "dates": [],
+   "phones": [
+    "+1 415 555 0100"
+   ]
+  },
+  {
+   "group": "phone",
+   "text": "+44 20 7946 0958",
+   "dates": [],
+   "phones": [
+    "+44 20 7946 0958"
+   ]
+  },
+  {
+   "group": "negative",
+   "text": "9:41",
+   "dates": [],
+   "phones": []
+  },
+  {
+   "group": "negative",
+   "text": "today at 5pm",
+   "dates": [],
+   "phones": []
+  },
+  {
+   "group": "negative",
+   "text": "reachable in 3 days",
+   "dates": [],
+   "phones": []
+  },
+  {
+   "group": "negative",
+   "text": "Friday",
+   "dates": [],
+   "phones": []
+  },
+  {
+   "group": "negative",
+   "text": "Loading 100%",
+   "dates": [],
+   "phones": []
+  },
+  {
+   "group": "negative",
+   "text": "v1.2.3",
+   "dates": [],
+   "phones": []
+  },
+  {
+   "group": "negative",
+   "text": "Total $1,299.00",
+   "dates": [],
+   "phones": []
+  },
+  {
+   "group": "negative",
+   "text": "Order #100200300",
+   "dates": [],
+   "phones": []
+  }
+ ]
+}

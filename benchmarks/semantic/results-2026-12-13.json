@@ -1,0 +1,114 @@
+{
+  "memo": "benchmarks/semantic/OFFLINE-PROOF-2026-12-13.md",
+  "date": "2026-12-13",
+  "gate": "C-SEM-6",
+  "verdict": "NOT_INSPECTABLE",
+  "verdict_scope": "iOS 18.x runtime offline proof for NLEmbedding.sentenceEmbedding",
+  "static": {
+    "sdk_used": "iPhoneSimulator27.2.sdk (Xcode 27.2), deployment target arm64-apple-ios18.0-simulator",
+    "sentence_embedding_availability": "ios(14.0) macos(11.0), NLEmbedding.h:25-26",
+    "contextual_embedding_availability": "ios(17.0) macos(14.0), NLContextualEmbedding.h:39",
+    "nlembedding_network_api_present": false,
+    "nlcontextual_documents_ota_download": true,
+    "nlcontextual_asset_request_symbol": "requestEmbeddingAssetsWithCompletionHandler, NLContextualEmbedding.h:203",
+    "framework_links_cfnetwork": false,
+    "framework_binary_bytes": 1880384,
+    "model_weights_inside_framework": false
+  },
+  "hosts": {
+    "macos_27_2_1_26B131": {
+      "sentence_en": {"available": true, "dimension": 512, "revision": 1, "vocabulary_size": 0},
+      "sentence_zh_Hans": {"available": true, "dimension": 640, "revision": 1},
+      "sentence_ja": {"available": false},
+      "sentence_fr": {"available": true, "dimension": 640, "revision": 1},
+      "sentence_ko": {"available": false},
+      "sentence_ar": {"available": false},
+      "word_en": {"available": true, "dimension": 300},
+      "contextual_dimension": 512,
+      "contextual_has_assets_en": true,
+      "model_file": "AssetsV2 MobileAsset UAF_LinguisticData .../sentence.dat (2634568 B)"
+    },
+    "ios_18_6_22G86_simulator": {
+      "sentence_en": {"available": false},
+      "sentence_zh_Hans": {"available": false},
+      "sentence_ja": {"available": false},
+      "sentence_fr": {"available": false},
+      "sentence_ko": {"available": false},
+      "sentence_ar": {"available": false},
+      "word_en": {"available": true, "dimension": 300},
+      "contextual_dimension": 512,
+      "contextual_has_assets_all_languages": false,
+      "assetsv2_dirs_in_runtime_root": 0,
+      "sentence_dat_in_runtime_root": false
+    },
+    "ios_27_2_24B8117_simulator": {
+      "sentence_all_languages": false,
+      "contextual_has_assets_en": false
+    },
+    "iphone_physical_ios_27_0_1": {
+      "probe_executed": false,
+      "reason": "would need a signed throwaway app installed on the shared device"
+    }
+  },
+  "trace": {
+    "method": "lsof -nP -a -i -p PID sampled at 20 ms for the probe lifetime",
+    "positive_control_macos": {"samples": 44, "connected_rows": 36, "loopback_rows": 36, "non_loopback_rows": 0, "http_server_hits": 1},
+    "positive_control_ios_18_6_sim": {"samples": 43, "connected_rows": 35, "loopback_rows": 35, "non_loopback_rows": 0, "http_server_hits": 1},
+    "embed_macos_run_a": {"samples": 18, "socket_rows": 0, "non_loopback_rows": 0},
+    "embed_macos_run_b": {"samples": 18, "socket_rows": 0, "non_loopback_rows": 0},
+    "embed_ios_18_6_sim_attempt": {"samples": 8, "socket_rows": 0, "load_ok": false, "exit_code": 3}
+  },
+  "equality": {
+    "runs": 2,
+    "dimension": 512,
+    "quantization": "float16",
+    "byte_identical": true,
+    "max_abs_diff": 0.0,
+    "self_distance": 0.0,
+    "unrelated_pair_distance": 0.999977,
+    "load_ms_run": [5, 42],
+    "sustain_200_embeddings_ms": 345,
+    "query_embed_ms_each": 2.4
+  },
+  "filter": {
+    "confidence_floor": 0.5,
+    "status_bar_patterns": 4,
+    "char_cap": 1000,
+    "min_normalized_length": 2,
+    "dedupe": "exact normalized duplicate",
+    "selftest_fixtures": 5,
+    "selftest": "OK",
+    "paraphrase_targets_kept": "20/20"
+  },
+  "storage": {
+    "n": 14979,
+    "layouts": {
+      "row_per_asset": {"en_f16_mb": 20.50, "zh_f16_mb": 20.50, "en_i8_mb": 8.79, "zh_i8_mb": 12.31},
+      "chunk_256": {"en_f16_mb": 15.63, "zh_f16_mb": 19.47, "en_i8_mb": 7.96, "zh_i8_mb": 9.88},
+      "sidecar": {"en_f16_mb": 16.32, "zh_f16_mb": 20.16, "en_i8_mb": 8.65, "zh_i8_mb": 10.57}
+    },
+    "ceiling_mb": 20,
+    "pass": ["chunk_256"],
+    "fail": ["row_per_asset", "sidecar"]
+  },
+  "paraphrase_s3_3": {
+    "items": 20,
+    "distractors": 320,
+    "candidates": 340,
+    "hit_at_1": 7,
+    "hit_at_10": 11,
+    "probes": 20,
+    "p50_rank": 8,
+    "max_rank": 339,
+    "threshold_in_spec": 12,
+    "threshold_met_on_macos_en": false,
+    "random_baseline_hit_at_10": "10/340 per probe"
+  },
+  "not_measured": [
+    "iOS 18.x device availability, dimension, and trace (no signed install on the shared device)",
+    "ja-JP sentence embedding on any host (unavailable everywhere tested)",
+    "device-side daemon egress during load (lsof covers the app process only)",
+    "iOS query latency and full-index search latency (S3-4)",
+    "human paraphrase labels (S3-3 needs authored-human validation)"
+  ]
+}

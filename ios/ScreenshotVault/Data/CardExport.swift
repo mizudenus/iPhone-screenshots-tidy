@@ -102,6 +102,35 @@ struct CardExportDocument: Equatable {
 
 enum CardExportError: Error, Equatable {
     case encodingFailed
+    /// X1: one or more selected cards has nothing to export (C-EXPORT-10).
+    case emptyCard
+    /// X1: no card selected; the UI never asks for this (C-EXPORT-17).
+    case noCards
+    /// X1: exactly one card selected. A batch is 2…50 by definition and X0 owns
+    /// the single-card route, so a one-card selection is rejected here too
+    /// (C-EXPORT-17).
+    case singleCard
+    /// X1: more than `CardExport.maxBatchCount` cards, rejected before a file
+    /// is built (C-EXPORT-17).
+    case tooManyCards(Int)
+}
+
+/// One prepared batch: exactly one document per selected card, in selection
+/// order. Built entirely in memory; nothing here touches a file (C-EXPORT-13).
+struct CardExportBatch: Equatable {
+    let format: CardExportFormat
+    let documents: [CardExportDocument]
+
+    var count: Int { documents.count }
+
+    var totalByteCount: Int {
+        documents.reduce(0) { $0 + $1.byteCount }
+    }
+
+    /// "1 byte" / "N bytes" for the review sheet, same raw-bytes rule as X0.
+    var totalByteCountText: String {
+        totalByteCount == 1 ? "1 byte" : "\(totalByteCount) bytes"
+    }
 }
 
 /// Pure Markdown/JSON serialization for the single-card export (X0, spec §10).
@@ -117,6 +146,10 @@ enum CardExport {
 
     /// Filename prefix. The stale-file sweep keys on it (C-EXPORT-3).
     static let filenamePrefix = "screenshot-vault-card-"
+
+    /// X1 cap: 1–50 explicitly selected cards, no select-all (C-EXPORT-10).
+    /// Enforced when selecting and again before preparation (C-EXPORT-17).
+    static let maxBatchCount = 50
 
     /// A card with no title, no body, and no non-empty field has nothing to
     /// export, so Share stays disabled (spec §10, CF-19).
@@ -157,6 +190,90 @@ enum CardExport {
             filename: filename(for: format, exportedAt: exportedAt, timeZone: timeZone),
             text: text
         )
+    }
+
+    // MARK: - Batch (X1, spec §3)
+
+    /// `screenshot-vault-card-YYYY-MM-DD-NN.{md,json}` with fixed-width `NN`
+    /// assigned in selection order (C-EXPORT-12/18). The card text, title,
+    /// kind, app label, UUID, and asset ID never contribute to the name.
+    static func batchFilename(
+        for format: CardExportFormat,
+        exportedAt: Date,
+        selectionIndex: Int,
+        timeZone: TimeZone = .current
+    ) -> String {
+        filenamePrefix + dayStamp(exportedAt, timeZone: timeZone)
+            + "-" + paddedSelectionIndex(selectionIndex)
+            + "." + format.fileExtension
+    }
+
+    /// Builds every document for one format in memory, in selection order.
+    /// Throws before returning anything on an empty selection, an empty card, a
+    /// one-card selection, or a selection over the cap, so a caller can never
+    /// write a partial batch (C-EXPORT-13/17). A batch is 2…50 by definition;
+    /// X0 owns the single-card route, so N=1 is rejected here as a defensive
+    /// backstop even though the UI already routes it elsewhere. The serializer
+    /// is the same one X0 ships.
+    static func documents(
+        for contents: [CardExportContent],
+        format: CardExportFormat,
+        exportedAt: Date,
+        timeZone: TimeZone = .current
+    ) throws -> [CardExportDocument] {
+        guard !contents.isEmpty else { throw CardExportError.noCards }
+        guard contents.count <= maxBatchCount else {
+            throw CardExportError.tooManyCards(contents.count)
+        }
+        guard !contents.contains(where: { isEmpty($0) }) else {
+            throw CardExportError.emptyCard
+        }
+        guard contents.count >= 2 else { throw CardExportError.singleCard }
+        var documents: [CardExportDocument] = []
+        documents.reserveCapacity(contents.count)
+        for (offset, content) in contents.enumerated() {
+            let text: String
+            switch format {
+            case .markdown:
+                text = markdown(for: content, exportedAt: exportedAt, timeZone: timeZone)
+            case .json:
+                text = try json(for: content, exportedAt: exportedAt, timeZone: timeZone)
+            }
+            documents.append(
+                CardExportDocument(
+                    format: format,
+                    filename: batchFilename(
+                        for: format,
+                        exportedAt: exportedAt,
+                        selectionIndex: offset + 1,
+                        timeZone: timeZone
+                    ),
+                    text: text
+                )
+            )
+        }
+        return documents
+    }
+
+    /// The batch wrapper: the same documents plus the aggregate size the review
+    /// sheet shows. Both builders are pure and memory-only.
+    static func batch(
+        for contents: [CardExportContent],
+        format: CardExportFormat,
+        exportedAt: Date,
+        timeZone: TimeZone = .current
+    ) throws -> CardExportBatch {
+        CardExportBatch(
+            format: format,
+            documents: try documents(
+                for: contents, format: format, exportedAt: exportedAt, timeZone: timeZone
+            )
+        )
+    }
+
+    /// Two digits, no locale: "01"…"50". The only varying part of a batch name.
+    static func paddedSelectionIndex(_ index: Int) -> String {
+        index < 10 ? "0\(index)" : "\(index)"
     }
 
     // MARK: - Markdown (spec §10.1)

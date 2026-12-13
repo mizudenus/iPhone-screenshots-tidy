@@ -3,6 +3,26 @@ import Photos
 import SwiftUI
 import UIKit
 
+/// Cross-thread mirror of "a scan owns the database queue". The detached
+/// re-derivation reads it without hopping to the main actor, and `scanState`'s
+/// observer keeps it in sync. Holds one bool; never any asset data.
+private final class ScanActivity: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+
+    func set(_ active: Bool) {
+        lock.lock()
+        value = active
+        lock.unlock()
+    }
+
+    var isActive: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return value
+    }
+}
+
 @MainActor
 final class AppModel: ObservableObject {
     enum ScanState: Equatable {
@@ -25,7 +45,9 @@ final class AppModel: ObservableObject {
 
     @Published var authorization: PHAuthorizationStatus
     @Published var stats = VaultStats.empty
-    @Published var scanState: ScanState = .idle
+    @Published var scanState: ScanState = .idle {
+        didSet { scanActivity.set(isScanning) }
+    }
     @Published var progress = 0.0
     @Published var processed = 0
     @Published var queueCount = 0
@@ -52,13 +74,21 @@ final class AppModel: ObservableObject {
     /// Set by the one-tap continue on the low-disk warning. Re-armed whenever
     /// free space recovers past the threshold so a new low disk warns again.
     @Published private(set) var diskWarningAcknowledged = false
+    /// Aggregate-only progress of the one-time entity/score re-derivation
+    /// (C-REDERIVE-5): considered / applied / skipped / failed / retries.
+    /// Counts only; never an asset id, text, or per-asset output, and never a
+    /// gate key.
+    @Published private(set) var entityRescoreStats = EntityRescore.Stats()
 
     /// Below this much free space, PhotoKit's iCloud-original fetches fail with
     /// CloudPhotoLibraryErrorDomain:1005 (observed on device at under 1 GB).
-    static let minimumFreeDiskGB = 2
+    /// `nonisolated` so the off-main re-derivation can share the predicate.
+    nonisolated static let minimumFreeDiskGB = 2
 
     private let database: VaultDatabase?
     private let photoLibrary = PhotoLibrary()
+    /// Mirrors `isScanning` for the detached re-derivation task (see `ScanActivity`).
+    private let scanActivity = ScanActivity()
     private let scanLimit = AppModel.intArgument(after: "-scan-limit").flatMap {
         $0 > 0 ? $0 : nil
     } ?? Int.max
@@ -73,6 +103,10 @@ final class AppModel: ObservableObject {
     private var scanTask: Task<Void, Never>?
     private var searchTask: Task<Void, Never>?
     private var searchProgressTask: Task<Void, Never>?
+    /// One-time entity/score re-derivation over already-indexed assets. Runs
+    /// the active (v3) generation on every launch; a completed generation is a
+    /// no-op.
+    private var entityRescoreTask: Task<Void, Never>?
 
     #if DEBUG
     /// Aggregate-only failure classification for the device gate. Fixed buckets;
@@ -168,7 +202,7 @@ final class AppModel: ObservableObject {
     }
     #endif
 
-    private static func intArgument(after flag: String) -> Int? {
+    private nonisolated static func intArgument(after flag: String) -> Int? {
         let args = ProcessInfo.processInfo.arguments
         guard let index = args.firstIndex(of: flag), index + 1 < args.count else {
             return nil
@@ -197,6 +231,7 @@ final class AppModel: ObservableObject {
         }
         updateDiskSpace()
         refresh()
+        startEntityRescore()
 
         #if DEBUG
         // Evidence helper: `-mark-pending <n>` returns the n newest indexed
@@ -226,7 +261,8 @@ final class AppModel: ObservableObject {
 
     /// Free space in whole GB, from the volume's important-usage capacity.
     /// DEBUG `-disk-free-gb <n>` overrides it for UI screenshots only.
-    static func currentFreeDiskGB() -> Int {
+    /// `nonisolated` so the off-main re-derivation can read it (C-REDERIVE-5).
+    nonisolated static func currentFreeDiskGB() -> Int {
         #if DEBUG
         if let override = intArgument(after: "-disk-free-gb"), override >= 0 {
             return override
@@ -241,6 +277,26 @@ final class AppModel: ObservableObject {
         return max(0, Int(bytes / 1_000_000_000))
     }
 
+    /// Free space in bytes from the same important-usage source as
+    /// `currentFreeDiskGB`, without the whole-GB rounding. Used only by the
+    /// one-time re-derivation's byte-level floor (C-REDERIVE-5a). The DEBUG
+    /// `-disk-free-gb <n>` override is honoured in bytes for UI/sim tests only;
+    /// unavailable capacity reads as 0, which pauses the pass.
+    nonisolated static func currentFreeDiskBytes() -> Int64 {
+        #if DEBUG
+        if let override = intArgument(after: "-disk-free-gb"), override >= 0 {
+            return Int64(override) * 1_000_000_000
+        }
+        #endif
+        let home = URL(fileURLWithPath: NSHomeDirectory())
+        guard let values = try? home.resourceValues(
+            forKeys: [.volumeAvailableCapacityForImportantUsageKey]
+        ), let bytes = values.volumeAvailableCapacityForImportantUsage else {
+            return 0
+        }
+        return max(0, bytes)
+    }
+
     func updateDiskSpace() {
         let gigabytes = Self.currentFreeDiskGB()
         freeDiskGB = gigabytes
@@ -252,6 +308,20 @@ final class AppModel: ObservableObject {
 
     var isDiskTight: Bool {
         freeDiskGB < Self.minimumFreeDiskGB
+    }
+
+    /// Capacity predicate for off-main callers (the re-derivation), which may
+    /// not read the main-actor `freeDiskGB` mirror. Mirrors `isDiskTight` and
+    /// honours the DEBUG `-disk-free-gb` override.
+    nonisolated static func diskIsTight() -> Bool {
+        currentFreeDiskGB() < minimumFreeDiskGB
+    }
+
+    /// Capacity predicate for the one-time re-derivation only: its own 512 MB
+    /// byte floor (C-REDERIVE-5a), not the 2 GB PhotoKit/scan floor. Never used
+    /// to justify an image fetch or an index run.
+    nonisolated static func entityRescoreDiskIsTight() -> Bool {
+        EntityRescore.isDiskTight(freeBytes: currentFreeDiskBytes())
     }
 
     /// Drives ScanView's blocking preflight warning.
@@ -274,6 +344,36 @@ final class AppModel: ObservableObject {
         }
         if let freshAssets = try? database.recentAssets(limit: 120) {
             assets = freshAssets
+        }
+    }
+
+    /// Kicks the one-time entity/score re-derivation (EntityRescore) after the
+    /// vault opens, on the active generation's keys (v3 today). Detached at
+    /// utility priority; it pauses while a scan runs and while free space is
+    /// tight (C-REDERIVE-5), so indexing and search keep the database queue.
+    /// Aggregate counts are published as each batch lands. A kill mid-pass
+    /// resumes from the stored cursor and retry list on the next launch and the
+    /// pass is idempotent, so this is started unconditionally at launch. The
+    /// completed v2 keys are left in `meta` untouched.
+    private func startEntityRescore() {
+        guard let database else { return }
+        let scanActivity = self.scanActivity
+        entityRescoreTask = Task.detached(priority: .utility) { [weak self] in
+            guard let self else { return }
+            let publish: @Sendable (EntityRescore.Stats) -> Void = { stats in
+                Task { @MainActor in
+                    self.entityRescoreStats = stats
+                }
+            }
+            let stats = await EntityRescore.runAll(
+                database: database,
+                shouldPause: { scanActivity.isActive },
+                isDiskTight: { AppModel.entityRescoreDiskIsTight() },
+                onProgress: publish
+            )
+            await MainActor.run {
+                self.entityRescoreStats = stats
+            }
         }
     }
 
@@ -503,6 +603,18 @@ final class AppModel: ObservableObject {
     func cards(assetID: String) -> [CaptureCard] {
         guard let database else { return [] }
         return (try? database.cards(assetID: assetID)) ?? []
+    }
+
+    /// Every saved card, newest first, for the Cards screen (X1). A high bound
+    /// keeps this one query; cards are small and the screen scrolls the result.
+    /// Queried off the main actor so opening Cards never blocks the UI.
+    nonisolated static let recentCardsLimit = 5_000
+
+    func recentCards() async -> [CaptureCard]? {
+        guard let database else { return nil }
+        return await Task.detached(priority: .userInitiated) {
+            try? database.recentCards(limit: AppModel.recentCardsLimit)
+        }.value
     }
 
     func card(id: String) -> CaptureCard? {
