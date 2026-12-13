@@ -498,8 +498,33 @@ enum CleanupSelectAll {
         alreadySelected: Set<String>,
         page: (CleanupPageCursor?) async -> CleanupPage?
     ) async -> Plan {
+        guard filter != .noContent else { return Plan() }
+        return await walk(
+            exactFilterCount: exactFilterCount,
+            room: room,
+            alreadySelected: alreadySelected,
+            scope: { filter.matches($0) },
+            page: page
+        )
+    }
+
+    /// Same bounded walk over an arbitrary in-memory scope. R2 uses it for the
+    /// Review tag chips (which are decisions, not cleanup filters); the cleanup
+    /// wrapper above keeps the shipped filter behaviour byte-identical.
+    ///
+    /// Guarantees are unchanged: the cap bounds the result, the page budget
+    /// (`ceil(count / pageSize) + 1`, hard-capped at `maxPages`) bounds the
+    /// reads, a cursor that does not advance is a stall rather than a loop, a
+    /// failed page read is surfaced as `.failed`, and Kept tiles are never
+    /// bulk-selected.
+    static func walk(
+        exactFilterCount: Int,
+        room: Int,
+        alreadySelected: Set<String>,
+        scope: (CleanupCandidate) -> Bool,
+        page: (CleanupPageCursor?) async -> CleanupPage?
+    ) async -> Plan {
         var plan = Plan()
-        guard filter != .noContent else { return plan }
         guard room > 0 else {
             plan.stop = .cap
             return plan
@@ -524,10 +549,16 @@ enum CleanupSelectAll {
                 guard plan.candidates.count < room else { break }
                 guard !seen.contains(candidate.assetID),
                       candidate.hasContent,
-                      filter.matches(candidate),
+                      scope(candidate),
                       !candidate.isKept else { continue }
                 seen.insert(candidate.assetID)
                 plan.candidates.append(candidate)
+            }
+            // A page that filled the cap proves the cap, even when it was the
+            // last page; it is not evidence that the scope is exhausted.
+            if plan.candidates.count >= room {
+                plan.stop = .cap
+                return plan
             }
             guard loaded.hasMore else {
                 plan.stop = .exhausted

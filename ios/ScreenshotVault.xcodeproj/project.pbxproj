@@ -34,6 +34,7 @@
 		A754974ADC61847122F00BAA /* CardExportSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED5D754F4126D3AB1B53EFDE /* CardExportSheet.swift */; };
 		B2DB8FEEFA37A80D5218410E /* SourceAppLabel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 487B3118878AF16DF43F4E98 /* SourceAppLabel.swift */; };
 		B4DDD00868488552624E8AC4 /* VisionOCR.swift in Sources */ = {isa = PBXBuildFile; fileRef = 43630CFA83068AAB32D9B919 /* VisionOCR.swift */; };
+		C4BA57C770876B5244EB1902 /* ReviewTags.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5D983F4A90DD4B26824ECF34 /* ReviewTags.swift */; };
 		C5D98FB99DC26D0587EB7837 /* DuolingoGateUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 83AC3B80708055CE67CCE850 /* DuolingoGateUITests.swift */; };
 		D53D2309DCD24722AB007EE4 /* AssetThumbnail.swift in Sources */ = {isa = PBXBuildFile; fileRef = 510E8120404112AB2A2A5CE6 /* AssetThumbnail.swift */; };
 		E42161B4878C1FA2E5465345 /* SourceAppBadge.swift in Sources */ = {isa = PBXBuildFile; fileRef = A823D5B014FB8C257BC9481D /* SourceAppBadge.swift */; };
@@ -74,6 +75,7 @@
 		5573DA3B2028F4E9E77BD768 /* CardExport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CardExport.swift; sourceTree = "<group>"; };
 		56C4B5D196818F5847836C95 /* Card.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Card.swift; sourceTree = "<group>"; };
 		5ACDAD2E76EDDEDCE155B3E3 /* VaultDatabase.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VaultDatabase.swift; sourceTree = "<group>"; };
+		5D983F4A90DD4B26824ECF34 /* ReviewTags.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewTags.swift; sourceTree = "<group>"; };
 		6D89C25AFC7A45F5FAE7D3E9 /* Vision.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Vision.framework; path = System/Library/Frameworks/Vision.framework; sourceTree = SDKROOT; };
 		74520D340D9EAEBA1D734E1E /* LibraryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryView.swift; sourceTree = "<group>"; };
 		83AC3B80708055CE67CCE850 /* DuolingoGateUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DuolingoGateUITests.swift; sourceTree = "<group>"; };
@@ -131,6 +133,7 @@
 				945B0CC22114E2F810B37A2E /* EntityRescore.swift */,
 				D43329129BDCEBB1668BB5C7 /* Models.swift */,
 				E70AAE9CB0DB25214535CD1D /* Review.swift */,
+				5D983F4A90DD4B26824ECF34 /* ReviewTags.swift */,
 				FEE4E3930036B79FC07F51FF /* SourceAppHeuristic.swift */,
 				487B3118878AF16DF43F4E98 /* SourceAppLabel.swift */,
 				3D8A4A396F9A9D48521C3E7B /* UsefulnessScorer.swift */,
@@ -331,6 +334,7 @@
 				121B6F31D97C414A6574196B /* PhotoLibrary.swift in Sources */,
 				088CBDF60024E5F36B39C467 /* Review.swift in Sources */,
 				5914FD7183024B10EDE39929 /* ReviewItemView.swift in Sources */,
+				C4BA57C770876B5244EB1902 /* ReviewTags.swift in Sources */,
 				2C99C5C7981EFC69B7E77E2E /* ReviewView.swift in Sources */,
 				FD5BFF9EFA01824B1A467BFD /* RootView.swift in Sources */,
 				FDEE12160C82C6F9D67F2755 /* ScanView.swift in Sources */,

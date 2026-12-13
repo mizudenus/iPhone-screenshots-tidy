@@ -12,12 +12,19 @@ struct CleanupView: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.openURL) private var openURL
+    @Environment(\.dismiss) private var dismiss
 
     #if DEBUG
     /// UI-evidence fixture: synthetic candidates and cards only, no PhotoKit
     /// read, no real OCR, no vault row. Inert in Release.
     var preview: CleanupPreview? = nil
     #endif
+
+    /// R2 (F6.15): Review seeds the flow with exactly those selected
+    /// identifiers and opens text review directly. Nil keeps the R1 grid entry.
+    /// The seed is a list of internal identifiers only — no content, no
+    /// decision, and nothing persisted.
+    var seededIDs: [String]? = nil
 
     private enum Phase: Equatable {
         case loading
@@ -66,6 +73,13 @@ struct CleanupView: View {
     @State private var loadGeneration = 0
     @State private var previewApplied = false
     @State private var didAutoConfirm = false
+    @State private var seededApplied = false
+
+    /// True when Review pushed this flow with an explicit selection.
+    private var isSeeded: Bool {
+        if let seededIDs { return !seededIDs.isEmpty }
+        return false
+    }
 
     var body: some View {
         Group {
@@ -1252,9 +1266,22 @@ struct CleanupView: View {
             previous: previous,
             next: prepared
         )
-        let known = candidates + previewCandidates
-        let retryCandidates = stayed.compactMap { id in
-            known.first(where: { $0.assetID == id })
+        let retryCandidates: [CleanupCandidate]
+        if usesPreviewFixtures {
+            let known = candidates + previewCandidates
+            retryCandidates = stayed.compactMap { id in
+                known.first(where: { $0.assetID == id })
+            }
+        } else {
+            // Load the stayed items' live candidates so the acknowledgements
+            // bind to real items, including in the Review-seeded flow.
+            var loaded: [CleanupCandidate] = []
+            for id in stayed {
+                if let candidate = await model.loadCleanupCandidate(assetID: id) {
+                    loaded.append(candidate)
+                }
+            }
+            retryCandidates = loaded
         }
         selection.replaceSelection(retryCandidates, acknowledged: keptAcks)
         batch = prepared
@@ -1291,6 +1318,12 @@ struct CleanupView: View {
             phase = .ready
             return
         }
+        if isSeeded {
+            // Done after a Review-seeded run returns to Review; there is no
+            // grid behind this flow to go back to.
+            dismiss()
+            return
+        }
         phase = .loading
         await load()
     }
@@ -1316,6 +1349,32 @@ struct CleanupView: View {
         }
         phase = .loading
         await loadFirstPage()
+        await applySeedIfNeeded()
+    }
+
+    /// R2: hydrate exactly the identifiers Review selected from live
+    /// candidates, then open text review. A missing or zero-content identifier
+    /// is never silently dropped: the existing list-changed notice is shown and
+    /// no batch opens.
+    private func applySeedIfNeeded() async {
+        guard let seededIDs, !seededIDs.isEmpty, !seededApplied else { return }
+        seededApplied = true
+        var loaded: [CleanupCandidate] = []
+        for id in seededIDs {
+            guard let candidate = await model.loadCleanupCandidate(assetID: id),
+                  candidate.hasContent else {
+                showNotice(CleanupCopy.listChangedNotice)
+                return
+            }
+            loaded.append(candidate)
+        }
+        guard loaded.count == seededIDs.count else {
+            showNotice(CleanupCopy.listChangedNotice)
+            return
+        }
+        selection.replaceSelection(loaded)
+        selectMode = true
+        await openReview()
     }
 
     private func loadFirstPage() async {
