@@ -176,9 +176,16 @@ Duolingo case), so this app owns its OCR and its own full-text index.
   Merge stays blocked until C4-9/C4-10 close and Sentinel re-reviews. Nova's C4-5 ruling
   (§8 ruling 14, `89e6ca5`, merged `74505b8`) fixes the footer and index-failure copy to
   the exact approved Recently Deleted sentence and keeps `unverified` as status copy.
-  Vera owns the pre-device C0 latency gate on a synthetic 14,979-row vault (provisional
-  budget p95 ≤ 500 ms, p50 ≤ 250 ms). No PhotoKit deletion has been run; any device
-  deletion still needs explicit user approval on a synthetic library.
+  Iris closed C4-9/C4-10 at `6ecdaff` (tolerant per-card decode so one damaged card can
+  never fail the C0 read or justify deletion; `@MainActor` orchestrator with async,
+  detached row removal; harness 895/895). Sentinel's closure review
+  (`reports/governance/phase4-c4-9-c4-10-closure-2026-12-14.md`, `cd2103e`) is
+  **APPROVED** — no new conditions — and Phase 4 merged at `1c90ee3`. Vera owns the
+  pre-device C0 latency gate on a synthetic 14,979-row vault (ratified p95 ≤ 500 ms,
+  p50 ≤ 250 ms; realistic profile gates, dense is diagnostic; harness at
+  `benchmarks/cleanup_latency/`) plus the D1–D8 runtime evidence. No PhotoKit deletion
+  has been run; any device deletion still needs explicit user approval on a synthetic
+  library.
 
 ## Team roster
 

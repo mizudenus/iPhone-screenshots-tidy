@@ -1305,3 +1305,20 @@ locally; it outputs a report without uploading anything.
   p95 309.4 ms (PASS, 6% p50 headroom). No LIMIT rewrite is required before device use
   unless the merged-main rerun exceeds the budget; device numbers stay unmeasured until
   the approved synthetic-library run.
+
+### 2026-12-14 — Phase 4 reviewed deletion MERGED (`1c90ee3`)
+
+- Sentinel's closure review (`reports/governance/phase4-c4-9-c4-10-closure-2026-12-14.md`,
+  merged `67920b2`) is **APPROVED** for `6ecdaff` — C4-9 (tolerant per-card decode:
+  a damaged card is content-free, never an abort and never eligibility) and C4-10
+  (`@MainActor` orchestrator, async `removeRows` on a detached task; strict-concurrency
+  warning gone) closed; C4-1…C4-8 regression-checked intact. Sentinel independently
+  reran the harness (895/895) and Debug+Release builds.
+- `agent/iris` merged at `1c90ee3`; merged-main harness re-run by Atlas: 895/895 PASS.
+  The Cleanup flow is the app's only `performChanges` site and remains spec- and
+  code-scope conformant; no PhotoKit deletion has been run anywhere.
+- Remaining Phase 4 evidence: Vera's formal C0 rerun on merged main with Echo's hardened
+  benchmark (oracle teeth, iteration floor, realistic-only exit, db-path safety), the
+  D1–D8 aggregate checks, and the sim gate. Device deletion is deferred behind explicit
+  user approval on a synthetic library; tap/VoiceOver/Dynamic Type/Recently Deleted
+  placement stay human/NOT INSPECTABLE.
