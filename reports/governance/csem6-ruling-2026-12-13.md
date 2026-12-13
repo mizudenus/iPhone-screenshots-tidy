@@ -43,3 +43,7 @@ The proof is **NOT INSPECTABLE on iOS**: the model is absent in the tested simul
 No production code, index, toggle, migration, or UI may be added for workstream B. No device mutation or signing use is authorized. No threshold is lowered. Workstream B resumes only under a new scoped brief and a valid proof.
 
 Next owner: Atlas (record), Nova (§4.1/4.3/4.2 amendments), Echo (R4 fixture; model/language/storage re-evaluation).
+
+## Closure addendum (2026-12-13)
+
+Condition 4 (filter) and condition 5 (storage) closed. Echo's `7e422bd`/`dc895c6` expands the self-test 5→9 fixtures: `83%`-only and clock-only lines drop as R2 chrome; a 1-char line drops under R4; a 2-char line survives; attribution pins the owning rule; R4 is semantic-index-only. Self-test: 9/9 OK. Nova's `8b252e7`/`3c5d235` amends §4: PARKED; R1–R7 with R4 as the sole addition; NLEmbedding not accepted; 20 MB is a pilot total (one language at a time; hard fail/feature-off; Float16; Int8 after C-SEM-9; revision rebuild; C-SEM-3 parity); S3-3 11/20, 12/20 unchanged. Atlas's `eaad468`/`d40850d` clarify R2 ownership and total-budget wording. No `ios/` change; harness/gates untouched. No PII or vector values. B remains parked; no production or device work.
