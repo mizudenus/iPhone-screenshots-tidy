@@ -41,14 +41,22 @@ struct RescoreApplyResult: Equatable {
     var failedIDs: [String] = []
 }
 
-/// One-time v2 re-derivation of stored entities and usefulness scores.
+/// One-time re-derivation of stored entities and usefulness scores.
 ///
 /// The Phase 2 Stage A extractor stored times of day as dates and bare digit
 /// runs as phones, and assets indexed before it have no score at all. Their
 /// `asset_entity` rows and `usefulness_score` values therefore disagree with
 /// the corrected rules in `EntityExtractor`/`UsefulnessScorer`. This pass
 /// rebuilds both from the stored OCR lines for every indexed asset, then
-/// records `entities_rescored_v2` in `meta` so it runs once per vault.
+/// records its generation's done marker in `meta` so it runs once per vault
+/// and generation.
+///
+/// Generation `v2` corrected the validators. Generation `v3` corrects candidate
+/// *generation* (reference regexes instead of detector spans, per
+/// `benchmarks/usefulness/ENTITY-RESIDUALS-2026-12-13.md`), which makes every
+/// row the v2 pass wrote stale again, so it runs its own pass over the same
+/// vault. The v2 done/cursor/retry keys stay in `meta` untouched: v3 reads and
+/// writes only its own keys, and a v2 done marker never short-circuits v3.
 ///
 /// Pure with respect to the outside world: it reads only `ocr_line` rows in the
 /// vault, never an image, the network, or the clock (the score has no clock
@@ -59,14 +67,37 @@ struct RescoreApplyResult: Equatable {
 /// guarded, so re-running a batch is a no-op. No screenshot is deleted or
 /// changed by a score; the band is only a queue position.
 enum EntityRescore {
-    /// Set once every indexed asset has been re-derived and every bounded
-    /// retry has been settled.
-    static let doneKey = "entities_rescored_v2"
-    /// Last asset id written, so a killed pass resumes instead of restarting.
-    static let cursorKey = "entities_rescored_v2_cursor"
-    /// Constraint-failed assets wait here (id → failed write attempts) until a
-    /// sweep retries them. Local ids only; never shown, logged, or reported.
-    static let retryKey = "entities_rescored_v2_retry"
+    /// The three `meta` keys one generation of this pass owns.
+    struct Keys: Equatable {
+        /// Set once every indexed asset has been re-derived and every bounded
+        /// retry has been settled.
+        let done: String
+        /// Last asset id written, so a killed pass resumes instead of restarting.
+        let cursor: String
+        /// Constraint-failed assets wait here (id → failed write attempts) until
+        /// a sweep retries them. Local ids only; never shown, logged, or reported.
+        let retry: String
+    }
+
+    /// Generation 2 (validators). Kept readable and never reset, rewritten, or
+    /// deleted: it is the record of the first pass.
+    static let v2Keys = Keys(
+        done: "entities_rescored_v2",
+        cursor: "entities_rescored_v2_cursor",
+        retry: "entities_rescored_v2_retry"
+    )
+
+    /// Generation 3 (candidate generation). Same envelope, fresh keys, so a
+    /// completed v2 pass does not hide the stale rows it left behind.
+    static let v3Keys = Keys(
+        done: "entities_rescored_v3",
+        cursor: "entities_rescored_v3_cursor",
+        retry: "entities_rescored_v3_retry"
+    )
+
+    /// The generation production runs: indexing and re-indexing now write v3
+    /// entities, so v3 is the pass that brings older rows into line.
+    static let activeKeys = v3Keys
     /// Assets per write transaction. Well under the 200-asset ceiling.
     static let batchLimit = 50
     /// A constraint-failed asset gets at most this many write attempts; the
@@ -120,30 +151,33 @@ enum EntityRescore {
     /// usefulness score from their stored lines, and write both in one
     /// transaction. Records the done marker once the forward selection drains
     /// and the bounded retry sweep is settled. Constraint-failed assets are
-    /// remembered in `retryKey` and swept once the selection drains, so the
-    /// cursor never hides one permanently.
+    /// remembered in the generation's retry key and swept once the selection
+    /// drains, so the cursor never hides one permanently.
     static func runBatch(
         database: VaultDatabase,
-        limit: Int = EntityRescore.batchLimit
+        limit: Int = EntityRescore.batchLimit,
+        keys: Keys = EntityRescore.activeKeys
     ) throws -> BatchResult {
-        try advance(database: database, limit: limit, prepare: rescore)
+        try advance(database: database, limit: limit, keys: keys, prepare: rescore)
     }
 
     /// The batch driver with an injectable update builder. Production always
     /// goes through `runBatch` (identity `rescore`); the harness uses the seam
-    /// to force a constraint and prove the retry bookkeeping. `limit` bounds
-    /// both halves: the forward selection and the retry sweep, so one
-    /// invocation never writes more than one batch.
+    /// to force a constraint and prove the retry bookkeeping, and passes an
+    /// explicit `keys` generation to prove v2 and v3 never share a marker.
+    /// `limit` bounds both halves: the forward selection and the retry sweep, so
+    /// one invocation never writes more than one batch.
     static func advance(
         database: VaultDatabase,
         limit: Int = EntityRescore.batchLimit,
+        keys: Keys = EntityRescore.activeKeys,
         prepare: (RescoreInput) -> RescoreUpdate
     ) throws -> BatchResult {
-        let ids = try database.entityRescoreCandidates(limit: limit)
+        let ids = try database.entityRescoreCandidates(keys: keys, limit: limit)
         if !ids.isEmpty {
-            return try forward(database: database, ids: ids, prepare: prepare)
+            return try forward(database: database, ids: ids, keys: keys, prepare: prepare)
         }
-        return try sweep(database: database, limit: limit, prepare: prepare)
+        return try sweep(database: database, limit: limit, keys: keys, prepare: prepare)
     }
 
     /// Forward selection: every selected id moves the cursor past itself. The
@@ -156,6 +190,7 @@ enum EntityRescore {
     private static func forward(
         database: VaultDatabase,
         ids: [String],
+        keys: Keys,
         prepare: (RescoreInput) -> RescoreUpdate
     ) throws -> BatchResult {
         var updates: [RescoreUpdate] = []
@@ -172,15 +207,15 @@ enum EntityRescore {
         }
 
         let result = try database.applyRescore(updates)
-        var retry = try loadRetry(database)
+        var retry = try loadRetry(database, keys)
         for id in result.failedIDs {
             retry[id] = (retry[id] ?? 0) + 1
         }
         // Persist the retry list first. If this throws, the cursor stays put
         // and the batch is re-run on the next launch (C-REDERIVE-3/5).
-        try saveRetry(database, retry)
+        try saveRetry(database, keys, retry)
         if let last = ids.last {
-            try database.setMetaValue(cursorKey, last)
+            try database.setMetaValue(keys.cursor, last)
         }
         return BatchResult(
             selected: ids.count,
@@ -202,11 +237,12 @@ enum EntityRescore {
     private static func sweep(
         database: VaultDatabase,
         limit: Int,
+        keys: Keys,
         prepare: (RescoreInput) -> RescoreUpdate
     ) throws -> BatchResult {
-        var retry = try loadRetry(database)
+        var retry = try loadRetry(database, keys)
         guard !retry.isEmpty else {
-            try database.setMetaValue(doneKey, "1")
+            try database.setMetaValue(keys.done, "1")
             return BatchResult(finished: true)
         }
 
@@ -243,10 +279,10 @@ enum EntityRescore {
             }
         }
 
-        try saveRetry(database, retry)
+        try saveRetry(database, keys, retry)
         let finished = retry.isEmpty
         if finished {
-            try database.setMetaValue(doneKey, "1")
+            try database.setMetaValue(keys.done, "1")
         }
         return BatchResult(
             selected: 0,
@@ -260,8 +296,11 @@ enum EntityRescore {
 
     /// The retry list is internal JSON; a malformed value is an error rather
     /// than a silent skip so a broken pass cannot mark itself done.
-    private static func loadRetry(_ database: VaultDatabase) throws -> [String: Int] {
-        guard let raw = try database.metaValue(retryKey) else { return [:] }
+    private static func loadRetry(
+        _ database: VaultDatabase,
+        _ keys: Keys
+    ) throws -> [String: Int] {
+        guard let raw = try database.metaValue(keys.retry) else { return [:] }
         guard let data = raw.data(using: .utf8),
               let decoded = try? JSONDecoder().decode([String: Int].self, from: data) else {
             throw DatabaseError(message: "The re-derivation retry list is unreadable.")
@@ -269,14 +308,18 @@ enum EntityRescore {
         return decoded
     }
 
-    private static func saveRetry(_ database: VaultDatabase, _ retry: [String: Int]) throws {
+    private static func saveRetry(
+        _ database: VaultDatabase,
+        _ keys: Keys,
+        _ retry: [String: Int]
+    ) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         guard let data = try? encoder.encode(retry),
               let raw = String(data: data, encoding: .utf8) else {
             throw DatabaseError(message: "The re-derivation retry list could not be stored.")
         }
-        try database.setMetaValue(retryKey, raw)
+        try database.setMetaValue(keys.retry, raw)
     }
 
     /// Rebuilds entities and the score for one stored asset. The pairing is the
@@ -306,9 +349,12 @@ enum EntityRescore {
     /// cancellation with the cursor and retry list left for the next launch.
     /// `onProgress` receives aggregate-only counts after every batch. A
     /// database error ends this run but is counted in `failed`; the next launch
-    /// resumes from the stored cursor. Nothing per-asset is ever logged.
+    /// resumes from the stored cursor. Only the passed generation's keys are
+    /// read or written, so running v3 never resets the v2 record. Nothing
+    /// per-asset is ever logged.
     static func runAll(
         database: VaultDatabase,
+        keys: Keys = EntityRescore.activeKeys,
         shouldPause: @escaping @Sendable () async -> Bool = { false },
         isDiskTight: @escaping @Sendable () async -> Bool = { false },
         onProgress: @escaping @Sendable (Stats) -> Void = { _ in }
@@ -325,7 +371,7 @@ enum EntityRescore {
             }
             let batch: BatchResult
             do {
-                batch = try runBatch(database: database)
+                batch = try runBatch(database: database, keys: keys)
             } catch {
                 // Count the failed batch (aggregate only) and let the stored
                 // cursor resume on the next launch. No error text is logged.
