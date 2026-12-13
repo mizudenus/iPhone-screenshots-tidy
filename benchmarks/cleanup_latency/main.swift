@@ -1,30 +1,48 @@
 // R2 Review-surface latency benchmark (Phase 4 reviewed deletion, R2 tag chips).
 //
-// R2 made Review the tag-grouped selection surface. This harness measures the
-// two reads the R2 Review tab actually awaits, and keeps the R1 cleanup pair as
-// a labelled secondary sample:
+// The R2 conformance fix (main 8866bbc, agent/iris 84ba526) moved the Review
+// screen off the `reviewRows(5_000)` + `decisionCounts()` snapshot: the shipped
+// Review tab is the paged C0 grid and its first paint is the concurrent
+// counts + default-chip page pair. This harness now measures that pair, plus
+// the Select All walk, and keeps the retired snapshot pair and the R1 cleanup
+// pair as labelled secondary samples.
 //
-//   1. Review first paint (gated). `ReviewView.start()` -> `AppModel.loadReview()`
-//      (`AppModel.swift`, one detached task, rows then counts):
+//   1. Review first paint (GATED). `ReviewView.loadFirstPage()`
+//      (`ios/ScreenshotVault/Features/ReviewView.swift:734-768`, pair at
+//      :741-744) issues exactly this concurrent pair, through the AppModel
+//      detached loaders (`ios/ScreenshotVault/App/AppModel.swift:517-535`):
+//
+//        async let countsResult = model.loadReviewSelectionCounts()      // VaultDatabase.swift:1304
+//        async let pageResult   = model.loadReviewChipPage(chip: chip, after: nil)
+//                                                                         // VaultDatabase.swift:1379, limit Cleanup.pageSize (200)
+//
+//      `reviewSelectionCounts()` is the chip counts and the caption N; the page
+//      is the default chip's (Unreviewed) first 200 tiles. The screen waits for
+//      both before it can render, so the pair is gated.
+//
+//   2. Select mode + Select All walk (GATED). `ReviewView.selectAll()`
+//      (`ReviewView.swift:950-1019`, walk call at :996-1003) keeps the exact
+//      counts it already holds and then runs `CleanupSelectAll.walk`
+//      (`ios/ScreenshotVault/Data/Cleanup.swift:520-574`) over the active chip,
+//      reading pages through `AppModel.loadReviewChipPage` ->
+//      `VaultDatabase.reviewChipPage(chip:after:limit:)` from `nil` until the
+//      50-cap or exhaustion. The gated shape is one counts read, one default-chip
+//      first page, and the real `CleanupSelectAll.walk` to the cap with the
+//      shipped page reader. It is distinct from first paint because the walk
+//      re-reads page 1 and pays the per-page decode again.
+//
+//   3. Retired first-paint snapshot pair (secondary, never gates).
+//      `AppModel.loadReview()` (`AppModel.swift:487-508`):
 //
 //        let rows   = try database.reviewRows(limit: AppModel.reviewRowsLimit)  // 5,000
 //        let counts = try database.decisionCounts()
 //
-//      `decisionCounts()` is what the five chip labels show
-//      (`ReviewChipCounts(queue:)`); the chip *pages* are not fetched on first
-//      paint -- `ReviewChipFiltering.ordered` filters the in-memory snapshot by
-//      chip. The pair is awaited before the list can render, so it is gated.
+//      Background `loadReview()` calls still use it, but the Review screen's
+//      first paint no longer does. Kept for cross-wave comparability.
 //
-//   2. Select mode + Select All (gated). `ReviewView.loadSelectionCounts()`
-//      runs `VaultDatabase.reviewSelectionCounts()` (the five exact reviewable
-//      counts) and `CleanupSelectAll.walk` pages the active chip through
-//      `AppModel.loadReviewChipPage` -> `VaultDatabase.reviewChipPage(chip:after:limit:)`.
-//      The gated shape is one counts call plus the first page of the default
-//      chip (Unreviewed) at `Cleanup.pageSize` (200), both on detached tasks.
-//
-//   3. R1 cleanup pair (secondary, never gates). `cleanupCounts()` +
-//      `cleanupPage(.all, nil, 200)`, the pair the R1 grid awaited. Kept so the
-//      R1 numbers stay comparable across waves; the UI no longer uses it.
+//   4. R1 cleanup pair (secondary, never gates). `cleanupCounts()` +
+//      `cleanupPage(.all, nil, 200)`, the pair the R1 grid awaited. The Cleanup
+//      screen still issues it; the Review tab does not.
 //
 // Compiles the production files unchanged; every asset, OCR line, decision,
 // card, and score is generated deterministically in process. Nothing reads
@@ -53,15 +71,16 @@
 //     expected `decisionCounts` (all indexed rows), the expected
 //     `ReviewSelectionCounts` (five content-filtered counts), every chip's
 //     expected row list, the expected `reviewRows(limit:)` snapshot, the R1
-//     cleanup counts, and the exact expected page order are derived from that
-//     plan alone -- no query text is reused -- and the measured output is
-//     compared against them.
+//     cleanup counts, the exact expected page order, and the expected Select All
+//     walk (candidate order, stop reason, page count) are derived from that plan
+//     alone -- no query text is reused -- and the measured output is compared
+//     against them.
 //   * Negative probe classes stay in the plan so the checks cannot be vacuous:
 //     zero-content indexed rows (absent from every chip and from the reviewable
 //     counts, yet present in `decisionCounts` when tagged), card-only rows, and
 //     content-bearing rows with a NULL score (must be included: R1/R2 do not
 //     gate on score).
-//   * One cold first-paint pair and one cold select pair are timed once and
+//   * One cold first-paint pair and one cold select walk are timed once and
 //     printed as single samples. Every chip is walked to exhaustion once, in
 //     shipped order, proving the keyset contract over the whole population.
 //   * 3 warm-up pairs, then `iterations` measured pairs of each gated shape.
@@ -69,10 +88,10 @@
 //     take. Single-query samples of each component are measured separately.
 //   * Nearest-rank p50/p95/p99, max, and mean on sorted samples.
 //   * Only the `realistic` profile gates the exit status: first-paint pair and
-//     select pair p50 <= 250 ms, p95 <= 500 ms, page size still 200, the pinned
-//     review snapshot limit still 5,000, the default chip still Unreviewed, and
-//     every oracle check PASS. Fewer than 20 iterations refuses to run: a
-//     zero-sample run must never report a PASS.
+//     select walk p50 <= 250 ms, p95 <= 500 ms, page size still 200, the pinned
+//     review snapshot limit still 5,000, the default chip still Unreviewed, the
+//     Select All cap still 50, and every oracle check PASS. Fewer than 20
+//     iterations refuses to run: a zero-sample run must never report a PASS.
 //
 // Fidelity limits, stated so nobody over-reads the numbers
 //   * macOS host, not iPhone hardware. The vault is also only ~40k OCR lines
@@ -82,9 +101,12 @@
 //   * The vault is written and read in one process with SQLite's default WAL
 //     auto-checkpoint, so pages are hot. Cold start is represented only by the
 //     single cold samples, not by the measured percentiles.
-//   * `reviewRows` decodes the whole `card` table (the C4-9 tolerant path) once
-//     per call, so the first-paint pair carries a cost that scales with the
-//     number of cards, not with the 5,000-row limit alone.
+//   * The gated shapes stop at the first chip page. A Select All that has to
+//     page past the first 200 tiles is bounded by `CleanupSelectAll.walk`'s own
+//     page budget but its later pages are not separately gated here.
+//   * The retired snapshot pair still decodes the whole `card` table (the C4-9
+//     tolerant path) once per call, so its secondary number scales with card
+//     count, not with the 5,000-row limit alone.
 //   * Only well-formed rows are written through the production API: `saveOCR`
 //     drops whitespace-only lines and `createCard` rejects empty content, so
 //     the SQL/Swift whitespace-parity and damaged-card paths are pinned by
@@ -109,10 +131,14 @@ let gateP95Ms = 500.0
 
 /// Production page size this benchmark must exercise (`Cleanup.pageSize`).
 let expectedPageSize = 200
+/// Production Select All cap (`Cleanup.maxSelectionCount`). The gated walk must
+/// stop at it, so a silent cap change cannot look like a pass.
+let expectedSelectAllCap = 50
 /// Production review snapshot limit (`AppModel.reviewRowsLimit`). AppModel is a
 /// SwiftUI/PhotoKit file and cannot be linked here, so the constant is pinned:
 /// a change there must change this harness (the check fails loudly if the
-/// measured snapshot length no longer matches the plan).
+/// measured snapshot length no longer matches the plan). The pair itself is a
+/// secondary diagnostic now; the Review screen's first paint no longer reads it.
 let expectedReviewRowsLimit = 5_000
 
 /// The chip Select All pages (`ReviewChip.default` == `.unreviewed`).
@@ -358,6 +384,57 @@ func expectedOracle(plans: [AssetPlan]) -> Oracle {
     return oracle
 }
 
+/// Expected result of `CleanupSelectAll.walk` over one chip, derived from the
+/// plan's ordered population alone: candidate order, stop reason, and pages
+/// read. Simulates the shipped walk contract (read `pageSize` consecutive
+/// eligible tiles, skip already-selected and Kept tiles, stop at the cap, at
+/// exhaustion, or at the defensive page budget) rather than restating a query.
+struct SelectWalkExpectation {
+    var ids: [String] = []
+    var stop: CleanupSelectAll.Stop = .exhausted
+    var pages = 0
+}
+
+func expectedSelectWalk(
+    orderedIDs: [String],
+    plans: [AssetPlan],
+    outcomeIndex: [String: Int],
+    room: Int,
+    pageSize: Int,
+    maxPages: Int
+) -> SelectWalkExpectation {
+    var result = SelectWalkExpectation()
+    guard room > 0 else {
+        result.stop = .cap
+        return result
+    }
+    var offset = 0
+    while result.ids.count < room && result.pages < maxPages {
+        result.pages += 1
+        let end = min(offset + pageSize, orderedIDs.count)
+        guard offset < end else {
+            result.stop = .exhausted
+            return result
+        }
+        for id in orderedIDs[offset..<end] {
+            guard result.ids.count < room else { break }
+            guard let index = outcomeIndex[id], plans[index].decision != .keep else { continue }
+            result.ids.append(id)
+        }
+        offset = end
+        if result.ids.count >= room {
+            result.stop = .cap
+            return result
+        }
+        if offset >= orderedIDs.count {
+            result.stop = .exhausted
+            return result
+        }
+    }
+    result.stop = result.ids.count >= room ? .cap : .stalled
+    return result
+}
+
 func planGridCounts(_ oracle: Oracle) -> CleanupGridCounts {
     var counts = CleanupGridCounts()
     counts.indexed = oracle.indexed
@@ -442,9 +519,60 @@ func fileSize(_ path: String) -> Int64 {
 
 // MARK: - Measurement helpers
 
-/// The exact wall time of `AppModel.loadReview`: one detached task that reads
-/// the review snapshot and then the decision counts (chip labels).
+/// The exact wall time of `ReviewView.loadFirstPage()` (ReviewView.swift:741-744):
+/// one concurrent counts read and one default-chip first page, both hopping the
+/// database serial queue through AppModel's detached loaders. This is the
+/// shipped Review first paint.
 func measureReviewFirstPaint(
+    _ db: VaultDatabase, chip: ReviewChip, limit: Int
+) async throws -> (counts: ReviewSelectionCounts, page: CleanupPage, ms: Double) {
+    let start = DispatchTime.now().uptimeNanoseconds
+    async let countsResult = Task.detached(priority: .userInitiated) {
+        try db.reviewSelectionCounts()
+    }
+    async let pageResult = Task.detached(priority: .userInitiated) {
+        try db.reviewChipPage(chip: chip, after: nil, limit: limit)
+    }
+    let counts = try await countsResult.value
+    let page = try await pageResult.value
+    let end = DispatchTime.now().uptimeNanoseconds
+    return (counts, page, Double(end - start) / 1_000_000.0)
+}
+
+/// The R2 Select All walk: the exact counts, one default-chip first page, then
+/// the shipped `CleanupSelectAll.walk` (Cleanup.swift:520-574) through the same
+/// per-page reader `ReviewView.selectAll()` uses (`ReviewView.swift:996-1003`),
+/// bounded by `Cleanup.maxSelectionCount`. The walk re-reads page 1 from `nil`,
+/// exactly as the shipped action does, so the sample pays that decode again.
+func measureReviewSelectWalk(
+    _ db: VaultDatabase, chip: ReviewChip, limit: Int
+) async throws -> (counts: ReviewSelectionCounts, plan: CleanupSelectAll.Plan, ms: Double) {
+    let start = DispatchTime.now().uptimeNanoseconds
+    let counts = try await Task.detached(priority: .userInitiated) {
+        try db.reviewSelectionCounts()
+    }.value
+    _ = try await Task.detached(priority: .userInitiated) {
+        try db.reviewChipPage(chip: chip, after: nil, limit: limit)
+    }.value
+    let plan = await CleanupSelectAll.walk(
+        exactFilterCount: counts.reviewable(for: chip),
+        room: Cleanup.maxSelectionCount,
+        alreadySelected: [],
+        scope: { chip.includes($0.decision) }
+    ) { cursor in
+        await Task.detached(priority: .userInitiated) {
+            try? db.reviewChipPage(chip: chip, after: cursor, limit: limit)
+        }.value
+    }
+    let end = DispatchTime.now().uptimeNanoseconds
+    return (counts, plan, Double(end - start) / 1_000_000.0)
+}
+
+/// The retired Review first paint (`AppModel.loadReview()`, AppModel.swift:487-508):
+/// one detached task that reads the review snapshot and then the decision
+/// counts. Background `loadReview()` calls still issue it; the Review screen's
+/// first paint no longer does, so this pair is a secondary diagnostic.
+func measureReviewSnapshotPair(
     _ db: VaultDatabase, limit: Int
 ) async throws -> (rows: [ReviewRow], counts: VaultDatabase.ReviewQueueCounts, ms: Double) {
     let start = DispatchTime.now().uptimeNanoseconds
@@ -456,23 +584,6 @@ func measureReviewFirstPaint(
         }.value
     let end = DispatchTime.now().uptimeNanoseconds
     return (result.rows, result.counts, Double(end - start) / 1_000_000.0)
-}
-
-/// The R2 select pair: the five exact reviewable counts, then the first page of
-/// the active chip. Both are separate AppModel awaits on the database queue, so
-/// the serialized sum is what the Select All path waits for.
-func measureReviewSelectPair(
-    _ db: VaultDatabase, chip: ReviewChip, limit: Int
-) async throws -> (counts: ReviewSelectionCounts, page: CleanupPage, ms: Double) {
-    let start = DispatchTime.now().uptimeNanoseconds
-    let counts = try await Task.detached(priority: .userInitiated) {
-        try db.reviewSelectionCounts()
-    }.value
-    let page = try await Task.detached(priority: .userInitiated) {
-        try db.reviewChipPage(chip: chip, after: nil, limit: limit)
-    }.value
-    let end = DispatchTime.now().uptimeNanoseconds
-    return (counts, page, Double(end - start) / 1_000_000.0)
 }
 
 /// R1 secondary pair, unchanged from the R1 harness.
@@ -921,8 +1032,8 @@ func run() async throws {
     let reviewRowsLimit = expectedReviewRowsLimit
 
     // Cold samples, never folded into the percentiles.
-    let coldFirstPaint = try await measureReviewFirstPaint(db, limit: reviewRowsLimit)
-    let coldSelect = try await measureReviewSelectPair(db, chip: gatingChip, limit: pageSize)
+    let coldFirstPaint = try await measureReviewFirstPaint(db, chip: gatingChip, limit: pageSize)
+    let coldSelect = try await measureReviewSelectWalk(db, chip: gatingChip, limit: pageSize)
 
     // One timed first page per chip (the non-default chips also exercise the
     // skip-and-fill path), and a full walk of each chip's population.
@@ -948,37 +1059,49 @@ func run() async throws {
         chipWalks.append((chip, walk, orderOK))
     }
 
-    // Warm-ups, then the measured pairs.
+    // Warm-ups, then the measured gated shapes.
     for _ in 0..<warmupIterations {
-        _ = try await measureReviewFirstPaint(db, limit: reviewRowsLimit)
-        _ = try await measureReviewSelectPair(db, chip: gatingChip, limit: pageSize)
+        _ = try await measureReviewFirstPaint(db, chip: gatingChip, limit: pageSize)
+        _ = try await measureReviewSelectWalk(db, chip: gatingChip, limit: pageSize)
     }
     var firstPaintSamples: [Double] = []
     var selectSamples: [Double] = []
     firstPaintSamples.reserveCapacity(iterations)
     selectSamples.reserveCapacity(iterations)
-    var lastRows: [ReviewRow] = []
-    var lastDecision = VaultDatabase.ReviewQueueCounts()
     var lastSelection = ReviewSelectionCounts()
-    var lastChipPage = CleanupPage(candidates: [], nextCursor: nil, hasMore: false)
+    var lastFirstPaintPage = CleanupPage(candidates: [], nextCursor: nil, hasMore: false)
+    var lastSelectPlan = CleanupSelectAll.Plan()
     for _ in 0..<iterations {
-        let firstPaint = try await measureReviewFirstPaint(db, limit: reviewRowsLimit)
+        let firstPaint = try await measureReviewFirstPaint(db, chip: gatingChip, limit: pageSize)
         firstPaintSamples.append(firstPaint.ms)
-        lastRows = firstPaint.rows
-        lastDecision = firstPaint.counts
+        lastSelection = firstPaint.counts
+        lastFirstPaintPage = firstPaint.page
 
-        let select = try await measureReviewSelectPair(db, chip: gatingChip, limit: pageSize)
+        let select = try await measureReviewSelectWalk(db, chip: gatingChip, limit: pageSize)
         selectSamples.append(select.ms)
-        lastSelection = select.counts
-        lastChipPage = select.page
+        lastSelectPlan = select.plan
     }
     guard firstPaintSamples.count == iterations, selectSamples.count == iterations else {
         fputs("error: measured sample count != \(iterations); refusing to report\n", stderr)
         exit(2)
     }
 
+    // Retired first-paint snapshot pair, secondary and never gated: background
+    // `AppModel.loadReview()` still issues it.
+    var snapshotSamples: [Double] = []
+    var lastRows: [ReviewRow] = []
+    var lastDecision = VaultDatabase.ReviewQueueCounts()
+    for _ in 0..<iterations {
+        let sample = try await measureReviewSnapshotPair(db, limit: reviewRowsLimit)
+        snapshotSamples.append(sample.ms)
+        lastRows = sample.rows
+        lastDecision = sample.counts
+    }
+
     // Component split: the same queries measured alone. Diagnostics only; the
-    // pairs above are the gated numbers because that is what the UI awaits.
+    // pairs/walk above are the gated numbers because that is what the screen
+    // awaits. `reviewRows` and `decisionCounts` belong to the retired snapshot
+    // pair, so they are diagnostic like it.
     var rowsSamples: [Double] = []
     var decisionSamples: [Double] = []
     var selectionSamples: [Double] = []
@@ -1013,6 +1136,7 @@ func run() async throws {
 
     let firstPaintSorted = firstPaintSamples.sorted()
     let selectSorted = selectSamples.sorted()
+    let snapshotSorted = snapshotSamples.sorted()
     let cleanupSorted = cleanupSamples.sorted()
 
     func percentiles(_ sorted: [Double]) -> (p50: Double, p95: Double, p99: Double, max: Double, mean: Double) {
@@ -1026,6 +1150,7 @@ func run() async throws {
     }
     let fp = percentiles(firstPaintSorted)
     let sp = percentiles(selectSorted)
+    let snapshotP = percentiles(snapshotSorted)
     let cleanupP = percentiles(cleanupSorted)
 
     // MARK: Compare counts with the plan oracle
@@ -1063,7 +1188,8 @@ func run() async throws {
         "selection_reviewable=\(lastSelection.reviewable) " +
         "plan_zero_content=\(oracle.zeroContent)"
 
-    // MARK: Compare the R2 pages and snapshot with the plan oracle
+    // MARK: Compare the gated pages, the Select All walk, and the retired
+    // snapshot pair with the plan oracle
 
     let rowsCheck = checkReviewRows(
         lastRows,
@@ -1072,12 +1198,30 @@ func run() async throws {
         outcomeIndex: oracle.outcomeIndex
     )
     let defaultChipCheck = checkPage(
-        page: lastChipPage,
+        page: lastFirstPaintPage,
         expectedIDs: oracle.chipIDs[gatingChip.rawValue] ?? [],
         plans: plans,
         outcomeIndex: oracle.outcomeIndex,
         pageSize: pageSize
     )
+    let walkExpectation = expectedSelectWalk(
+        orderedIDs: oracle.chipIDs[gatingChip.rawValue] ?? [],
+        plans: plans,
+        outcomeIndex: oracle.outcomeIndex,
+        room: Cleanup.maxSelectionCount,
+        pageSize: pageSize,
+        maxPages: CleanupSelectAll.maxPages
+    )
+    let walkIDs = lastSelectPlan.candidates.map(\.assetID)
+    let walkKeptOrContentless = lastSelectPlan.candidates.filter { $0.isKept || !$0.hasContent }.count
+    let walkOrderOK = walkIDs == walkExpectation.ids
+    let walkStopOK = lastSelectPlan.stop == walkExpectation.stop
+    let walkPagesOK = lastSelectPlan.pagesRead == walkExpectation.pages
+    let walkOK = walkOrderOK && walkStopOK && walkPagesOK && walkKeptOrContentless == 0
+    let walkDetail = "stop=\(lastSelectPlan.stop)/\(walkExpectation.stop) " +
+        "pages=\(lastSelectPlan.pagesRead)/\(walkExpectation.pages) " +
+        "candidates=\(walkIDs.count)/\(walkExpectation.ids.count) " +
+        "order_ok=\(walkOrderOK) kept_or_contentless=\(walkKeptOrContentless) cap=\(Cleanup.maxSelectionCount)"
     let chipPagesOK = chipSamples.allSatisfy(\.check.ok)
     let chipPagesDetail = chipSamples.map {
         "\($0.chip.rawValue) [\($0.check.detail)]"
@@ -1123,9 +1267,11 @@ func run() async throws {
     let productionOK = pageSize == expectedPageSize
         && reviewRowsLimit == expectedReviewRowsLimit
         && ReviewChip.default == .unreviewed
+        && Cleanup.maxSelectionCount == expectedSelectAllCap
     let productionDetail = "page_size=\(pageSize)/\(expectedPageSize) " +
         "review_rows_limit=\(reviewRowsLimit)/\(expectedReviewRowsLimit) " +
-        "default_chip=\(ReviewChip.default.rawValue)"
+        "default_chip=\(ReviewChip.default.rawValue) " +
+        "select_all_cap=\(Cleanup.maxSelectionCount)/\(expectedSelectAllCap)"
 
     var probeRequired: [(String, Int)] = [
         ("card_only", oracle.cardOnly),
@@ -1164,6 +1310,7 @@ func run() async throws {
                 "order=\(rowsCheck.orderMismatches) fields=\(rowsCheck.fieldMismatches)"
         ),
         ("default_chip_page_matches_plan", defaultChipCheck.ok, "\(gatingChip.rawValue) [\(defaultChipCheck.detail)]"),
+        ("select_all_walk_matches_plan", walkOK, walkDetail),
         ("chip_pages_match_plan", chipPagesOK, chipPagesDetail),
         ("chip_walks_match_plan", chipWalkOK, chipWalksDetail),
         ("r1_cleanup_counts_match_plan", cleanupOK, cleanupDetail),
@@ -1174,7 +1321,7 @@ func run() async throws {
             iterations >= minimumIterations && firstPaintSamples.count == iterations
                 && selectSamples.count == iterations,
             "iterations=\(iterations) first_paint=\(firstPaintSamples.count) " +
-                "select=\(selectSamples.count) floor=\(minimumIterations)"
+                "select_walk=\(selectSamples.count) floor=\(minimumIterations)"
         ),
     ]
     let oracleOK = checks.allSatisfy(\.ok)
@@ -1196,9 +1343,10 @@ func run() async throws {
     print("r2_decision_counts: indexed=\(lastDecision.indexed) keep=\(lastDecision.keep) review=\(lastDecision.review) discard=\(lastDecision.discard) undecided=\(lastDecision.undecided)")
     print("r2_selection_counts: reviewable=\(lastSelection.reviewable) unreviewed=\(lastSelection.reviewableUnreviewed) keep=\(lastSelection.reviewableKeep) review=\(lastSelection.reviewableReview) not_useful=\(lastSelection.reviewableNotUseful)")
     print("eligible: \(chipTotals) review_rows=\(oracle.reviewRowIDs.count) text_only=\(oracle.textOnly) card_only=\(oracle.cardOnly) both=\(oracle.textAndCard) zero_content=\(oracle.zeroContent)")
-    print("review_rows: returned=\(lastRows.count) expected=\(rowsCheck.expectedCount) limit=\(reviewRowsLimit)")
-    print("default_chip_page: chip=\(gatingChip.rawValue) page_size=\(pageSize) returned=\(lastChipPage.candidates.count)/\(defaultChipCheck.expectedCount) has_more=\(lastChipPage.hasMore)")
-    print("first_call: first_paint \(String(format: "%.3f", coldFirstPaint.ms)) ms, select_pair \(String(format: "%.3f", coldSelect.ms)) ms (single samples, cold prepare)")
+    print("review_rows_secondary: returned=\(lastRows.count) expected=\(rowsCheck.expectedCount) limit=\(reviewRowsLimit)")
+    print("default_chip_page: chip=\(gatingChip.rawValue) page_size=\(pageSize) returned=\(lastFirstPaintPage.candidates.count)/\(defaultChipCheck.expectedCount) has_more=\(lastFirstPaintPage.hasMore)")
+    print("select_walk: chip=\(gatingChip.rawValue) stop=\(lastSelectPlan.stop) candidates=\(walkIDs.count) pages=\(lastSelectPlan.pagesRead) cap=\(Cleanup.maxSelectionCount)")
+    print("first_call: first_paint \(String(format: "%.3f", coldFirstPaint.ms)) ms, select_walk \(String(format: "%.3f", coldSelect.ms)) ms (single samples, cold prepare)")
     for check in checks {
         print("oracle[\(check.name)]: \(check.ok ? "PASS" : "FAIL") (\(check.detail))")
     }
@@ -1210,13 +1358,15 @@ func run() async throws {
                  nearestRank(chipPageSamples.sorted(), 0.50), nearestRank(chipPageSamples.sorted(), 0.95), nearestRank(chipPageSamples.sorted(), 0.99)))
     print(String(format: "review_first_paint: p50 %.3f p95 %.3f p99 %.3f max %.3f mean %.3f ms",
                  fp.p50, fp.p95, fp.p99, fp.max, fp.mean))
-    print(String(format: "review_select_pair: p50 %.3f p95 %.3f p99 %.3f max %.3f mean %.3f ms",
+    print(String(format: "review_select_walk: p50 %.3f p95 %.3f p99 %.3f max %.3f mean %.3f ms",
                  sp.p50, sp.p95, sp.p99, sp.max, sp.mean))
+    print(String(format: "review_snapshot_pair_secondary: p50 %.3f p95 %.3f p99 %.3f ms (not gated)",
+                 snapshotP.p50, snapshotP.p95, snapshotP.p99))
     print(String(format: "r1_cleanup_pair_secondary: p50 %.3f p95 %.3f p99 %.3f ms (not gated)",
                  cleanupP.p50, cleanupP.p95, cleanupP.p99))
     print(String(format: "method: %d warm-up + %d measured pairs per gated shape; nearest-rank p50/p95/p99",
                  warmupIterations, iterations))
-    print(String(format: "gate: first_paint and select_pair p50 <= %.0f ms, p95 <= %.0f ms, all oracle checks PASS", gateP50Ms, gateP95Ms))
+    print(String(format: "gate: first_paint and select_walk p50 <= %.0f ms, p95 <= %.0f ms, all oracle checks PASS", gateP50Ms, gateP95Ms))
     print("oracle: \(oracleOK ? "PASS" : "FAIL")")
     if exitGated {
         print("verdict: \(verdict)")
@@ -1230,8 +1380,9 @@ func run() async throws {
             "phase": 4,
             "wave": "R2",
             "measured_paths": [
-                "first_paint": "VaultDatabase.reviewRows(limit: 5000) + VaultDatabase.decisionCounts()",
-                "select_pair": "VaultDatabase.reviewSelectionCounts() + VaultDatabase.reviewChipPage(.unreviewed, limit: 200)",
+                "first_paint": "ReviewView.loadFirstPage: reviewSelectionCounts() + reviewChipPage(.unreviewed, after: nil, limit: 200), concurrent",
+                "select_walk": "ReviewView.selectAll: reviewSelectionCounts() + reviewChipPage(.unreviewed, after: nil) + CleanupSelectAll.walk to the 50-cap",
+                "secondary_review_snapshot": "AppModel.loadReview: reviewRows(limit: 5000) + decisionCounts()",
                 "secondary_r1": "VaultDatabase.cleanupCounts() + VaultDatabase.cleanupPage(.all, limit: 200)",
             ],
             "profile": profile,
@@ -1300,7 +1451,20 @@ func run() async throws {
                 "zero_content_with_decision": oracle.zeroContentWithDecision,
             ],
             "review_rows_returned": lastRows.count,
-            "default_chip_page_returned": lastChipPage.candidates.count,
+            "default_chip_page_returned": lastFirstPaintPage.candidates.count,
+            "select_walk_plan": [
+                "chip": gatingChip.rawValue,
+                "cap": Cleanup.maxSelectionCount,
+                "expected_cap": expectedSelectAllCap,
+                "stop": "\(lastSelectPlan.stop)",
+                "expected_stop": "\(walkExpectation.stop)",
+                "candidates": walkIDs.count,
+                "expected_candidates": walkExpectation.ids.count,
+                "pages_read": lastSelectPlan.pagesRead,
+                "expected_pages_read": walkExpectation.pages,
+                "order_matches_plan": walkOrderOK,
+                "kept_or_contentless": walkKeptOrContentless,
+            ],
             "oracle": [
                 "checks": Dictionary(uniqueKeysWithValues: checks.map { ($0.name, $0.ok) }),
                 "passed": oracleOK,
@@ -1318,7 +1482,7 @@ func run() async throws {
             "build_ms": buildMs,
             "first_call_ms": [
                 "first_paint": coldFirstPaint.ms,
-                "select_pair": coldSelect.ms,
+                "select_walk": coldSelect.ms,
             ],
             "components_ms": [
                 "review_rows_p50": nearestRank(rowsSamples.sorted(), 0.50),
@@ -1334,9 +1498,13 @@ func run() async throws {
                 "p50_ms": fp.p50, "p95_ms": fp.p95, "p99_ms": fp.p99,
                 "max_ms": fp.max, "mean_ms": fp.mean,
             ],
-            "select_pair": [
+            "select_walk": [
                 "p50_ms": sp.p50, "p95_ms": sp.p95, "p99_ms": sp.p99,
                 "max_ms": sp.max, "mean_ms": sp.mean,
+            ],
+            "secondary_review_snapshot": [
+                "p50_ms": snapshotP.p50, "p95_ms": snapshotP.p95,
+                "p99_ms": snapshotP.p99, "max_ms": snapshotP.max,
             ],
             "gate_p50_ms": gateP50Ms,
             "gate_p95_ms": gateP95Ms,
