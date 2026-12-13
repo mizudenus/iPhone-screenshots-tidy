@@ -1322,3 +1322,14 @@ locally; it outputs a report without uploading anything.
   D1–D8 aggregate checks, and the sim gate. Device deletion is deferred behind explicit
   user approval on a synthetic library; tap/VoiceOver/Dynamic Type/Recently Deleted
   placement stay human/NOT INSPECTABLE.
+- **Phase 4 aggregate evidence complete (2026-12-14).** Vera on merged main (`1817041`,
+  hardened harness): sim gate PASS (23/23 indexed, 0 failed, 939 lines, 23 hits,
+  gate.json exactly 20 keys, backupExcluded true, p95 0.31 ms); D1 C0 PASS with the
+  plan-derived oracle 10/10 (realistic 1,980 eligible, returned 500, first_call 36.1 ms,
+  p50 35.8, p95 41.2, p99/max 80.8 against the ratified 250/500 budget; dense diagnostic
+  p50 231.3, p95 240.1; iterations < 20, non-temp paths, and markerless files all exit 2
+  untouched); D2–D7 PASS (single `performChanges` site, no purge, card rows survive,
+  marker ordering, privacy sweep, exact copy). Echo's hardened harness merged at
+  `1817041`. Remaining: human-device checks (tap paths, VoiceOver, Dynamic Type,
+  Recently Deleted placement) and any device deletion run — still blocked on explicit
+  user approval on a synthetic library (signing expires 2026-12-18).
