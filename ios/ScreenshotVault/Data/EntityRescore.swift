@@ -72,6 +72,17 @@ enum EntityRescore {
     /// A constraint-failed asset gets at most this many write attempts; the
     /// sweep then drops it and counts it failed for the pass.
     static let maxAttempts = 3
+    /// Write-only free-space floor for this pass alone (C-REDERIVE-5a): 512 MB
+    /// in bytes, because the pass issues only bounded `UPDATE`/entity rewrites
+    /// and never fetches, reads, or writes an image. The 2 GB PhotoKit/scan
+    /// floor is a separate constant and is unchanged.
+    static let diskFloorBytes: Int64 = 512_000_000
+
+    /// Pure floor predicate so the boundary is testable: strictly below the
+    /// floor pauses, exactly at it may write. Re-checked before every batch.
+    static func isDiskTight(freeBytes: Int64) -> Bool {
+        freeBytes < diskFloorBytes
+    }
 
     struct BatchResult: Equatable {
         /// Indexed assets the forward selection considered this batch.

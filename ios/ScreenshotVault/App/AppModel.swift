@@ -274,6 +274,26 @@ final class AppModel: ObservableObject {
         return max(0, Int(bytes / 1_000_000_000))
     }
 
+    /// Free space in bytes from the same important-usage source as
+    /// `currentFreeDiskGB`, without the whole-GB rounding. Used only by the
+    /// one-time re-derivation's byte-level floor (C-REDERIVE-5a). The DEBUG
+    /// `-disk-free-gb <n>` override is honoured in bytes for UI/sim tests only;
+    /// unavailable capacity reads as 0, which pauses the pass.
+    nonisolated static func currentFreeDiskBytes() -> Int64 {
+        #if DEBUG
+        if let override = intArgument(after: "-disk-free-gb"), override >= 0 {
+            return Int64(override) * 1_000_000_000
+        }
+        #endif
+        let home = URL(fileURLWithPath: NSHomeDirectory())
+        guard let values = try? home.resourceValues(
+            forKeys: [.volumeAvailableCapacityForImportantUsageKey]
+        ), let bytes = values.volumeAvailableCapacityForImportantUsage else {
+            return 0
+        }
+        return max(0, bytes)
+    }
+
     func updateDiskSpace() {
         let gigabytes = Self.currentFreeDiskGB()
         freeDiskGB = gigabytes
@@ -292,6 +312,13 @@ final class AppModel: ObservableObject {
     /// honours the DEBUG `-disk-free-gb` override.
     nonisolated static func diskIsTight() -> Bool {
         currentFreeDiskGB() < minimumFreeDiskGB
+    }
+
+    /// Capacity predicate for the one-time re-derivation only: its own 512 MB
+    /// byte floor (C-REDERIVE-5a), not the 2 GB PhotoKit/scan floor. Never used
+    /// to justify an image fetch or an index run.
+    nonisolated static func entityRescoreDiskIsTight() -> Bool {
+        EntityRescore.isDiskTight(freeBytes: currentFreeDiskBytes())
     }
 
     /// Drives ScanView's blocking preflight warning.
@@ -337,7 +364,7 @@ final class AppModel: ObservableObject {
             let stats = await EntityRescore.runAll(
                 database: database,
                 shouldPause: { scanActivity.isActive },
-                isDiskTight: { AppModel.diskIsTight() },
+                isDiskTight: { AppModel.entityRescoreDiskIsTight() },
                 onProgress: publish
             )
             await MainActor.run {

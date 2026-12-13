@@ -1551,6 +1551,19 @@ do {
 
 // MARK: v2 re-derivation cost (synthetic; aggregate timing only)
 
+// C-REDERIVE-5a: the pass-specific byte floor, tested at its boundary. Strictly
+// below 512 MB pauses; the floor itself and 1 GB may write.
+check("rescore floor pauses at 0 bytes", EntityRescore.isDiskTight(freeBytes: 0))
+check(
+    "rescore floor pauses one byte below the floor",
+    EntityRescore.isDiskTight(freeBytes: 511_999_999)
+)
+check(
+    "rescore floor allows exactly the floor",
+    !EntityRescore.isDiskTight(freeBytes: 512_000_000)
+)
+check("rescore floor allows 1 GB", !EntityRescore.isDiskTight(freeBytes: 1_000_000_000))
+
 let rescoreTimingLines = [
     "9:41", "Synthetic heading", "Dec 25", "Call +1 415 555 0100",
     "$12.34 total", "Synthetic closing line",
