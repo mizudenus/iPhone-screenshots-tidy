@@ -1333,3 +1333,20 @@ locally; it outputs a report without uploading anything.
   `1817041`. Remaining: human-device checks (tap paths, VoiceOver, Dynamic Type,
   Recently Deleted placement) and any device deletion run — still blocked on explicit
   user approval on a synthetic library (signing expires 2026-12-18).
+- **Phase 4 R1 (2026-12-14).** Owner feedback on the shipped flow: Cleanup must behave
+  like Photos' delete (any text-reviewable screenshot selectable) and C0 must offer
+  Select All with a Keep/back-out path. Nova's amendment `b1b5cc1` ruled by Sentinel
+  `18c8af7` (`reports/governance/phase4-r1-scope-review-2026-12-14.md`): **APPROVED WITH
+  CONDITIONS**, A-1…A-5 under R1-1…R1-9, merged `11c8517`. Binding points: candidate =
+  indexed with non-whitespace OCR or a non-empty saved card (C4-9 tolerant read; damaged
+  card alone = zero-content); zero-content unselectable, counted, filter-reachable;
+  Kept selectable only by explicit tap, never bulk-selected, exact T1 line, strict
+  exclusion as fallback; Select All in-memory only (0 PhotoKit/vault/marker writes),
+  exact filter-specific count/order, ≤50 including existing Kept selections, 51st
+  manual refused, no silent growth; filter change in select mode clears selection/acks
+  with the list-changed notice (Sentinel's preferred branch). Canonical C-DEL-1 replaced
+  by Sentinel's §7 paragraph pre-code (Nova), D9–D12 amended + D13 added. 50-cap
+  unchanged (Atlas ruling 16); "restore" = Keep/back-out before the single confirm;
+  Recently Deleted only, no in-app restore. Iris implements only after the amendment;
+  Sentinel code-scope, Vera D9–D13 + first-page p95 ≤ 500 ms re-measure, then a
+  synthetic-fixture device run of the new flow (already-approved scope).

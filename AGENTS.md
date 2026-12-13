@@ -186,6 +186,19 @@ Duolingo case), so this app owns its OCR and its own full-text index.
   `benchmarks/cleanup_latency/`) plus the D1–D8 runtime evidence. No PhotoKit deletion
   has been run; any device deletion still needs explicit user approval on a synthetic
   library.
+- Phase 4 R1 (2026-12-14): product-owner feedback re-scoped C0 — Cleanup must behave like
+  Photos' delete (any text-reviewable screenshot selectable, not only Not-useful/card
+  assets) and needs Select All plus a Keep/back-out path. Nova's amendment `b1b5cc1`
+  (Photos-like grid, filters/badges, bounded Select All, Keep rail) is **APPROVED WITH
+  CONDITIONS** by Sentinel (`reports/governance/phase4-r1-scope-review-2026-12-14.md`,
+  `18c8af7`): A-1…A-5 approved under R1-1…R1-9. Candidate = indexed with non-whitespace
+  OCR or a non-empty card via the C4-9 tolerant path; zero-content is unselectable,
+  counted, and filter-reachable, never silently hidden; Keep is explicit-tap-only and
+  never bulk-selected (strict exclusion is the fallback); Select All is in-memory only
+  (0 PhotoKit/vault/marker), exact-count, ≤50, no silent growth. Canonical C-DEL-1 must
+  be replaced with Sentinel's §7 paragraph (Nova, pre-code) and D9–D13 are the amended
+  evidence set. 50-cap unchanged (Atlas ruling 16); "restore" means Keep/back-out before
+  the single confirm — no in-app restore, Recently Deleted only. No R1 code exists yet.
 
 ## Team roster
 
