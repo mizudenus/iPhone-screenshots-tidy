@@ -2305,11 +2305,17 @@ func cleanupRowCounts(_ url: URL, assetID: String) -> [String: Int]? {
     return counts
 }
 
-/// Inserts a legacy empty card the way a damaged vault could hold one:
-/// `createCard` validation refuses this shape, so the cleanup eligibility guard
-/// is exercised directly. Synthetic asset id only.
+/// Inserts a card row the way a legacy or damaged vault could hold one:
+/// `createCard` validation drops empty values, so the cleanup content rule is
+/// exercised through raw rows. Synthetic ids only; no card value is printed.
 @discardableResult
-func insertLegacyEmptyCard(_ url: URL, assetID: String) -> Bool {
+func insertRawCard(
+    _ url: URL,
+    assetID: String,
+    cardID: String,
+    body: String,
+    fieldsJSON: String
+) -> Bool {
     var handle: OpaquePointer?
     guard sqlite3_open_v2(url.path, &handle, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK,
           let handle else { return false }
@@ -2317,19 +2323,97 @@ func insertLegacyEmptyCard(_ url: URL, assetID: String) -> Bool {
     let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
     let sql = """
     INSERT INTO card (id, asset_id, kind, title, body, fields_json, created_at, updated_at)
-    VALUES (?, ?, 'note', NULL, '', '{}', 0, 0)
+    VALUES (?, ?, 'note', NULL, ?, ?, 1, 1)
     """
     var statement: OpaquePointer?
     guard sqlite3_prepare_v2(handle, sql, -1, &statement, nil) == SQLITE_OK,
           let statement else { return false }
     defer { sqlite3_finalize(statement) }
-    _ = "synthetic-legacy-empty-card".withCString {
-        sqlite3_bind_text(statement, 1, $0, -1, transient)
-    }
-    _ = assetID.withCString {
-        sqlite3_bind_text(statement, 2, $0, -1, transient)
-    }
+    _ = cardID.withCString { sqlite3_bind_text(statement, 1, $0, -1, transient) }
+    _ = assetID.withCString { sqlite3_bind_text(statement, 2, $0, -1, transient) }
+    _ = body.withCString { sqlite3_bind_text(statement, 3, $0, -1, transient) }
+    _ = fieldsJSON.withCString { sqlite3_bind_text(statement, 4, $0, -1, transient) }
     return sqlite3_step(statement) == SQLITE_DONE
+}
+
+/// The empty-card shape a damaged vault could hold: no body, `{}` fields.
+@discardableResult
+func insertLegacyEmptyCard(_ url: URL, assetID: String) -> Bool {
+    insertRawCard(
+        url,
+        assetID: assetID,
+        cardID: "synthetic-legacy-empty-card",
+        body: "",
+        fieldsJSON: "{}"
+    )
+}
+
+/// Recording fake for the ordered cleanup run (C4-1/C4-3/C4-4/C4-8). It counts
+/// side effects and records fixed event names only; no identifier, OCR text, or
+/// card value is ever printed.
+final class CleanupRunRecorder {
+    var events: [String] = []
+    var markerWrites = 0
+    var deleteCalls = 0
+    var deletedIDs: [String] = []
+    var rowRemovalCalls = 0
+    var removedIDs: [String] = []
+    var clearCalls = 0
+    var markerPresent = false
+    var accessGranted = true
+    var verifyPasses = true
+    var presenceCalls = 0
+    var presenceBefore: [String: Bool] = [:]
+    var presenceAfter: [String: Bool]?
+    var deleteOutcome: CleanupDeleteOutcome = .deleted
+    var rowRemoval = CleanupRowRemoval()
+    var clearSucceeds = true
+
+    func environment() -> CleanupRunEnvironment {
+        CleanupRunEnvironment(
+            accessGranted: {
+                self.events.append("access")
+                return self.accessGranted
+            },
+            markerExists: {
+                self.events.append("marker")
+                return self.markerPresent
+            },
+            verifySnapshot: {
+                self.events.append("verify")
+                return self.verifyPasses
+            },
+            writeMarker: { _ in
+                self.events.append("write")
+                self.markerWrites += 1
+                self.markerPresent = true
+            },
+            presence: { _ in
+                self.events.append("presence")
+                self.presenceCalls += 1
+                if self.presenceCalls == 1 { return self.presenceBefore }
+                return self.presenceAfter
+            },
+            delete: { identifiers in
+                self.events.append("delete")
+                self.deleteCalls += 1
+                self.deletedIDs = identifiers
+                return self.deleteOutcome
+            },
+            removeRows: { identifiers in
+                self.events.append("remove")
+                self.rowRemovalCalls += 1
+                self.removedIDs = identifiers
+                return self.rowRemoval
+            },
+            clearMarker: {
+                self.events.append("clear")
+                self.clearCalls += 1
+                if self.clearSucceeds { self.markerPresent = false }
+                return !self.markerPresent
+            }
+        )
+    }
 }
 
 // MARK: Phase 4 cleanup (C-DEL-1…7)
@@ -2444,6 +2528,10 @@ do {
     let cNoContent = "synthetic-cleanup-nocontent" // excluded
     let cPending = "synthetic-cleanup-pending" // not indexed: excluded
     let cRemove = "synthetic-cleanup-remove"  // row-removal fixture
+    // C4-6 parity fixtures: raw cards a damaged vault could hold.
+    let cFieldEmpty = "synthetic-cleanup-fieldempty"     // "" field value: no content
+    let cWhitespaceBody = "synthetic-cleanup-wsbody"     // whitespace body: no content
+    let cFieldValue = "synthetic-cleanup-fieldvalue"     // whitespace body + real field
 
     let base = Date(timeIntervalSince1970: 1_767_369_600)
     func day(_ offset: Int) -> Date { base.addingTimeInterval(Double(offset) * 3_600) }
@@ -2451,7 +2539,7 @@ do {
     for (id, offset) in [
         (cNC, 0), (cKeep, 1), (cReview, 2), (cUnscored, 3), (cClassB, 4),
         (cBoth, 5), (cDiscardCard, 6), (cEmptyCard, 7), (cNoContent, 8),
-        (cRemove, 10),
+        (cRemove, 10), (cFieldEmpty, 12), (cWhitespaceBody, 13), (cFieldValue, -1),
     ] {
         try register(db, id: id, created: day(offset))
     }
@@ -2506,6 +2594,12 @@ do {
                        usefulnessScore: 0.4, usefulnessReason: "mixed signals")
     try db.markIndexed(cRemove, sourceGuess: nil, sourceConfidence: nil,
                        usefulnessScore: 0.3, usefulnessReason: "mixed signals")
+    try db.markIndexed(cFieldEmpty, sourceGuess: nil, sourceConfidence: nil,
+                       usefulnessScore: 0.5, usefulnessReason: "mixed signals")
+    try db.markIndexed(cWhitespaceBody, sourceGuess: nil, sourceConfidence: nil,
+                       usefulnessScore: 0.5, usefulnessReason: "mixed signals")
+    try db.markIndexed(cFieldValue, sourceGuess: nil, sourceConfidence: nil,
+                       usefulnessScore: 0.55, usefulnessReason: "mixed signals")
 
     try db.setDecision(.discard, forAsset: cNC)
     try db.setDecision(.keep, forAsset: cKeep)
@@ -2515,6 +2609,9 @@ do {
     try db.setDecision(.discard, forAsset: cNoContent)
     try db.setDecision(.discard, forAsset: cPending)
     try db.setDecision(.keep, forAsset: cRemove)
+    try db.setDecision(.discard, forAsset: cFieldEmpty)
+    try db.setDecision(.discard, forAsset: cWhitespaceBody)
+    try db.setDecision(.discard, forAsset: cFieldValue)
 
     _ = try db.createCard(assetID: cKeep, kind: .note, body: "Synthetic keep body")
     _ = try db.createCard(assetID: cUnscored, kind: .note, body: "Synthetic unscored body")
@@ -2526,15 +2623,38 @@ do {
         "cleanup fixture writes a legacy empty card",
         insertLegacyEmptyCard(cleanupURL, assetID: cEmptyCard)
     )
+    // C4-6: cards SQL must not over-count. An empty-valued field object and a
+    // whitespace-only body are card rows without content.
+    check(
+        "cleanup fixture writes an empty-valued field card",
+        insertRawCard(
+            cleanupURL, assetID: cFieldEmpty, cardID: "synthetic-cleanup-fieldempty-card",
+            body: "", fieldsJSON: #"{"merchant":""}"#
+        )
+    )
+    check(
+        "cleanup fixture writes a whitespace-body card",
+        insertRawCard(
+            cleanupURL, assetID: cWhitespaceBody, cardID: "synthetic-cleanup-wsbody-card",
+            body: " \n\t ", fieldsJSON: "{}"
+        )
+    )
+    check(
+        "cleanup fixture writes a field-valued card with a whitespace body",
+        insertRawCard(
+            cleanupURL, assetID: cFieldValue, cardID: "synthetic-cleanup-fieldvalue-card",
+            body: "  \n ", fieldsJSON: #"{"merchant":"Example"}"#
+        )
+    )
 
-    // Candidate query (C-DEL-1): exactly the four eligible assets, newest
+    // Candidate query (C-DEL-1): exactly the five eligible assets, newest
     // first, with the screenshot's own snippet and no identifier display.
     let candidates = try db.cleanupCandidates()
-    checkEqual("cleanup candidates: count", candidates.count, 4)
+    checkEqual("cleanup candidates: count", candidates.count, 5)
     checkEqual(
         "cleanup candidates: ordered newest first",
         candidates.map(\.assetID),
-        [cDiscardCard, cBoth, cClassB, cNC]
+        [cDiscardCard, cBoth, cClassB, cNC, cFieldValue]
     )
     let byCandidate = Dictionary(uniqueKeysWithValues: candidates.map { ($0.assetID, $0) })
     checkEqual(
@@ -2585,6 +2705,33 @@ do {
     check(
         "cleanup candidates: pending excluded",
         !candidates.contains { $0.assetID == cPending }
+    )
+    // C4-6: SQL and `Cleanup.cardHasContent` must agree in both directions.
+    check(
+        "cleanup candidates: empty-valued field card is not content",
+        !candidates.contains { $0.assetID == cFieldEmpty }
+    )
+    check(
+        "cleanup candidates: whitespace body is not content",
+        !candidates.contains { $0.assetID == cWhitespaceBody }
+    )
+    checkEqual(
+        "cleanup candidates: a real field value counts under a whitespace body",
+        byCandidate[cFieldValue]?.cardCount, 1
+    )
+    checkEqual(
+        "cleanup candidates: field-valued card reason set",
+        byCandidate[cFieldValue]?.reasons, [.markedNotUseful, .savedInCard]
+    )
+    var cardCountParity = true
+    for candidate in candidates {
+        let liveCount = try db.cards(assetID: candidate.assetID)
+            .filter(Cleanup.cardHasContent).count
+        if liveCount != candidate.cardCount { cardCountParity = false }
+    }
+    check(
+        "cleanup candidates: every card count matches the Swift content rule",
+        cardCountParity
     )
     let limited = try db.cleanupCandidates(limit: 2)
     checkEqual("cleanup candidates: limit is honoured", limited.count, 2)
@@ -2664,6 +2811,111 @@ do {
     check("snapshot: card-only asset reviewable", classBItem != nil)
     checkEqual("snapshot: card-only has no OCR lines", classBItem?.ocrLines.count, 0)
 
+    // Acknowledgement invalidation (C4-2): an ack survives only for an item
+    // whose identifier and content are identical to the previously reviewed one.
+    if let ncItem, let classBItem {
+        let previousBatch = CleanupBatch(items: [ncItem, classBItem])
+        let sameBatch = CleanupBatch(items: [ncItem, classBItem])
+        checkEqual(
+            "acks: unchanged items keep every acknowledgement",
+            CleanupBatchRules.retainedAcknowledgements(
+                acknowledged: Set(previousBatch.identifiers),
+                previous: previousBatch,
+                next: sameBatch
+            ),
+            Set(previousBatch.identifiers)
+        )
+        let changedLineItem = CleanupBatchItem(
+            assetID: ncItem.assetID,
+            decision: ncItem.decision,
+            reasons: ncItem.reasons,
+            lineCount: ncItem.lineCount,
+            cardCount: ncItem.cardCount,
+            ocrLines: ncItem.ocrLines + ["Synthetic late line"],
+            cards: ncItem.cards
+        )
+        checkEqual(
+            "acks: a changed OCR line drops that acknowledgement only",
+            CleanupBatchRules.retainedAcknowledgements(
+                acknowledged: Set(previousBatch.identifiers),
+                previous: previousBatch,
+                next: CleanupBatch(items: [changedLineItem, classBItem])
+            ),
+            [classBItem.assetID]
+        )
+        checkEqual(
+            "acks: an item left out of the batch keeps nothing",
+            CleanupBatchRules.retainedAcknowledgements(
+                acknowledged: Set(previousBatch.identifiers),
+                previous: previousBatch,
+                next: CleanupBatch(items: [classBItem])
+            ),
+            [classBItem.assetID]
+        )
+        check(
+            "acks: no previous batch means no acknowledgement",
+            CleanupBatchRules.retainedAcknowledgements(
+                acknowledged: Set(previousBatch.identifiers),
+                previous: nil,
+                next: sameBatch
+            ).isEmpty
+        )
+        checkEqual(
+            "acks: a candidate reload keeps unchanged counts",
+            CleanupBatchRules.retainedAcknowledgements(
+                acknowledged: Set(previousBatch.identifiers),
+                previous: previousBatch,
+                candidates: candidates
+            ),
+            Set(previousBatch.identifiers)
+        )
+        let changedCandidate = CleanupCandidate(
+            assetID: ncCandidate.assetID,
+            createdAt: ncCandidate.createdAt,
+            score: ncCandidate.score,
+            decision: ncCandidate.decision,
+            lineCount: ncCandidate.lineCount + 1,
+            cardCount: ncCandidate.cardCount,
+            reasons: ncCandidate.reasons,
+            snippet: ncCandidate.snippet
+        )
+        checkEqual(
+            "acks: a candidate reload drops a changed item",
+            CleanupBatchRules.retainedAcknowledgements(
+                acknowledged: Set(previousBatch.identifiers),
+                previous: previousBatch,
+                candidates: [changedCandidate]
+                    + candidates.filter { $0.assetID != changedCandidate.assetID }
+            ),
+            [classBItem.assetID]
+        )
+    }
+    let failedReviewState = CleanupBatchRules.snapshotFailedState()
+    check("acks: a failed snapshot clears the batch", failedReviewState.batch == nil)
+    check(
+        "acks: a failed snapshot clears every acknowledgement",
+        failedReviewState.acknowledged.isEmpty
+    )
+
+    // C4-7: no trapping uniquing anywhere on the deletion path.
+    let duplicateIndex = CleanupBatchRules.byIdentifier([ncCandidate, ncCandidate])
+    checkEqual("uniquing: a duplicate identifier does not trap", duplicateIndex.count, 1)
+    check(
+        "uniquing: the first candidate wins",
+        duplicateIndex[ncCandidate.assetID] == ncCandidate
+    )
+    let emptyIndex = CleanupBatchRules.byIdentifier([])
+    check("uniquing: an empty read is an empty index", emptyIndex.isEmpty)
+    if let ncItem {
+        let uniqueBatch = CleanupBatch(items: [ncItem])
+        let duplicatedBatch = CleanupBatch(items: [ncItem, ncItem])
+        check("uniquing: a unique batch is well formed", uniqueBatch.isWellFormed)
+        check(
+            "uniquing: a duplicated batch is not well formed",
+            !duplicatedBatch.hasUniqueIdentifiers && !duplicatedBatch.isWellFormed
+        )
+    }
+
     // Selection cap (C-DEL-1): 50 is allowed, 51 is not, no Select All.
     if let item = ncItem {
         let fifty = CleanupBatch(items: Array(repeating: item, count: 50))
@@ -2720,6 +2972,29 @@ do {
         (try? CleanupMarkerFile(url: URL(fileURLWithPath: "/dev/null/cleanup.json"))
             .save(marker)) == nil
     )
+
+    // C4-3: a failed clear must not report the marker gone. Removing write
+    // permission on the marker's parent directory makes the delete fail; the
+    // file stays and the permission is restored so temp cleanup still works.
+    let blockedParentURL = tempDirectory.appendingPathComponent(
+        "cleanup-marker-blocked", isDirectory: true
+    )
+    try FileManager.default.createDirectory(
+        at: blockedParentURL, withIntermediateDirectories: true
+    )
+    let blockedMarkerURL = blockedParentURL.appendingPathComponent("cleanup-marker.json")
+    try Data("synthetic".utf8).write(to: blockedMarkerURL)
+    try FileManager.default.setAttributes(
+        [.posixPermissions: 0o555], ofItemAtPath: blockedParentURL.path
+    )
+    let blockedMarkerFile = CleanupMarkerFile(url: blockedMarkerURL)
+    check("marker: a failed clear reports not cleared", blockedMarkerFile.clear() == false)
+    check("marker: a failed clear leaves the marker in place", blockedMarkerFile.exists)
+    try FileManager.default.setAttributes(
+        [.posixPermissions: 0o755], ofItemAtPath: blockedParentURL.path
+    )
+    check("marker: a successful clear reports cleared", markerFile.clear())
+    check("marker: an already-absent clear reports cleared", markerFile.clear())
 
     // Result classification (C-DEL-3): one bucket per confirmed identifier and
     // counts that always sum to the selection.
@@ -2780,6 +3055,191 @@ do {
         [confirmed[2]]
     )
 
+    // C4-8: `.unverified` is a claim bucket, not a row-retention bucket.
+    let failedAbsent = CleanupDeletion.classify(
+        confirmed: confirmed, alreadyGone: [], presentAfter: [], requestFailed: true
+    )
+    check(
+        "C4-8: a failed request plus absence claims no success",
+        failedAbsent.values.allSatisfy { $0 == .unverified }
+    )
+    checkEqual(
+        "C4-8: a failed request plus absence still removes the rows",
+        CleanupDeletion.removableIdentifiers(
+            confirmed: confirmed, alreadyGone: [], presentAfter: []
+        ),
+        confirmed
+    )
+    let noFetchRemovable = CleanupDeletion.removableIdentifiers(
+        confirmed: confirmed, alreadyGone: [confirmed[2]], presentAfter: nil
+    )
+    checkEqual("C4-8: a failed after-fetch removes only already-gone rows",
+               noFetchRemovable, [confirmed[2]])
+    check(
+        "C4-8: a failed after-fetch keeps every row that is not already gone",
+        !noFetchRemovable.contains(confirmed[0]) && !noFetchRemovable.contains(confirmed[1])
+    )
+
+    // C4-1: the reviewed snapshot is re-checked after the confirmation alert and
+    // before any mutation. A stale snapshot writes no marker, makes no PhotoKit
+    // call, and removes no row.
+    if let ncItem, let classBItem {
+        let reviewedBatch = CleanupBatch(items: [ncItem])
+
+        let staleLineRun = CleanupRunRecorder()
+        staleLineRun.verifyPasses = CleanupBatchRules.isCurrent(
+            ncItem,
+            candidate: ncCandidate,
+            lines: Array(ncLinesStored.dropLast()),
+            cards: ncCardsStored
+        )
+        let staleLineSummary = await CleanupDeletion.run(
+            batch: reviewedBatch, env: staleLineRun.environment()
+        )
+        check("run: a changed OCR line is a stale review", staleLineSummary.reviewStale)
+        checkEqual(
+            "run: a stale review stops before any mutation",
+            staleLineRun.events, ["access", "marker", "verify"]
+        )
+        check("run: a stale review writes no marker", staleLineRun.markerWrites == 0)
+        check("run: a stale review makes no PhotoKit call", staleLineRun.deleteCalls == 0)
+        check("run: a stale review removes no rows", staleLineRun.rowRemovalCalls == 0)
+        check("run: a stale review clears no marker", staleLineRun.clearCalls == 0)
+        checkEqual(
+            "run: a stale review points at the changed list",
+            CleanupCopy.result(staleLineSummary).title,
+            CleanupCopy.listChangedNotice
+        )
+
+        // A saved card that changes between the alert and the run is stale too.
+        if let liveCard = try db.cards(assetID: cClassB).first {
+            _ = try db.updateCard(
+                id: liveCard.id,
+                title: nil,
+                body: "Synthetic mutated card body",
+                fields: liveCard.fields
+            )
+            let cardRun = CleanupRunRecorder()
+            cardRun.verifyPasses = CleanupBatchRules.isCurrent(
+                classBItem,
+                candidate: try db.cleanupCandidates().first { $0.assetID == cClassB },
+                lines: try db.lines(assetID: cClassB),
+                cards: try db.cards(assetID: cClassB)
+            )
+            let staleCardSummary = await CleanupDeletion.run(
+                batch: CleanupBatch(items: [classBItem]), env: cardRun.environment()
+            )
+            check("run: a changed saved card is a stale review", staleCardSummary.reviewStale)
+            check("run: a changed saved card writes no marker", cardRun.markerWrites == 0)
+            check("run: a changed saved card makes no PhotoKit call", cardRun.deleteCalls == 0)
+            check("run: a changed saved card removes no rows", cardRun.rowRemovalCalls == 0)
+        }
+
+        // The ordered happy path: access, marker guard, verify, marker write,
+        // presence, one delete, re-fetch, row removal, clear.
+        let happyRun = CleanupRunRecorder()
+        happyRun.presenceBefore = [ncItem.assetID: true]
+        happyRun.presenceAfter = [ncItem.assetID: false]
+        let happySummary = await CleanupDeletion.run(
+            batch: reviewedBatch, env: happyRun.environment()
+        )
+        checkEqual(
+            "run: the ordered steps run once each",
+            happyRun.events,
+            ["access", "marker", "verify", "write", "presence", "delete",
+             "presence", "remove", "clear"]
+        )
+        checkEqual("run: the happy path claims one move", happySummary.counts.moved, 1)
+        checkEqual("run: the happy path deletes exactly the reviewed ids",
+                   happyRun.deletedIDs, [ncItem.assetID])
+        checkEqual("run: the happy path removes exactly the absent ids",
+                   happyRun.removedIDs, [ncItem.assetID])
+        check("run: the happy path clears the marker", happyRun.clearCalls == 1)
+        check("run: the happy path leaves no marker pending", !happyRun.markerPresent)
+        check(
+            "run: the happy path reports no failure",
+            !happySummary.reviewStale && !happySummary.markerBlocked
+                && !happySummary.markerClearFailed && !happySummary.requestFailed
+                && !happySummary.indexUpdateFailed && !happySummary.accessDenied
+        )
+
+        // A marker left by an earlier batch blocks the run before verification.
+        let markerBlockedRun = CleanupRunRecorder()
+        markerBlockedRun.markerPresent = true
+        let markerBlockedSummary = await CleanupDeletion.run(
+            batch: reviewedBatch, env: markerBlockedRun.environment()
+        )
+        check("run: a pending marker blocks a new batch", markerBlockedSummary.markerBlocked)
+        checkEqual(
+            "run: the blocked batch stops before verify",
+            markerBlockedRun.events, ["access", "marker"]
+        )
+        check("run: the blocked batch makes no PhotoKit call", markerBlockedRun.deleteCalls == 0)
+        let blockedCopy = CleanupCopy.result(markerBlockedSummary)
+        checkEqual("run: the blocked title is the interrupted copy",
+                   blockedCopy.title, CleanupCopy.blockedInterruptedTitle)
+        checkEqual("run: the blocked body is the interrupted copy",
+                   blockedCopy.body, CleanupCopy.blockedInterruptedBody)
+
+        // C4-3: a failed marker clear keeps the flow blocked, never "cleared".
+        let clearFailRun = CleanupRunRecorder()
+        clearFailRun.presenceBefore = [ncItem.assetID: true]
+        clearFailRun.presenceAfter = [ncItem.assetID: false]
+        clearFailRun.clearSucceeds = false
+        let clearFailSummary = await CleanupDeletion.run(
+            batch: reviewedBatch, env: clearFailRun.environment()
+        )
+        check("run: a failed clear keeps the marker present", clearFailRun.markerPresent)
+        check("run: a failed clear is reported as blocked", clearFailSummary.markerClearFailed)
+        checkEqual(
+            "run: a failed clear never reports the marker gone",
+            CleanupCopy.result(clearFailSummary).title,
+            CleanupCopy.blockedInterruptedTitle
+        )
+
+        // C4-8 at the run level: a failed request plus a successful after-fetch
+        // that reports absence still removes that asset's rows.
+        let failedRequestRun = CleanupRunRecorder()
+        failedRequestRun.presenceBefore = [ncItem.assetID: true]
+        failedRequestRun.presenceAfter = [ncItem.assetID: false]
+        failedRequestRun.deleteOutcome = .failed
+        let failedRequestSummary = await CleanupDeletion.run(
+            batch: reviewedBatch, env: failedRequestRun.environment()
+        )
+        check("run: a failed request claims nothing moved", failedRequestSummary.counts.moved == 0)
+        checkEqual("run: a failed request is unverified", failedRequestSummary.counts.unverified, 1)
+        checkEqual("run: a failed request still removes the absent rows",
+                   failedRequestRun.removedIDs, [ncItem.assetID])
+        check("run: a failed request still clears the marker", failedRequestRun.clearCalls == 1)
+
+        // A failed after-fetch removes only already-gone rows and keeps the marker.
+        let noFetchRun = CleanupRunRecorder()
+        noFetchRun.presenceBefore = [ncItem.assetID: false]
+        noFetchRun.presenceAfter = nil
+        let noFetchSummary = await CleanupDeletion.run(
+            batch: reviewedBatch, env: noFetchRun.environment()
+        )
+        checkEqual("run: a failed after-fetch claims nothing unverified",
+                   noFetchSummary.counts.unverified, 0)
+        checkEqual("run: a failed after-fetch counts the already-gone asset",
+                   noFetchSummary.counts.alreadyGone, 1)
+        checkEqual("run: a failed after-fetch removes only already-gone rows",
+                   noFetchRun.removedIDs, [ncItem.assetID])
+        check("run: a failed after-fetch keeps the marker", noFetchRun.clearCalls == 0)
+        check("run: a failed after-fetch makes no PhotoKit call", noFetchRun.deleteCalls == 0)
+
+        // C4-7: a duplicated snapshot never reaches the adapter.
+        let duplicatedRun = CleanupRunRecorder()
+        let duplicatedSummary = await CleanupDeletion.run(
+            batch: CleanupBatch(items: [ncItem, ncItem]), env: duplicatedRun.environment()
+        )
+        checkEqual("uniquing: a duplicated snapshot runs nothing", duplicatedRun.events, [])
+        check(
+            "uniquing: a duplicated snapshot reports no mutation",
+            !duplicatedSummary.reviewStale && duplicatedSummary.counts.total == 0
+        )
+    }
+
     // Marker-scoped reconciliation plan (C-DEL-6).
     let plan = CleanupReconcilePlan(
         identifiers: confirmed,
@@ -2792,6 +3252,64 @@ do {
     let unresolvedPlan = CleanupReconcilePlan(identifiers: confirmed, presence: nil)
     checkEqual("reconcile: no access leaves everything unverified", unresolvedPlan.unverified.count, 3)
     check("reconcile: unverified plan keeps the marker", !unresolvedPlan.isTerminal)
+
+    // C4-4: the clear decision is pure and keeps the marker on any doubt. A nil
+    // database never clears a marker that still has absent identifiers.
+    check(
+        "reconcile decision: a nil database keeps the marker",
+        !CleanupMarkerDecision.clearAfterReconcile(
+            plan: plan, databaseAvailable: false, removal: nil
+        )
+    )
+    check(
+        "reconcile decision: a nil removal keeps the marker",
+        !CleanupMarkerDecision.clearAfterReconcile(
+            plan: plan, databaseAvailable: true, removal: nil
+        )
+    )
+    check(
+        "reconcile decision: a complete removal clears",
+        CleanupMarkerDecision.clearAfterReconcile(
+            plan: plan, databaseAvailable: true,
+            removal: CleanupRowRemoval(removed: 2, failedIDs: [])
+        )
+    )
+    check(
+        "reconcile decision: an incomplete removal keeps the marker",
+        !CleanupMarkerDecision.clearAfterReconcile(
+            plan: plan, databaseAvailable: true,
+            removal: CleanupRowRemoval(removed: 1, failedIDs: [confirmed[0]])
+        )
+    )
+    check(
+        "reconcile decision: an unresolved plan keeps the marker",
+        !CleanupMarkerDecision.clearAfterReconcile(
+            plan: unresolvedPlan, databaseAvailable: true,
+            removal: CleanupRowRemoval()
+        )
+    )
+    let stayedOnlyPlan = CleanupReconcilePlan(
+        identifiers: confirmed,
+        presence: [confirmed[0]: true, confirmed[1]: true, confirmed[2]: true]
+    )
+    check(
+        "reconcile decision: nothing absent clears without a database",
+        CleanupMarkerDecision.clearAfterReconcile(
+            plan: stayedOnlyPlan, databaseAvailable: false, removal: nil
+        )
+    )
+    check(
+        "run decision: no after-fetch keeps the marker",
+        !CleanupMarkerDecision.clearAfterRun(presentAfterKnown: false, removalComplete: true)
+    )
+    check(
+        "run decision: an incomplete removal keeps the marker",
+        !CleanupMarkerDecision.clearAfterRun(presentAfterKnown: true, removalComplete: false)
+    )
+    check(
+        "run decision: a known after-fetch and complete removal clears",
+        CleanupMarkerDecision.clearAfterRun(presentAfterKnown: true, removalComplete: true)
+    )
 
     // Fixed copy (C-DEL-4): exact alert body, no retention day count anywhere.
     let bodyLines = CleanupCopy.confirmBody.split(separator: "\n").map(String.init)
@@ -2847,6 +3365,40 @@ do {
     }
     check("copy: no day count, purge, or fixture text in fixed copy", copyClean)
 
+    // C4-5: exact approved Recently Deleted copy. Forbidden-word scans cannot
+    // catch a paraphrase, so these compare the whole string.
+    checkEqual(
+        "copy: footer is exactly the approved explanation",
+        CleanupCopy.footer,
+        "Photos keeps deleted items in Recently Deleted. Open Recently Deleted in Photos to restore them."
+    )
+    checkEqual("copy: the screen footer is the same string",
+               CleanupCopy.screenFooter, CleanupCopy.footer)
+    checkEqual(
+        "copy: index-failure body is exactly the approved explanation",
+        CleanupCopy.indexUpdateFailedBody,
+        "Photos keeps deleted items in Recently Deleted. Open Recently Deleted in Photos to restore them."
+    )
+    checkEqual(
+        "copy: confirmation body is exactly the approved alert",
+        CleanupCopy.confirmBody,
+        """
+        They'll move to Recently Deleted in Photos.
+        You can restore them there for a limited time.
+        Cards and their text stay in this app. Thumbnails may disappear.
+        """
+    )
+    checkEqual(
+        "copy: restore sentence is exact",
+        CleanupCopy.restoreSentence,
+        "Cards and their text are still here. To restore a screenshot, open Recently Deleted in Photos."
+    )
+    checkEqual(
+        "copy: unverified status is the approved status string",
+        CleanupCopy.unverified,
+        "Photos reported the request completed. Check Recently Deleted in Photos to confirm."
+    )
+
     var movedSummary = CleanupRunSummary(selected: 2)
     movedSummary.counts.moved = 2
     let movedCopy = CleanupCopy.result(movedSummary)
@@ -2893,6 +3445,11 @@ do {
     indexSummary.indexUpdateFailed = true
     let indexCopy = CleanupCopy.result(indexSummary)
     checkEqual("result: index failure title", indexCopy.title, CleanupCopy.indexUpdateFailedTitle)
+    checkEqual(
+        "result: index failure body is the approved explanation alone",
+        indexCopy.body,
+        "Photos keeps deleted items in Recently Deleted. Open Recently Deleted in Photos to restore them."
+    )
     check("result: index failure offers the index retry only", indexCopy.retryIndex && !indexCopy.retryStayed)
 
     var deniedSummary = CleanupRunSummary(selected: 1)
@@ -2976,7 +3533,7 @@ do {
     checkEqual(
         "removal does not change the candidate set",
         try db.cleanupCandidates().map(\.assetID),
-        [cDiscardCard, cBoth, cClassB, cNC]
+        [cDiscardCard, cBoth, cClassB, cNC, cFieldValue]
     )
 } catch {
     check("cleanup scratch database", false)

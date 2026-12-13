@@ -1049,25 +1049,35 @@ final class VaultDatabase: @unchecked Sendable {
 
     /// Cards captured from one screenshot, newest first.
     func cards(assetID: String) throws -> [CaptureCard] {
-        try queue.sync {
-            let statement = try prepare(
-                """
-                SELECT id, asset_id, kind, title, body, fields_json, source_date,
-                  created_at, updated_at, source_app_label, source_app_band,
-                  source_app_corrected, source_app_scope
-                FROM card
-                WHERE asset_id = ?
-                ORDER BY created_at DESC, rowid DESC
-                """
-            )
-            defer { sqlite3_finalize(statement) }
-            bind(statement, 1, assetID)
-            var cards: [CaptureCard] = []
-            while sqlite3_step(statement) == SQLITE_ROW {
-                cards.append(try captureCard(from: statement))
-            }
-            return cards
+        try queue.sync { try cardsLocked(assetID: assetID) }
+    }
+
+    /// The same read as `cards(assetID:)`, on the open connection, so callers
+    /// already inside `queue.sync` (the candidate query) never re-enter it.
+    private func cardsLocked(assetID: String) throws -> [CaptureCard] {
+        let statement = try prepare(
+            """
+            SELECT id, asset_id, kind, title, body, fields_json, source_date,
+              created_at, updated_at, source_app_label, source_app_band,
+              source_app_corrected, source_app_scope
+            FROM card
+            WHERE asset_id = ?
+            ORDER BY created_at DESC, rowid DESC
+            """
+        )
+        defer { sqlite3_finalize(statement) }
+        bind(statement, 1, assetID)
+        var cards: [CaptureCard] = []
+        while sqlite3_step(statement) == SQLITE_ROW {
+            cards.append(try captureCard(from: statement))
         }
+        return cards
+    }
+
+    /// How many of one screenshot's cards carry saved content, using the same
+    /// decoding and the same rule as the review snapshot (C4-6).
+    private func contentCardCountLocked(assetID: String) throws -> Int {
+        try cardsLocked(assetID: assetID).filter(Cleanup.cardHasContent).count
     }
 
     /// Most recently captured cards across the vault.
@@ -1149,9 +1159,14 @@ final class VaultDatabase: @unchecked Sendable {
     /// two classes from the counts, so the rules stay testable and identical to
     /// the harness. Read-only: nothing here deletes or labels anything.
     ///
-    /// A card counts as content when it has body text or any stored field;
-    /// `CardRules.prepare` drops empty values, so `fields_json == "{}"` is an
-    /// empty card without needing JSON1.
+    /// C4-6: SQL only tests that a card row exists; whether that card carries
+    /// content is decided by `Cleanup.cardHasContent` on the decoded row, the
+    /// same call the review snapshot uses. A legacy card whose field object
+    /// holds an empty value, or a whitespace-only body, is therefore never
+    /// counted here and never mismatches the snapshot. No JSON1 dependency.
+    /// Because the content decision happens after decoding, the `limit` is
+    /// applied in Swift to the eligible rows, not in SQL: a limited SQL scan
+    /// could otherwise spend its budget on content-free rows and return short.
     func cleanupCandidates(limit: Int = Cleanup.candidateLimit) throws -> [CleanupCandidate] {
         guard limit > 0 else { return [] }
         return try queue.sync {
@@ -1159,8 +1174,7 @@ final class VaultDatabase: @unchecked Sendable {
                 """
                 SELECT a.id, a.created_at, a.usefulness_score, d.decision,
                   (SELECT COUNT(*) FROM ocr_line l WHERE l.asset_id = a.id),
-                  (SELECT COUNT(*) FROM card c WHERE c.asset_id = a.id
-                     AND (trim(c.body) <> '' OR c.fields_json <> '{}'))
+                  (SELECT COUNT(*) FROM card c WHERE c.asset_id = a.id)
                 FROM asset a
                 LEFT JOIN asset_decision d ON d.asset_id = a.id
                 WHERE a.state = 'indexed'
@@ -1168,42 +1182,37 @@ final class VaultDatabase: @unchecked Sendable {
                   AND (
                     (d.decision = 'discard' AND (
                       EXISTS (SELECT 1 FROM ocr_line l WHERE l.asset_id = a.id)
-                      OR EXISTS (
-                        SELECT 1 FROM card c WHERE c.asset_id = a.id
-                          AND (trim(c.body) <> '' OR c.fields_json <> '{}')
-                      )
+                      OR EXISTS (SELECT 1 FROM card c WHERE c.asset_id = a.id)
                     ))
                     OR (
                       d.decision IS NULL
                       AND a.usefulness_score IS NOT NULL
-                      AND EXISTS (
-                        SELECT 1 FROM card c WHERE c.asset_id = a.id
-                          AND (trim(c.body) <> '' OR c.fields_json <> '{}')
-                      )
+                      AND EXISTS (SELECT 1 FROM card c WHERE c.asset_id = a.id)
                     )
                   )
                 ORDER BY a.created_at DESC, a.id
-                LIMIT ?
                 """
             )
             defer { sqlite3_finalize(statement) }
-            sqlite3_bind_int64(statement, 1, Int64(limit))
 
             var candidates: [CleanupCandidate] = []
             while sqlite3_step(statement) == SQLITE_ROW {
                 let decision = optionalText(statement, 3)
                     .flatMap { ReviewDecision(rawValue: $0) }
+                let assetID = text(statement, 0)
+                let cardRowCount = Int(sqlite3_column_int(statement, 5))
                 let input = CleanupEligibility.Input(
                     indexed: true,
                     decision: decision,
                     lineCount: Int(sqlite3_column_int(statement, 4)),
-                    nonEmptyCardCount: Int(sqlite3_column_int(statement, 5)),
+                    nonEmptyCardCount: cardRowCount > 0
+                        ? try contentCardCountLocked(assetID: assetID)
+                        : 0,
                     score: optionalDouble(statement, 2)
                 )
                 let reasons = CleanupEligibility.reasons(input)
                 guard !reasons.isEmpty else { continue }
 
-                let assetID = text(statement, 0)
                 let snippet = input.lineCount > 0
                     ? try cleanupSnippetLocked(assetID: assetID)
                     : nil
@@ -1220,7 +1229,7 @@ final class VaultDatabase: @unchecked Sendable {
                     )
                 )
             }
-            return candidates
+            return Array(candidates.prefix(limit))
         }
     }
 

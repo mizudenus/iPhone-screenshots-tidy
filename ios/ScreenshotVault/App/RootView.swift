@@ -176,7 +176,7 @@ struct RootView: View {
 
     /// `simctl launch ... -cleanup-preview|-cleanup-review-preview|
     /// -cleanup-confirm-preview|-cleanup-progress-preview|-cleanup-result-preview|
-    /// -cleanup-empty-preview|-cleanup-error-preview|
+    /// -cleanup-index-failed-preview|-cleanup-empty-preview|-cleanup-error-preview|
     /// -cleanup-blocked-access-preview|-cleanup-blocked-scan-preview`
     /// opens the matching cleanup state on synthetic fixtures. No PhotoKit
     /// read, no vault row, no real OCR or card content, and no deletion.
@@ -188,6 +188,7 @@ struct RootView: View {
             ("-cleanup-confirm-preview", .confirm),
             ("-cleanup-progress-preview", .progress),
             ("-cleanup-result-preview", .result),
+            ("-cleanup-index-failed-preview", .indexFailed),
             ("-cleanup-empty-preview", .empty),
             ("-cleanup-error-preview", .error),
             ("-cleanup-blocked-access-preview", .blockedAccess),

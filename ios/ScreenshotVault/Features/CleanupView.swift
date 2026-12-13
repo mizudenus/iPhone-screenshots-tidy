@@ -40,7 +40,9 @@ struct CleanupView: View {
     @State private var reviewed: Set<String> = []
     @State private var batch: CleanupBatch?
     @State private var showReview = false
-    @State private var confirmIDs: [String] = []
+    /// The reviewed snapshot the confirmation alert names. The run re-checks
+    /// this same snapshot after the alert (C4-1).
+    @State private var confirmBatch: CleanupBatch?
     @State private var confirmCount = 0
     @State private var showConfirm = false
     @State private var summary: CleanupRunSummary?
@@ -502,7 +504,8 @@ struct CleanupView: View {
     }
 
     private func resultSymbol(_ summary: CleanupRunSummary) -> String {
-        if summary.accessDenied || summary.markerWriteFailed || summary.requestFailed {
+        if summary.accessDenied || summary.markerWriteFailed || summary.requestFailed
+            || summary.markerBlocked || summary.markerClearFailed || summary.reviewStale {
             return "exclamationmark.triangle"
         }
         if summary.counts.unverified > 0 { return "questionmark.circle" }
@@ -538,14 +541,16 @@ struct CleanupView: View {
                 isPresented: $showConfirm
             ) {
                 Button(CleanupCopy.confirmAction(confirmCount), role: .destructive) {
-                    let ids = confirmIDs
-                    confirmIDs = []
-                    Task { await runDeletion(ids) }
+                    let confirmed = confirmBatch
+                    confirmBatch = nil
+                    if let confirmed {
+                        Task { await runDeletion(confirmed) }
+                    }
                 }
                 .accessibilityIdentifier("cleanup.confirm.delete")
 
                 Button(CleanupCopy.cancel, role: .cancel) {
-                    confirmIDs = []
+                    confirmBatch = nil
                 }
                 .accessibilityIdentifier("cleanup.confirm.cancel")
             } message: {
@@ -754,13 +759,21 @@ struct CleanupView: View {
             return
         }
         Task {
+            let previous = batch
             guard let prepared = await model.prepareCleanupBatch(ids: Array(selection)) else {
+                // C4-2: a snapshot that no longer verifies keeps no batch and
+                // no acknowledgement alive.
+                let cleared = CleanupBatchRules.snapshotFailedState()
+                batch = cleared.batch
+                reviewed = cleared.acknowledged
                 showNotice(CleanupCopy.listChangedNotice)
                 await load()
                 return
             }
             batch = prepared
-            reviewed = reviewed.intersection(Set(prepared.identifiers))
+            reviewed = CleanupBatchRules.retainedAcknowledgements(
+                acknowledged: reviewed, previous: previous, next: prepared
+            )
             showReview = true
         }
     }
@@ -799,12 +812,13 @@ struct CleanupView: View {
                 return
             }
         }
-        confirmIDs = batch.identifiers
-        confirmCount = confirmIDs.count
+        confirmBatch = batch
+        confirmCount = batch.items.count
         showConfirm = true
     }
 
-    private func runDeletion(_ ids: [String]) async {
+    private func runDeletion(_ confirmed: CleanupBatch) async {
+        let ids = confirmed.identifiers
         guard !ids.isEmpty else { return }
         showReview = false
         phase = .running(ids.count)
@@ -818,7 +832,7 @@ struct CleanupView: View {
                 buckets: buckets
             )
         } else {
-            result = await model.runCleanupDeletion(confirmed: ids)
+            result = await model.runCleanupDeletion(batch: confirmed)
         }
         summary = result
         selection = []
@@ -846,13 +860,9 @@ struct CleanupView: View {
             return
         }
         // Reuse an acknowledgement only for an item whose content is unchanged.
-        var keptAcks: Set<String> = []
-        for item in prepared.items {
-            if let old = previous?.items.first(where: { $0.assetID == item.assetID }),
-               old == item {
-                keptAcks.insert(item.assetID)
-            }
-        }
+        let keptAcks = CleanupBatchRules.retainedAcknowledgements(
+            acknowledged: reviewed, previous: previous, next: prepared
+        )
         batch = prepared
         selection = Set(prepared.identifiers)
         reviewed = keptAcks
@@ -916,7 +926,11 @@ struct CleanupView: View {
         candidates = loaded
         let existing = Set(loaded.map(\.assetID))
         selection = selection.filter { existing.contains($0) }
-        reviewed = reviewed.intersection(selection)
+        // C4-2: an acknowledgement survives a reload only while the candidate's
+        // own content counts still match the reviewed item.
+        reviewed = CleanupBatchRules.retainedAcknowledgements(
+            acknowledged: reviewed, previous: batch, candidates: loaded
+        )
         phase = loaded.isEmpty ? .empty : .ready
     }
 
@@ -986,8 +1000,8 @@ struct CleanupView: View {
         #if DEBUG
         guard preview?.screen == .confirm, !didAutoConfirm else { return }
         didAutoConfirm = true
-        confirmIDs = batch?.identifiers ?? []
-        confirmCount = confirmIDs.count
+        confirmBatch = batch
+        confirmCount = batch?.items.count ?? 0
         showConfirm = true
         #endif
     }
@@ -1026,6 +1040,22 @@ struct CleanupView: View {
                 buckets: buckets
             )
             phase = .result
+        case .indexFailed:
+            // C4-5: the local index update failed after PhotoKit removed the
+            // originals. Synthetic identifiers only; nothing ran.
+            let buckets: [String: CleanupBucket] = [
+                candidates[0].assetID: .moved,
+                candidates[1].assetID: .moved,
+            ]
+            var failed = CleanupRunSummary(
+                selected: 2,
+                counts: CleanupCounts(buckets),
+                buckets: buckets
+            )
+            failed.indexUpdateFailed = true
+            failed.pendingIndexIdentifiers = [candidates[2].assetID]
+            summary = failed
+            phase = .result
         case .empty:
             candidates = []
             phase = .empty
@@ -1050,6 +1080,7 @@ struct CleanupPreview: Identifiable, Equatable {
         case confirm
         case progress
         case result
+        case indexFailed
         case empty
         case error
         case blockedAccess

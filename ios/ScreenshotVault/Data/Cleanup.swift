@@ -22,11 +22,22 @@ enum Cleanup {
     /// A card counts as saved content only when it carries body text or at
     /// least one non-empty field (spec §3.2). Card validation already drops
     /// empty values, so only legacy or damaged rows can fail this.
+    ///
+    /// C4-6: this is the one content rule. The candidate query only narrows by
+    /// card-row existence and then counts with this function, and the review
+    /// snapshot filters with it too, so `candidate.cardCount` and
+    /// `item.cards.count` can never disagree.
     static func cardHasContent(_ card: CaptureCard) -> Bool {
-        if !card.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        cardTextHasContent(body: card.body, fields: card.fields)
+    }
+
+    /// The body/field rule on raw column values, shared by every caller that
+    /// has to decide card content without a decoded card.
+    static func cardTextHasContent(body: String, fields: [String: String]) -> Bool {
+        if !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return true
         }
-        return card.fields.values.contains {
+        return fields.values.contains {
             !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
     }
@@ -120,6 +131,11 @@ struct CleanupBatch: Equatable {
     var identifiers: [String] { items.map(\.assetID) }
     var cardCount: Int { items.reduce(0) { $0 + $1.cardCount } }
     var isWithinCap: Bool { items.count <= Cleanup.maxSelectionCount }
+    /// C4-7: no identifier appears twice. Nothing on the deletion path assumes
+    /// the query gives unique rows.
+    var hasUniqueIdentifiers: Bool { Set(identifiers).count == identifiers.count }
+    /// The snapshot the run may act on: capped and duplicate-free.
+    var isWellFormed: Bool { isWithinCap && hasUniqueIdentifiers }
     /// T1 can only delete when every item has something to review.
     var isReviewable: Bool {
         !items.isEmpty && items.allSatisfy(CleanupBatchRules.hasReviewableContent)
@@ -174,6 +190,73 @@ enum CleanupBatchRules {
         guard lines.map(\.text) == item.ocrLines else { return false }
         return true
     }
+
+    /// First-wins identifier index (C4-7). Never traps on a duplicate, so a
+    /// changed query or join cannot crash the deletion path.
+    static func byIdentifier(_ candidates: [CleanupCandidate]) -> [String: CleanupCandidate] {
+        var map: [String: CleanupCandidate] = [:]
+        map.reserveCapacity(candidates.count)
+        for candidate in candidates where map[candidate.assetID] == nil {
+            map[candidate.assetID] = candidate
+        }
+        return map
+    }
+
+    /// Acknowledgements that may survive a new batch (C4-2). Only an item whose
+    /// identifier *and* content are identical to the item the user just
+    /// reviewed keeps its "I reviewed this"; a changed line, card, decision, or
+    /// reason drops it.
+    static func retainedAcknowledgements(
+        acknowledged: Set<String>,
+        previous: CleanupBatch?,
+        next: CleanupBatch
+    ) -> Set<String> {
+        guard !acknowledged.isEmpty, let previous else { return [] }
+        var previousByID: [String: CleanupBatchItem] = [:]
+        previousByID.reserveCapacity(previous.items.count)
+        for item in previous.items where previousByID[item.assetID] == nil {
+            previousByID[item.assetID] = item
+        }
+        var kept: Set<String> = []
+        for item in next.items where acknowledged.contains(item.assetID) {
+            if previousByID[item.assetID] == item { kept.insert(item.assetID) }
+        }
+        return kept
+    }
+
+    /// Coarse acknowledgement retention for a candidate reload, where only the
+    /// candidate's own content counts are available. The exact item-equality
+    /// check runs again when the review sheet is reopened (C4-2).
+    static func retainedAcknowledgements(
+        acknowledged: Set<String>,
+        previous: CleanupBatch?,
+        candidates: [CleanupCandidate]
+    ) -> Set<String> {
+        guard !acknowledged.isEmpty, let previous else { return [] }
+        let byID = byIdentifier(candidates)
+        var kept: Set<String> = []
+        for item in previous.items where acknowledged.contains(item.assetID) {
+            guard let candidate = byID[item.assetID] else { continue }
+            guard candidate.reasons == item.reasons,
+                  candidate.decision == item.decision,
+                  candidate.lineCount == item.lineCount,
+                  candidate.cardCount == item.cardCount else { continue }
+            kept.insert(item.assetID)
+        }
+        return kept
+    }
+
+    /// Review state the sheet falls back to when the prepared batch no longer
+    /// matches live data (C4-2): no batch, no acknowledgement. Shared so the
+    /// decision is pinned off-device instead of living only in the view.
+    struct ReviewState: Equatable {
+        var batch: CleanupBatch?
+        var acknowledged: Set<String>
+    }
+
+    static func snapshotFailedState() -> ReviewState {
+        ReviewState(batch: nil, acknowledged: [])
+    }
 }
 
 // MARK: - Deletion result classification (C-DEL-3)
@@ -195,6 +278,13 @@ enum CleanupDeletion {
     ///   itself failed (then no item is claimed as moved).
     /// - `requestFailed`: `performChanges` threw; absent items are `unverified`,
     ///   present items `stayed`, and nothing is counted as moved.
+    ///
+    /// C4-8: `.unverified` is a *claim* bucket, not a row-retention bucket. A
+    /// failed request plus a successful after-fetch that reports an identifier
+    /// absent still removes that asset's rows, because row removal follows the
+    /// absence evidence, not the request outcome. When the after-fetch itself
+    /// fails, only `.alreadyGone` rows are removed. Do not "fix" this by tying
+    /// row retention to the request result.
     static func classify(
         confirmed: [String],
         alreadyGone: Set<String>,
@@ -233,6 +323,137 @@ enum CleanupDeletion {
     }
 }
 
+// MARK: - One confirmed batch (C-DEL-1…7)
+
+/// Outcome of the single PhotoKit delete request, mapped to fixed cases so no
+/// raw error text reaches a screen or a log (C-DEL-3).
+enum CleanupDeleteOutcome: Equatable {
+    case notAttempted
+    case deleted
+    case accessDenied
+    case failed
+}
+
+/// The side effects one confirmed batch needs. The app injects PhotoKit, the
+/// marker file, and the vault; the harness injects recording fakes, so the
+/// order of operations and every no-mutation gate are testable off-device
+/// (C4-1, C4-3, C4-4). Nothing here reads, stores, or returns card or OCR text.
+struct CleanupRunEnvironment {
+    /// Full Photos access right now (the app also requires a readable vault).
+    var accessGranted: () -> Bool
+    /// A marker from an earlier batch is still present.
+    var markerExists: () -> Bool
+    /// Re-reads live content and compares it with the reviewed snapshot.
+    var verifySnapshot: () async -> Bool
+    /// Writes the marker; throws when it cannot be written.
+    var writeMarker: ([String]) throws -> Void
+    /// Identifier -> present map, or nil when access is not full.
+    var presence: ([String]) async -> [String: Bool]?
+    /// The single PhotoKit change request.
+    var delete: ([String]) async -> CleanupDeleteOutcome
+    /// Vault row removal for confirmed-absent identifiers.
+    var removeRows: ([String]) -> CleanupRowRemoval
+    /// Attempts the marker clear and reports whether the file is gone.
+    var clearMarker: () -> Bool
+}
+
+extension CleanupDeletion {
+    /// Runs one confirmed batch through the injected environment. Order of
+    /// operations (C-DEL-1/2/3/5/6/7): access, an existing-marker guard, a
+    /// fresh snapshot check, the marker write, presence, the one delete, the
+    /// after-fetch, classification, row removal for confirmed-absent
+    /// screenshots, then the marker clear only where the after-fetch succeeded
+    /// and every row removal completed.
+    ///
+    /// Every failing gate returns a no-mutation summary: no PhotoKit call, no
+    /// row removal, and no marker clear happen past it.
+    static func run(
+        batch: CleanupBatch,
+        env: CleanupRunEnvironment
+    ) async -> CleanupRunSummary {
+        let confirmed = batch.identifiers
+        var summary = CleanupRunSummary(
+            selected: min(confirmed.count, Cleanup.maxSelectionCount)
+        )
+        guard !batch.items.isEmpty, batch.isWellFormed else { return summary }
+
+        guard env.accessGranted() else {
+            summary.accessDenied = true
+            return summary
+        }
+        // A marker from a batch that never finished blocks a new one, even if
+        // the screen somehow offered it (C-DEL-6).
+        guard !env.markerExists() else {
+            summary.markerBlocked = true
+            return summary
+        }
+
+        // C4-1 (C-DEL-2): the reviewed snapshot is re-read after the
+        // confirmation alert and before the marker write or any PhotoKit call.
+        guard await env.verifySnapshot() else {
+            summary.reviewStale = true
+            return summary
+        }
+
+        // C-DEL-6: the marker is written before any PhotoKit call; if it cannot
+        // be written, no PhotoKit call is made.
+        do {
+            try env.writeMarker(confirmed)
+        } catch {
+            summary.markerWriteFailed = true
+            return summary
+        }
+
+        guard let presenceBefore = await env.presence(confirmed) else {
+            // Access changed between the check and the read. Nothing was
+            // deleted; the marker is cleared only if it actually went away
+            // (C4-3).
+            summary.accessDenied = true
+            if !env.clearMarker() { summary.markerClearFailed = true }
+            return summary
+        }
+        let presentBefore = Set(presenceBefore.filter { $0.value }.keys)
+        let alreadyGone = Set(confirmed).filter { !presentBefore.contains($0) }
+        let toDelete = confirmed.filter { presentBefore.contains($0) }
+
+        let outcome = toDelete.isEmpty ? .notAttempted : await env.delete(toDelete)
+        summary.accessDenied = outcome == .accessDenied
+        summary.requestFailed = outcome == .failed
+
+        let presenceAfter = await env.presence(confirmed)
+        let presentAfter = presenceAfter.map { map in
+            Set(map.filter { $0.value }.keys)
+        }
+        let buckets = CleanupDeletion.classify(
+            confirmed: confirmed,
+            alreadyGone: alreadyGone,
+            presentAfter: presentAfter,
+            requestFailed: summary.requestFailed
+        )
+        summary.buckets = buckets
+        summary.counts = CleanupCounts(buckets)
+
+        // Rows leave only where PhotoKit evidence says the asset is absent; a
+        // failed re-fetch leaves them in place (C-DEL-7).
+        let removable = CleanupDeletion.removableIdentifiers(
+            confirmed: confirmed,
+            alreadyGone: alreadyGone,
+            presentAfter: presentAfter
+        )
+        let removal = removable.isEmpty ? CleanupRowRemoval() : env.removeRows(removable)
+        summary.indexUpdateFailed = !removal.isComplete
+        summary.pendingIndexIdentifiers = summary.indexUpdateFailed ? removal.failedIDs : []
+
+        if CleanupMarkerDecision.clearAfterRun(
+            presentAfterKnown: presentAfter != nil,
+            removalComplete: removal.isComplete
+        ), !env.clearMarker() {
+            summary.markerClearFailed = true
+        }
+        return summary
+    }
+}
+
 struct CleanupCounts: Equatable {
     var moved = 0
     var stayed = 0
@@ -264,6 +485,16 @@ struct CleanupRunSummary: Equatable {
     var accessDenied = false
     var markerWriteFailed = false
     var indexUpdateFailed = false
+    /// The reviewed snapshot no longer matched live data, so nothing ran
+    /// (C4-1). Points at the existing "this list changed" copy.
+    var reviewStale = false
+    /// A marker from an earlier batch was still present, so nothing ran (C4-3
+    /// hardening). Points at the existing interrupted-cleanup copy.
+    var markerBlocked = false
+    /// The marker clear failed and the file is still present, so the flow stays
+    /// blocked (C4-3). Also points at the interrupted-cleanup copy; it never
+    /// claims the marker is gone.
+    var markerClearFailed = false
     /// In-memory bucket per confirmed identifier, for a Try Again of the stayed
     /// items only. Never persisted, logged, or exported (C-DEL-3).
     var buckets: [String: CleanupBucket] = [:]
@@ -394,8 +625,13 @@ struct CleanupMarkerFile {
         }
     }
 
-    func clear() {
+    /// Removes the marker. Reports whether the file is actually gone: a failed
+    /// delete leaves it in place, so the caller can never report the marker
+    /// gone (C4-3). An already-absent file counts as cleared.
+    @discardableResult
+    func clear() -> Bool {
         try? FileManager.default.removeItem(at: url)
+        return !exists
     }
 
     /// Whether a marker is present. Never reads or returns its contents.
@@ -425,6 +661,31 @@ struct CleanupReconcilePlan: Equatable {
     var isTerminal: Bool { unverified.isEmpty }
 }
 
+/// Clear / keep decisions for the marker (C-DEL-6/7, C4-3, C4-4). Pure, so a
+/// failed clear or a missing database can never be mistaken for a resolved
+/// batch.
+enum CleanupMarkerDecision {
+    /// End of a run: clear only when the after-fetch succeeded and every
+    /// confirmed-absent row was removed. A nil after-fetch keeps the marker.
+    static func clearAfterRun(presentAfterKnown: Bool, removalComplete: Bool) -> Bool {
+        presentAfterKnown && removalComplete
+    }
+
+    /// Launch reconciliation: clear only when every identifier is resolved and,
+    /// when any identifier was absent, a database existed and removed every
+    /// such row. A nil database never clears (C4-4).
+    static func clearAfterReconcile(
+        plan: CleanupReconcilePlan,
+        databaseAvailable: Bool,
+        removal: CleanupRowRemoval?
+    ) -> Bool {
+        guard plan.isTerminal else { return false }
+        guard !plan.absent.isEmpty else { return true }
+        guard databaseAvailable, let removal else { return false }
+        return removal.isComplete
+    }
+}
+
 // MARK: - Fixed copy (spec §3, C-DEL-4)
 
 /// Every string on the cleanup surfaces. Centralized so QA can assert exact
@@ -439,8 +700,9 @@ enum CleanupCopy {
     static let sectionCardsTitle = "Saved in cards"
     static let sectionCardsCaption =
         "The content is saved in a card. The screenshot can go."
+    /// C4-5: the exact approved Recently Deleted explanation, unchanged.
     static let footer =
-        "Nothing is deleted until you confirm, and Photos can restore it from Recently Deleted."
+        "Photos keeps deleted items in Recently Deleted. Open Recently Deleted in Photos to restore them."
     static let screenFooter = footer
     static let capNotice = "You can review up to 50 screenshots at a time."
     static let listChangedNotice = "This list changed. Review the screenshots again."
@@ -518,8 +780,11 @@ enum CleanupCopy {
         "Photos reported the request completed. Check Recently Deleted in Photos to confirm."
     static let indexUpdateFailedTitle =
         "The screenshots moved to Recently Deleted, but this app couldn't update its list."
+    /// C4-5 (spec §8 ruling 14): exactly the approved Recently Deleted
+    /// explanation, nothing else. The failed list update is named by the title
+    /// and the action sits on the Try Again button, so the body adds no hint.
     static let indexUpdateFailedBody =
-        "Try Again updates this app's list. Photos keeps deleted items in Recently Deleted."
+        "Photos keeps deleted items in Recently Deleted. Open Recently Deleted in Photos to restore them."
 
     static func screenshotNoun(_ count: Int) -> String {
         count == 1 ? "1 screenshot" : "\(count) screenshots"
@@ -535,6 +800,27 @@ enum CleanupCopy {
     /// C2 copy selection from the in-memory summary only. Counts always sum to
     /// the confirmed selection; no claim outruns PhotoKit evidence.
     static func result(_ summary: CleanupRunSummary) -> Result {
+        // Nothing ran because the reviewed snapshot changed after the alert
+        // (C4-1): reuse the existing list-changed copy.
+        if summary.reviewStale {
+            return Result(
+                title: listChangedNotice,
+                body: nil,
+                retryStayed: false,
+                retryIndex: false
+            )
+        }
+        // The marker is still present, so the flow stays blocked. The approved
+        // interrupted-cleanup copy is reused; nothing claims the marker is gone
+        // (C4-3).
+        if summary.markerBlocked || summary.markerClearFailed {
+            return Result(
+                title: blockedInterruptedTitle,
+                body: blockedInterruptedBody,
+                retryStayed: false,
+                retryIndex: false
+            )
+        }
         if summary.accessDenied {
             return Result(
                 title: accessChangedTitle,
