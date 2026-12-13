@@ -229,7 +229,7 @@ fi
 say "evidence: gate.json + sanitized log only"
 
 # --- aggregate summary + assertion -------------------------------------------
-SUMMARY=$("$PY" - "$OUT/gate.json" "$COUNT" "$RESET_INDEX" <<'PY'
+SUMMARY=$("$PY" - "$OUT/gate.json" "$COUNT" "$RESET_INDEX" "$EXPECT_FAILED" <<'PY'
 import json, sys
 g = json.load(open(sys.argv[1]))
 count = int(sys.argv[2])
