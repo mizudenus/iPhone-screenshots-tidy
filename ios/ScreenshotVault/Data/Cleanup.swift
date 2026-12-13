@@ -1277,11 +1277,14 @@ enum CleanupCopy {
         count == 1 ? "1 selected" : "\(count) selected"
     }
 
+    /// R2 (spec §3.4 item 1, §8 ruling 23): one label per stored state.
+    /// "Not labeled" is retired; an unset decision reads "Unreviewed".
     static func decisionLabel(_ decision: ReviewDecision?) -> String {
         switch decision {
         case .discard: "Not useful"
         case .keep: "Kept"
-        case .review, .none: "Not labeled"
+        case .review: "Needs a look"
+        case .none: "Unreviewed"
         }
     }
 

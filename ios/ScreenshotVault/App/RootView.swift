@@ -220,14 +220,18 @@ struct RootView: View {
     }
 
     /// `simctl launch ... -review-preview|-review-select-preview|
-    /// -review-cleanup-preview` opens the matching R2 Review state on synthetic
-    /// rows. No PhotoKit read, no vault row, no real OCR or card content.
+    /// -review-cleanup-preview|-review-nocontent-preview` opens the matching R2
+    /// Review state on synthetic rows. `-review-cleanup-preview` renders the
+    /// seeded T1 text-review screen (the real CleanupView fixture), not the
+    /// select bar; `-review-nocontent-preview` opens the no-content group. No
+    /// PhotoKit read, no vault row, no real OCR or card content.
     private func presentReviewPreviewIfRequested() {
         let arguments = ProcessInfo.processInfo.arguments
         let routes: [(argument: String, screen: ReviewPreview.Screen)] = [
             ("-review-preview", .list),
             ("-review-select-preview", .select),
-            ("-review-cleanup-preview", .cleanup),
+            ("-review-cleanup-preview", .t1Review),
+            ("-review-nocontent-preview", .noContent),
         ]
         guard let route = routes.first(where: { arguments.contains($0.argument) }) else {
             return

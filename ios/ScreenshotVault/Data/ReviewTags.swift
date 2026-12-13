@@ -36,13 +36,17 @@ enum ReviewChip: String, CaseIterable, Identifiable, Equatable {
         }
     }
 
+    /// R2 spec §3.7: chips are the C0 filter row, so they carry the shipped
+    /// `cleanup.filter.*` identifiers. The earlier `review.chip.*` names are
+    /// retired; the harness asserts the new names in the same block that
+    /// records the retirement (ios/Harness/main.swift, "R2 chip row").
     var identifier: String {
         switch self {
-        case .all: "review.chip.all"
-        case .unreviewed: "review.chip.unreviewed"
-        case .keep: "review.chip.keep"
-        case .review: "review.chip.review"
-        case .notUseful: "review.chip.notuseful"
+        case .all: "cleanup.filter.all"
+        case .unreviewed: "cleanup.filter.unreviewed"
+        case .keep: "cleanup.filter.keep"
+        case .review: "cleanup.filter.needsalook"
+        case .notUseful: "cleanup.filter.notuseful"
         }
     }
 
@@ -59,8 +63,9 @@ enum ReviewChip: String, CaseIterable, Identifiable, Equatable {
     }
 }
 
-/// Exact per-chip counts from the stored decisions (`decisionCounts`). They are
-/// recomputed on every label change, so a chip can never show a stale number.
+/// Exact per-chip counts. R2 (spec §3.3, F4): every chip label counts
+/// *reviewable* screenshots only, so the four tag labels sum to All and a
+/// zero-content row can never appear in a chip or inflate its number.
 struct ReviewChipCounts: Equatable {
     var keep = 0
     var review = 0
@@ -78,12 +83,13 @@ struct ReviewChipCounts: Equatable {
         self.unreviewed = unreviewed
     }
 
-    /// Maps the vault's decision counts (`discard` is the Not useful tag).
-    init(queue: VaultDatabase.ReviewQueueCounts) {
-        keep = queue.keep
-        review = queue.review
-        notUseful = queue.discard
-        unreviewed = queue.undecided
+    /// Maps the content-filtered vault counts (`reviewSelectionCounts`). The
+    /// unfiltered stored-decision totals are never a chip label.
+    init(review counts: ReviewSelectionCounts) {
+        keep = counts.reviewableKeep
+        review = counts.reviewableReview
+        notUseful = counts.reviewableNotUseful
+        unreviewed = counts.reviewableUnreviewed
     }
 
     func count(for chip: ReviewChip) -> Int {
@@ -100,14 +106,54 @@ struct ReviewChipCounts: Equatable {
 /// Chip filtering and ordering. The chip decides membership; the existing sort
 /// menu decides order (default newest-first, F6.12).
 enum ReviewChipFiltering {
+    /// Membership is decision **and** content: a zero-content screenshot is
+    /// reachable only through the "No text to review" entry, never a tag chip.
     static func rows(_ rows: [ReviewRow], chip: ReviewChip) -> [ReviewRow] {
-        rows.filter { chip.includes($0.decision) }
+        rows.filter { $0.isReviewable && chip.includes($0.decision) }
     }
 
     static func ordered(
         _ rows: [ReviewRow], chip: ReviewChip, sort: ReviewSort
     ) -> [ReviewRow] {
         ReviewSorting.sorted(self.rows(rows, chip: chip), by: sort)
+    }
+
+    /// The same order applied to paged grid tiles when the sort menu changes.
+    /// Keyset paging stays in `(created_at DESC, id ASC)` order; this only
+    /// reorders the tiles already loaded. Ties break on the asset key so the
+    /// order is deterministic without rendering an identifier.
+    static func ordered(
+        _ candidates: [CleanupCandidate], sort: ReviewSort
+    ) -> [CleanupCandidate] {
+        candidates.sorted { lhs, rhs in
+            switch sort {
+            case .newest:
+                if let order = candidateDateOrder(lhs, rhs) { return order }
+            case .oldest:
+                if let order = candidateDateOrder(rhs, lhs) { return order }
+            case .suggested:
+                let lhsBand = lhs.band?.sortRank ?? 3
+                let rhsBand = rhs.band?.sortRank ?? 3
+                if lhsBand != rhsBand { return lhsBand < rhsBand }
+                let lhsScore = lhs.score ?? -1
+                let rhsScore = rhs.score ?? -1
+                if lhsScore != rhsScore { return lhsScore > rhsScore }
+                if let order = candidateDateOrder(lhs, rhs) { return order }
+            }
+            return lhs.assetID < rhs.assetID
+        }
+    }
+
+    /// Newest-first date order, or nil when the dates tie or are both absent.
+    private static func candidateDateOrder(
+        _ lhs: CleanupCandidate, _ rhs: CleanupCandidate
+    ) -> Bool? {
+        switch (lhs.createdAt, rhs.createdAt) {
+        case let (l?, r?): return l == r ? nil : l > r
+        case (nil, nil): return nil
+        case (nil, _): return false
+        case (_, nil): return true
+        }
     }
 }
 
@@ -120,16 +166,23 @@ enum ReviewChipChange {
     }
 }
 
-/// Exact per-chip *reviewable* counts (F6.14). The chip label count is the
-/// stored-decision count above; these are the content-filtered counts Select All
-/// uses, so a zero-content row can never make the cap notice lie and a finished
-/// fill is recognized as complete.
+/// Exact per-chip *reviewable* counts (F6.14), now also the source of the chip
+/// labels and of the review header caption (R2 F3/F4). `reviewable` is exactly
+/// the All chip count and the four tag counts sum to it; `noContent` is the
+/// remainder of the index that no chip may contain.
 struct ReviewSelectionCounts: Equatable {
     var reviewable = 0
     var reviewableUnreviewed = 0
     var reviewableKeep = 0
     var reviewableReview = 0
     var reviewableNotUseful = 0
+    /// Screenshots with a readable saved card (the caption's M).
+    var savedCards = 0
+    /// Indexed screenshots with no OCR text and no readable card.
+    var noContent = 0
+
+    /// Every indexed screenshot = the four tag groups + zero-content.
+    var indexed: Int { reviewable + noContent }
 
     init() {}
 
@@ -138,13 +191,23 @@ struct ReviewSelectionCounts: Equatable {
         reviewableUnreviewed: Int,
         reviewableKeep: Int,
         reviewableReview: Int,
-        reviewableNotUseful: Int
+        reviewableNotUseful: Int,
+        savedCards: Int = 0,
+        noContent: Int = 0
     ) {
         self.reviewable = reviewable
         self.reviewableUnreviewed = reviewableUnreviewed
         self.reviewableKeep = reviewableKeep
         self.reviewableReview = reviewableReview
         self.reviewableNotUseful = reviewableNotUseful
+        self.savedCards = savedCards
+        self.noContent = noContent
+    }
+
+    /// True when the four tag counts add up to All (the F4 invariant).
+    var tagsSumToAll: Bool {
+        reviewableUnreviewed + reviewableKeep + reviewableReview + reviewableNotUseful
+            == reviewable
     }
 
     func reviewable(for chip: ReviewChip) -> Int {

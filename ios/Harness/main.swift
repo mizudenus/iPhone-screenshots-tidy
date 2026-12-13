@@ -4523,8 +4523,29 @@ do {
                "Unreviewed 12")
     checkEqual("R2: cleanup action carries the count",
                ReviewCopy.cleanupAction(3), "Review 3…")
-    checkEqual("R2: tab identifiers", ReviewChip.notUseful.identifier,
-               "review.chip.notuseful")
+    // R2 spec §3.7: the tag chips are the C0 filter row and carry the shipped
+    // `cleanup.filter.*` identifiers. The earlier `review.chip.*` names are
+    // retired here; nothing in the app or the harness asserts them any more.
+    checkEqual(
+        "R2: chip identifiers are the C0 filter identifiers",
+        ReviewChip.allCases.map(\.identifier),
+        [
+            "cleanup.filter.all", "cleanup.filter.unreviewed", "cleanup.filter.keep",
+            "cleanup.filter.needsalook", "cleanup.filter.notuseful",
+        ]
+    )
+    check("R2: the retired review.chip.* prefix is gone",
+          ReviewChip.allCases.allSatisfy { !$0.identifier.hasPrefix("review.chip") })
+    checkEqual(
+        "R2: chip VoiceOver names the label, the filter role, and the count",
+        ReviewCopy.chipVoiceOver("Keep", count: 37, selected: false),
+        "Keep, filter, 37 screenshots"
+    )
+    checkEqual(
+        "R2: the active chip announces selected",
+        ReviewCopy.chipVoiceOver("Unreviewed", count: 0, selected: true),
+        "Unreviewed, filter, 0 screenshots, selected"
+    )
 
     for chip in ReviewChip.allCases {
         let tag: ReviewDecision? = switch chip {
@@ -4542,18 +4563,47 @@ do {
     check("R2: Needs a look excludes discard", !ReviewChip.review.includes(.discard))
     check("R2: Not useful excludes review", !ReviewChip.notUseful.includes(.review))
 
-    // Counts come from stored decisions and always integrate to the total.
-    let queueCounts = VaultDatabase.ReviewQueueCounts(
-        keep: 4, review: 3, discard: 2, undecided: 11
+    // R2 F4: chip labels come from the content-filtered counts, so the four tag
+    // counts partition the reviewable library and equal the caption's N. A
+    // zero-content row appears in no chip and only in the caption entry.
+    let selectionTotals = ReviewSelectionCounts(
+        reviewable: 20, reviewableUnreviewed: 11, reviewableKeep: 4,
+        reviewableReview: 3, reviewableNotUseful: 2, savedCards: 6, noContent: 7
     )
-    let counts = ReviewChipCounts(queue: queueCounts)
-    checkEqual("R2: All count is every indexed screenshot", counts.count(for: .all), 20)
-    checkEqual("R2: Unreviewed count is undecided",
+    let counts = ReviewChipCounts(review: selectionTotals)
+    checkEqual("R2: All count is the reviewable total", counts.count(for: .all), 20)
+    checkEqual("R2: Unreviewed count is reviewable and untagged",
                counts.count(for: .unreviewed), 11)
     checkEqual("R2: Keep count", counts.count(for: .keep), 4)
     checkEqual("R2: Needs a look count", counts.count(for: .review), 3)
     checkEqual("R2: Not useful count", counts.count(for: .notUseful), 2)
-    checkEqual("R2: chip counts integrate to the total", counts.indexed, 20)
+    checkEqual("R2: the four tag counts sum to All",
+               counts.count(for: .unreviewed) + counts.count(for: .keep)
+                 + counts.count(for: .review) + counts.count(for: .notUseful),
+               counts.count(for: .all))
+    check("R2: the counts struct reports the partition", selectionTotals.tagsSumToAll)
+    checkEqual("R2: indexed is reviewable plus zero-content",
+               selectionTotals.indexed, 27)
+    checkEqual("R2: the caption's N is exactly the All chip",
+               CleanupCopy.countCaption(
+                   ready: counts.count(for: .all), cards: selectionTotals.savedCards
+               ),
+               "20 ready to review · 6 saved cards")
+    checkEqual("R2: the no-content caption is the zero-content remainder",
+               CleanupCopy.noContentCaption(selectionTotals.noContent),
+               "7 have no text to review.")
+
+    // R2 F2: one badge label per stored state. "Not labeled" is retired.
+    checkEqual("R2: Keep badge", CleanupCopy.decisionLabel(.keep), "Kept")
+    checkEqual("R2: Needs a look badge", CleanupCopy.decisionLabel(.review),
+               "Needs a look")
+    checkEqual("R2: Not useful badge", CleanupCopy.decisionLabel(.discard),
+               "Not useful")
+    checkEqual("R2: unset decision reads Unreviewed",
+               CleanupCopy.decisionLabel(nil), "Unreviewed")
+    check("R2: 'Not labeled' is retired",
+          ([ReviewDecision.keep, .review, .discard, nil] as [ReviewDecision?])
+            .allSatisfy { CleanupCopy.decisionLabel($0) != "Not labeled" })
 
     // Exact reviewable counts: the label count may include zero-content rows,
     // the Select All count never does.
@@ -4620,15 +4670,21 @@ do {
                cardRow.cleanupCandidate.cardCount, 2)
     checkEqual("R2: the default sort is newest", ReviewSort.default, .newest)
 
-    // Chip membership: a row belongs to exactly its tag's chip.
+    // Chip membership: a reviewable row belongs to exactly its tag's chip, and a
+    // zero-content row belongs to none (R2 F4).
     let sample = [ocrRow, cardRow, zeroRow,
                   ocrRow.with(decision: .keep),
                   ocrRow.with(decision: .review),
                   ocrRow.with(decision: .discard)]
-    checkEqual("R2: All keeps every row",
-               ReviewChipFiltering.rows(sample, chip: .all).count, 6)
-    checkEqual("R2: Unreviewed keeps only untagged rows",
-               ReviewChipFiltering.rows(sample, chip: .unreviewed).count, 3)
+    checkEqual("R2: All keeps every reviewable row",
+               ReviewChipFiltering.rows(sample, chip: .all).count, 5)
+    checkEqual("R2: Unreviewed keeps only reviewable untagged rows",
+               ReviewChipFiltering.rows(sample, chip: .unreviewed).count, 2)
+    check("R2: no chip contains the zero-content row",
+          ReviewChip.allCases.allSatisfy { chip in
+              !ReviewChipFiltering.rows(sample, chip: chip)
+                  .contains { $0.assetID == zeroRow.assetID }
+          })
     checkEqual("R2: Keep keeps only keep rows",
                ReviewChipFiltering.rows(sample, chip: .keep).map(\.assetID),
                [ocrRow.assetID])
@@ -4871,10 +4927,9 @@ do {
     checkEqual("R2: stored Needs a look count", stored.review, 1)
     checkEqual("R2: stored Not useful count", stored.discard, 2)
     checkEqual("R2: stored Unreviewed count", stored.undecided, 4)
-    let chips = ReviewChipCounts(queue: stored)
-    checkEqual("R2: All chip count is the indexed total", chips.count(for: .all), 8)
-    checkEqual("R2: Unreviewed chip count", chips.count(for: .unreviewed), 4)
 
+    // R2 F4: the chip labels are the content-filtered counts, so the zero-content
+    // row is in no chip and the four tag counts sum to All.
     let selectionCounts = try chipDB.reviewSelectionCounts()
     checkEqual("R2: exact reviewable total", selectionCounts.reviewable, 7)
     checkEqual("R2: exact unreviewed reviewable",
@@ -4884,6 +4939,29 @@ do {
                selectionCounts.reviewableReview, 1)
     checkEqual("R2: exact Not useful reviewable",
                selectionCounts.reviewableNotUseful, 2)
+    checkEqual("R2: exact saved-cards count for the caption",
+               selectionCounts.savedCards, 1)
+    checkEqual("R2: exact zero-content remainder", selectionCounts.noContent, 1)
+    check("R2: the real four tag counts sum to All",
+          selectionCounts.tagsSumToAll)
+    checkEqual("R2: the real caption's N is the All chip",
+               CleanupCopy.countCaption(
+                   ready: selectionCounts.reviewable,
+                   cards: selectionCounts.savedCards
+               ),
+               "7 ready to review · 1 saved card")
+    checkEqual("R2: the real zero-content caption",
+               CleanupCopy.noContentCaption(selectionCounts.noContent),
+               "1 has no text to review.")
+    let chips = ReviewChipCounts(review: selectionCounts)
+    checkEqual("R2: All chip count is the reviewable total",
+               chips.count(for: .all), 7)
+    checkEqual("R2: Unreviewed chip count", chips.count(for: .unreviewed), 3)
+    checkEqual("R2: Keep chip count", chips.count(for: .keep), 1)
+    checkEqual("R2: Needs a look chip count", chips.count(for: .review), 1)
+    checkEqual("R2: Not useful chip count", chips.count(for: .notUseful), 2)
+    check("R2: the zero-content row is counted once and chipped never",
+          selectionCounts.indexed == 8)
     check("R2: a zero-content row is not selectable",
           selectionCounts.eligibleNonKept(for: .unreviewed) == 3)
 
@@ -4933,6 +5011,16 @@ do {
           reviewRows.first { $0.assetID == "r2-db-c" }?.isReviewable == true)
     check("R2: review snapshot marks the zero-content row",
           reviewRows.first { $0.assetID == "r2-db-d" }?.isReviewable == false)
+    check("R2: chip membership keeps the zero-content row out of every chip",
+          ReviewChip.allCases.allSatisfy { chip in
+              !ReviewChipFiltering.rows(reviewRows, chip: chip)
+                  .contains { $0.assetID == "r2-db-d" }
+          })
+    checkEqual("R2: All membership equals the reviewable count",
+               ReviewChipFiltering.rows(reviewRows, chip: .all).count, 7)
+    let noContentPage = try chipDB.cleanupPage(filter: .noContent)
+    checkEqual("R2: the no-content group page holds only the zero-content row",
+               noContentPage.candidates.map(\.assetID), ["r2-db-d"])
     var unreviewedSelection = CleanupSelection()
     unreviewedSelection.replaceSelection(
         unreviewedPage.candidates.filter { $0.assetID != "r2-db-c" }
@@ -4962,6 +5050,8 @@ do {
                refreshedSelectionCounts.reviewableUnreviewed, 2)
     checkEqual("R2: exact Kept count follows the tag change",
                refreshedSelectionCounts.reviewableKeep, 2)
+    check("R2: the partition holds after a tag change",
+          refreshedSelectionCounts.tagsSumToAll)
 
     // Undo of a tag change restores both chips and counts.
     try chipDB.clearDecision(forAsset: "r2-db-a")
