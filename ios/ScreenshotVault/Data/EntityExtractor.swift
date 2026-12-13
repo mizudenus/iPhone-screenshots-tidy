@@ -18,16 +18,38 @@ struct ExtractedEntity: Equatable {
 
 /// Pure, on-device entity extraction over stored OCR lines.
 ///
-/// NSDataDetector is local-only and never touches the network. Emails and
-/// amounts use two small anchored regexes because the detector does not return
-/// them as their own kinds. The function is deterministic, has no I/O, and is
-/// safe to run off the main actor. Values stay on this device.
+/// Candidate generation mirrors the Python reference in
+/// `benchmarks/usefulness/entities.py`: anchored regexes choose the span for
+/// phones and dates, and `NSDataDetector` (local-only, never touches the
+/// network) is used for links only. The detector used to generate phone and
+/// date candidates too, and its spans — leading words, a trailing clock, bare
+/// order numbers — produced the residuals measured in
+/// `benchmarks/usefulness/ENTITY-RESIDUALS-2026-12-13.md`. Validators are
+/// independent of generation and run on the matched span, so "contains a date"
+/// and "contains a phone number" mean what they say.
 ///
-/// The detector is deliberately permissive: it tags a status-bar clock or a
-/// weekday as `.date` and a bare digit run as a phone number. Both kinds are
-/// therefore validated against the accepted shapes in
-/// `benchmarks/usefulness/entities.py` before they are stored, so "contains a
-/// date" and "contains a phone number" mean what they say.
+/// Supported grammar is deliberately narrow, matching the reference:
+/// - Dates: English month names with a day, optionally a year (`Dec 25`,
+///   `December 25, 2026`, `Dec. 25`), or numeric `Y-M-D` / `M-D-Y` / `D-M-Y`
+///   with a two- or four-digit year (`2026-12-13`, `12/25/2026`, `25.12.2026`).
+///   Day-first month names (`25 Dec 2026`), localized month names, and
+///   free-form phrases ("Christmas Day", "next Friday") are out of scope. The
+///   year is range-checked 1990–2100 in both paths. Month-name dates check the
+///   day as a 1–31 range only, so `Apr 31` / `Feb 30` pass there; numeric dates
+///   use full calendar validation in both implementations (pre-existing and
+///   parity-neutral).
+/// - Phones: a `+` international group (7–15 digits) or a 3–4 / 3 / 4 national
+///   group with separators (10–11 digits). 7–9 digit groups without `+` are
+///   rejected as order numbers or codes. Four real shapes are not generated at
+///   all: the 3-4-4 eleven-digit national-trunk form, `1-800-…`, the 4-3-3
+///   grouping, and bare ten-digit runs without separators. A 4-3-4 group with a
+///   leading `0` still matches. These gaps are inherited from the reference,
+///   which misses the same shapes.
+/// - Links, emails, and amounts: unchanged sources — the detector for links, the
+///   anchored regexes for emails and amounts.
+///
+/// The function is deterministic, has no I/O, and is safe to run off the main
+/// actor. Values stay on this device.
 enum EntityExtractor {
     struct Line {
         let text: String
@@ -38,7 +60,7 @@ enum EntityExtractor {
     static let maxEntitiesPerAsset = 200
 
     private static let detector: NSDataDetector? = {
-        let types: NSTextCheckingResult.CheckingType = [.link, .phoneNumber, .date]
+        let types: NSTextCheckingResult.CheckingType = [.link]
         return try? NSDataDetector(types: types.rawValue)
     }()
 
@@ -50,6 +72,32 @@ enum EntityExtractor {
     private static let amountRegex = try? NSRegularExpression(
         pattern: "(?:[$€£¥]|\\b(?:USD|EUR|GBP|CNY|JPY|SGD)\\b)\\s?\\d[\\d,]*(?:\\.\\d{1,2})?",
         options: [.caseInsensitive]
+    )
+
+    // MARK: - Candidate generation (mirrors the reference patterns)
+
+    /// The reference `_PHONE` shape: either a `+` international group or a
+    /// national 3–4 / 3 / 4 group, with digit/separator guards on both sides.
+    private static let phoneRegex = try? NSRegularExpression(
+        pattern: "(?<![\\d.\\-/])"
+            + "(?:\\+\\d{1,3}[\\s.\\-]?(?:\\(\\d{1,4}\\)[\\s.\\-]?)?\\d(?:[\\d\\s.\\-]{4,16})\\d"
+            + "|\\(?\\d{3,4}\\)?[\\s.\\-]\\d{3}[\\s.\\-]\\d{4})"
+            + "(?![\\d.\\-/])"
+    )
+
+    /// The reference `_DATE_MONTH` shape: an English month name, a day, and an
+    /// optional year. `Dec 2026` (no day) does not match, as in the reference.
+    private static let monthDateCandidateRegex = try? NSRegularExpression(
+        pattern: "\\b(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May"
+            + "|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?"
+            + "|Nov(?:ember)?|Dec(?:ember)?)\\.?\\s+\\d{1,2}(?:,?\\s+\\d{2,4})?\\b",
+        options: [.caseInsensitive]
+    )
+
+    /// The reference `_DATE_NUMERIC` shape: three numeric parts. No bare clock
+    /// can satisfy it, so time-of-day rows cannot come back.
+    private static let numericDateCandidateRegex = try? NSRegularExpression(
+        pattern: "\\b\\d{1,4}[-/.]\\d{1,2}[-/.]\\d{1,4}\\b"
     )
 
     // MARK: - Date validation (mirrors `_valid_date`)
@@ -96,6 +144,46 @@ enum EntityExtractor {
     private static let phoneStructureCharacters =
         CharacterSet(charactersIn: "+-().").union(.whitespacesAndNewlines)
 
+    /// One candidate span on one line, before overlap resolution. `isValid`
+    /// mirrors the reference: the span is reserved even when its validator
+    /// rejects it, so a lower-priority overlapping candidate cannot sneak in.
+    private struct Candidate {
+        let kind: EntityKind
+        let range: Range<String.Index>
+        let value: String
+        let isValid: Bool
+    }
+
+    /// Reference conflict priority: a longer, higher-priority span wins.
+    private static func priority(_ kind: EntityKind) -> Int {
+        switch kind {
+        case .email: return 0
+        case .link: return 1
+        case .amount: return 2
+        case .phone: return 3
+        case .date: return 4
+        }
+    }
+
+    /// Both reference date shapes, in source order.
+    private static func dateMatches(in text: String, range: NSRange) -> [NSTextCheckingResult] {
+        var matches: [NSTextCheckingResult] = []
+        for regex in [monthDateCandidateRegex, numericDateCandidateRegex] {
+            matches += regex?.matches(in: text, options: [], range: range) ?? []
+        }
+        return matches
+    }
+
+    /// The reference's phone rule applied to the matched span: the shared
+    /// validator plus the 7–9 digit guard. A short digit group without `+` is an
+    /// order number or code in a screenshot far more often than a phone, and the
+    /// reference cannot generate one at all (its national branch needs 10+
+    /// digits, its international branch needs `+`).
+    private static func isPhoneCandidate(_ raw: String) -> Bool {
+        guard validatedPhone(raw) != nil else { return false }
+        return raw.filter(\.isNumber).count >= 10 || raw.contains("+")
+    }
+
     static func extract(from lines: [Line]) -> [ExtractedEntity] {
         var results: [ExtractedEntity] = []
         var seen = Set<String>()
@@ -114,49 +202,89 @@ enum EntityExtractor {
             let text = line.text
             guard !text.isEmpty else { continue }
             let fullRange = NSRange(text.startIndex..., in: text)
+            var candidates: [Candidate] = []
 
             if let detector {
                 for match in detector.matches(in: text, options: [], range: fullRange) {
-                    switch match.resultType {
-                    case .link:
-                        guard let url = match.url else { continue }
-                        if url.scheme?.lowercased() == "mailto" {
-                            add(.email, url.path, lineID: line.lineID)
-                        } else if let scheme = url.scheme?.lowercased(),
-                                  ["http", "https"].contains(scheme) {
-                            add(.link, url.absoluteString, lineID: line.lineID)
-                        }
-                    case .phoneNumber:
-                        guard let range = Range(match.range, in: text) else { continue }
-                        guard let number = validatedPhone(String(text[range])) else { continue }
-                        add(.phone, number, lineID: line.lineID)
-                    case .date:
-                        guard let range = Range(match.range, in: text) else { continue }
-                        let raw = String(text[range])
-                        // A clock, timestamp, weekday, or relative phrase is
-                        // not a date even though the detector tags it as one.
-                        guard isCalendarDate(raw) else { continue }
-                        add(.date, raw, lineID: line.lineID)
-                    default:
-                        continue
-                    }
+                    guard match.resultType == .link,
+                          let range = Range(match.range, in: text),
+                          let url = match.url,
+                          let scheme = url.scheme?.lowercased(),
+                          ["http", "https"].contains(scheme) else { continue }
+                    candidates.append(
+                        Candidate(
+                            kind: .link, range: range, value: url.absoluteString, isValid: true
+                        )
+                    )
                 }
+            }
+
+            if let phoneRegex {
+                for match in phoneRegex.matches(in: text, options: [], range: fullRange) {
+                    guard let range = Range(match.range, in: text) else { continue }
+                    let raw = String(text[range])
+                    candidates.append(
+                        Candidate(
+                            kind: .phone, range: range, value: raw,
+                            isValid: isPhoneCandidate(raw)
+                        )
+                    )
+                }
+            }
+
+            for match in dateMatches(in: text, range: fullRange) {
+                guard let range = Range(match.range, in: text) else { continue }
+                let raw = String(text[range])
+                candidates.append(
+                    Candidate(kind: .date, range: range, value: raw, isValid: isCalendarDate(raw))
+                )
             }
 
             if let emailRegex {
                 for match in emailRegex.matches(in: text, options: [], range: fullRange) {
-                    if let range = Range(match.range, in: text) {
-                        add(.email, String(text[range]), lineID: line.lineID)
-                    }
+                    guard let range = Range(match.range, in: text) else { continue }
+                    candidates.append(
+                        Candidate(
+                            kind: .email, range: range, value: String(text[range]), isValid: true
+                        )
+                    )
                 }
             }
 
             if let amountRegex {
                 for match in amountRegex.matches(in: text, options: [], range: fullRange) {
-                    if let range = Range(match.range, in: text) {
-                        add(.amount, String(text[range]), lineID: line.lineID)
-                    }
+                    guard let range = Range(match.range, in: text) else { continue }
+                    candidates.append(
+                        Candidate(
+                            kind: .amount, range: range, value: String(text[range]), isValid: true
+                        )
+                    )
                 }
+            }
+
+            // Reference conflict resolution: earliest span first, then longest,
+            // then kind priority. Rejected spans still reserve their range, so a
+            // repeated or overlapping match on one line never yields a second
+            // row for the same value and keeps the line it came from.
+            let ordered = candidates.sorted { left, right in
+                if left.range.lowerBound != right.range.lowerBound {
+                    return left.range.lowerBound < right.range.lowerBound
+                }
+                let leftLength = text.distance(
+                    from: left.range.lowerBound, to: left.range.upperBound
+                )
+                let rightLength = text.distance(
+                    from: right.range.lowerBound, to: right.range.upperBound
+                )
+                if leftLength != rightLength { return leftLength > rightLength }
+                return priority(left.kind) < priority(right.kind)
+            }
+            var taken: [Range<String.Index>] = []
+            for candidate in ordered {
+                guard !taken.contains(where: { $0.overlaps(candidate.range) }) else { continue }
+                taken.append(candidate.range)
+                guard candidate.isValid else { continue }
+                add(candidate.kind, candidate.value, lineID: line.lineID)
             }
         }
         return results
