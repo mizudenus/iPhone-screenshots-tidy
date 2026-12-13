@@ -1297,3 +1297,11 @@ locally; it outputs a report without uploading anything.
 - Pre-device gate: Vera measures C0 candidate-read latency on a synthetic 14,979-row
   vault (provisional budget p95 ≤ 500 ms, p50 ≤ 250 ms) after merge; no PhotoKit deletion
   is authorized by either review.
+- **C0 latency budget (Atlas, 2026-12-14): RATIFIED** p50 ≤ 250 ms / p95 ≤ 500 ms for
+  the C0 candidate read on the synthetic 14,979-row vault, realistic mix as the gate
+  profile and dense-eligible as an upper-bound diagnostic only (Vera's harness,
+  `benchmarks/cleanup_latency/`, merged `130fc72`). Early evidence at `71bb35f`:
+  realistic p50 34–36 ms, p95 39–48 ms (PASS, ≈10× headroom); dense p50 234.6 ms,
+  p95 309.4 ms (PASS, 6% p50 headroom). No LIMIT rewrite is required before device use
+  unless the merged-main rerun exceeds the budget; device numbers stay unmeasured until
+  the approved synthetic-library run.
