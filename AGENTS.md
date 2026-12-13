@@ -131,8 +131,15 @@ Duolingo case), so this app owns its OCR and its own full-text index.
   also breaks §4.3's one-row-per-asset assumption (Float16 512-dim = 20.50 MB, over the
   20 MB ceiling; chunked 15.63/19.47 MB passes and needs a spec amendment), and the
   synthetic paraphrase set hit 11/20 at top-10 against the 12/20 threshold. Semantic
-  search is parked unshipped; no production code, index, or toggle exists. Human
-  usefulness labels and VoiceOver remain human tasks; thresholds stay frozen until then.
+  search is parked unshipped; no production code, index, or toggle exists. Sentinel's
+  ruling (2026-12-13): NOT INSPECTABLE accepted; an OS-delivered MobileAsset is conditional
+  availability, not a fresh-device guarantee, so B requires a model present on a fresh,
+  never-networked supported device with a clean iOS load trace; no device probe is
+  authorized and ja-JP stays unsupported; filter R1–R7 signed off (including R4) as a
+  semantic-only precision filter with §4.1 amended and its chrome false-drops in the
+  self-test; §4.3 must move to chunk-256 fixed stride with a per-language budget before
+  any implementation. B stays parked with no device mutation. Human usefulness labels and
+  VoiceOver remain human tasks; thresholds stay frozen until then.
 
 ## Team roster
 

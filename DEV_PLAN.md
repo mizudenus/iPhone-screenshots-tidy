@@ -1195,6 +1195,16 @@ locally; it outputs a report without uploading anything.
   vectors; `sentenceEmbedding` returns nil rather than throwing on iOS 18.6; CoreAnalytics
   is linked privately (no socket seen); the trace observes the app process, not daemons.
   **Semantic search is parked**: no production code, index, or toggle exists. Thresholds
-  and human labels stay frozen. Workstream B resumes only on a Sentinel ruling that an
-  OS-delivered asset meets the offline bar plus a signed device probe; otherwise it stays
+  and human labels stay frozen. **Sentinel's ruling (2026-12-13)**: NOT INSPECTABLE
+  accepted as the compliant C-SEM-6 outcome; an OS-delivered MobileAsset is conditional
+  availability, not a "fresh, never-networked device" guarantee, so B requires a model
+  present on such a device plus a clean iOS runtime trace (a spec amendment, not a
+  waiver); no device probe authorized, no device mutation or signing use, ja-JP
+  unsupported; filter R1–R7 signed off including R4 as a **semantic-only** precision
+  filter — amend §4.1 to include R4, add its known chrome false-drops to the self-test,
+  never apply R4 to FTS/OCR/deletion/evidence; §4.3 amendment is a precondition (reject
+  row-per-asset, require chunk-256 fixed stride, define the 20 MB budget as per-language
+  or total — en 15.63 + zh 19.47 exceeds a global cap, hard fail/feature-off over budget,
+  Float16 baseline, Int8 only after C-SEM-9); S3-3 stays 11/20 and the threshold is not
+  lowered. Workstream B resumes only under a new scoped brief; otherwise it stays
   unshipped. Phase 3 delivery is therefore X1 + entity v3.
