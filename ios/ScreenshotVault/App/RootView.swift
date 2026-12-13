@@ -7,6 +7,10 @@ struct RootView: View {
     /// UI-evidence helper for `-export-preview` (X0 has no tap automation on
     /// this host). Never reachable in a Release build.
     @State private var previewCard: PreviewCard?
+    /// UI-evidence helper for the X1 cards screens (`-cards-preview`,
+    /// `-cards-select-preview`, `-cards-single-export-preview`,
+    /// `-batch-export-preview`, `-cards-cap-preview`).
+    @State private var previewCards = false
     #endif
 
     var body: some View {
@@ -33,9 +37,15 @@ struct RootView: View {
         #if DEBUG
         .task { await runGateIfRequested() }
         .task { await presentExportPreviewIfRequested() }
+        .task { await presentCardsPreviewIfRequested() }
         .fullScreenCover(item: $previewCard) { item in
             NavigationStack {
                 CardScreenView(cardID: item.id)
+            }
+        }
+        .fullScreenCover(isPresented: $previewCards) {
+            NavigationStack {
+                CardsListView()
             }
         }
         #endif
@@ -81,6 +91,77 @@ struct RootView: View {
         if let card {
             previewCard = PreviewCard(id: card.id)
         }
+    }
+
+    /// `simctl launch ... -cards-preview|-cards-select-preview|
+    /// -cards-single-export-preview|-batch-export-preview|-cards-cap-preview`
+    /// seeds synthetic cards and opens the Cards screen. The select/single/
+    /// batch flags also select cards and run the matching export route inside
+    /// the screen; the cap flag selects all 50 to show the selection limit.
+    /// Synthetic text only; no existing user card is shown, and no file is
+    /// written until a person taps Share….
+    private func presentCardsPreviewIfRequested() async {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard arguments.contains("-cards-preview")
+            || arguments.contains("-cards-select-preview")
+            || arguments.contains("-cards-single-export-preview")
+            || arguments.contains("-batch-export-preview")
+            || arguments.contains("-cards-cap-preview") else {
+            return
+        }
+
+        model.refresh()
+        var waited = 0
+        while model.assets.isEmpty && waited < 240 {
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            model.refresh()
+            waited += 1
+        }
+        guard let assetID = model.assets.first?.id else { return }
+
+        let specs: [(kind: CardKind, title: String, body: String, fields: [String: String])] = [
+            (
+                .note,
+                "Synthetic batch card A",
+                "Synthetic note body.",
+                [:]
+            ),
+            (
+                .quote,
+                "Synthetic batch card B",
+                "Synthetic quoted line.",
+                ["attribution": "Synthetic attribution"]
+            ),
+            (
+                .receipt,
+                "Synthetic batch card C",
+                "",
+                ["merchant": "Example Merchant", "total": "12.34", "currency": "USD"]
+            ),
+        ]
+        var wanted = specs
+        if arguments.contains("-cards-cap-preview") {
+            // 50 synthetic cards so the selection cap is visible without taps.
+            wanted = (1...CardExport.maxBatchCount).map { index in
+                (
+                    .note,
+                    String(format: "Synthetic cap card %02d", index),
+                    "Synthetic cap body.",
+                    [:]
+                )
+            }
+        }
+        let existing = model.cards(assetID: assetID)
+        for spec in wanted where !existing.contains(where: { $0.title == spec.title }) {
+            _ = try? model.createCard(
+                assetID: assetID,
+                kind: spec.kind,
+                title: spec.title,
+                body: spec.body,
+                fields: spec.fields
+            )
+        }
+        previewCards = true
     }
     #endif
 

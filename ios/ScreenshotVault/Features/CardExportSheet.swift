@@ -17,7 +17,7 @@ struct CardExportSheet: View {
     @State private var exportedAt = Date()
     @State private var documents: [CardExportFormat: CardExportDocument] = [:]
     @State private var shareItem: ShareItem?
-    @State private var pendingFileURL: URL?
+    @State private var pendingFileURLs: [URL] = []
     @State private var prepareFailed = false
 
     private var isEmpty: Bool { CardExport.isEmpty(content) }
@@ -88,7 +88,7 @@ struct CardExportSheet: View {
             CardExportFile.removeStaleFiles()
         }
         .sheet(item: $shareItem, onDismiss: { cleanupShareFile() }) { item in
-            ActivityShareSheet(url: item.url) { cleanupShareFile() }
+            ActivityShareSheet(urls: item.urls) { cleanupShareFile() }
         }
         .accessibilityIdentifier("export.sheet")
     }
@@ -201,42 +201,43 @@ struct CardExportSheet: View {
         }
         do {
             let url = try CardExportFile.write(document)
-            pendingFileURL = url
-            shareItem = ShareItem(url: url)
+            pendingFileURLs = [url]
+            shareItem = ShareItem(urls: [url])
         } catch {
             prepareFailed = true
         }
     }
 
     /// Removes the temp file after success, cancel, or error. Uses the stored
-    /// URL because SwiftUI may clear the sheet binding before `onDismiss` runs.
+    /// URLs because SwiftUI may clear the sheet binding before `onDismiss` runs.
     private func cleanupShareFile() {
-        if let url = pendingFileURL {
+        for url in pendingFileURLs {
             CardExportFile.remove(url)
         }
-        pendingFileURL = nil
+        pendingFileURLs = []
         shareItem = nil
     }
 }
 
 // MARK: - Share sheet glue
 
-/// Identity wrapper so the same file cannot be presented twice by accident.
+/// Identity wrapper so the same file set cannot be presented twice by accident.
 struct ShareItem: Identifiable, Equatable {
     let id = UUID()
-    let url: URL
+    /// X0 passes one URL; X1 passes N in one presentation (C-EXPORT-18).
+    let urls: [URL]
 }
 
-/// The one system share sheet. `activityItems` holds exactly one file URL
-/// (C-EXPORT-1); the completion handler deletes the temp file on success,
-/// cancel, and error (C-EXPORT-3).
+/// The one system share sheet. `activityItems` holds exactly the prepared file
+/// URLs: one for X0, N for X1 in a single presentation. The completion handler
+/// deletes the temp files on success, cancel, and error (C-EXPORT-3/19).
 struct ActivityShareSheet: UIViewControllerRepresentable {
-    let url: URL
+    let urls: [URL]
     let onFinish: () -> Void
 
     func makeUIViewController(context: Context) -> UIActivityViewController {
         let controller = UIActivityViewController(
-            activityItems: [url], applicationActivities: nil
+            activityItems: urls, applicationActivities: nil
         )
         controller.completionWithItemsHandler = { _, _, _, _ in
             DispatchQueue.main.async { onFinish() }
@@ -247,63 +248,4 @@ struct ActivityShareSheet: UIViewControllerRepresentable {
     func updateUIViewController(
         _ uiViewController: UIActivityViewController, context: Context
     ) {}
-}
-
-// MARK: - Temp file
-
-/// Writes the export to a private temporary directory with complete data
-/// protection, excluded from backup, and sweeps stale files (C-EXPORT-3).
-enum CardExportFile {
-    static let directoryName = "CardExport"
-
-    static func directory() throws -> URL {
-        let manager = FileManager.default
-        var dir = manager.temporaryDirectory
-            .appendingPathComponent(directoryName, isDirectory: true)
-        if !manager.fileExists(atPath: dir.path) {
-            try manager.createDirectory(
-                at: dir,
-                withIntermediateDirectories: true,
-                attributes: [.protectionKey: FileProtectionType.complete]
-            )
-        }
-        var values = URLResourceValues()
-        values.isExcludedFromBackup = true
-        try? dir.setResourceValues(values)
-        return dir
-    }
-
-    /// Writes exactly one file for one share action. The stale sweep keeps at
-    /// most the file about to be written.
-    static func write(_ document: CardExportDocument) throws -> URL {
-        let dir = try directory()
-        removeStaleFiles()
-        let url = dir.appendingPathComponent(document.filename, isDirectory: false)
-        try document.data.write(to: url, options: [.atomic, .completeFileProtection])
-        var values = URLResourceValues()
-        values.isExcludedFromBackup = true
-        var file = url
-        try? file.setResourceValues(values)
-        return url
-    }
-
-    static func remove(_ url: URL) {
-        try? FileManager.default.removeItem(at: url)
-    }
-
-    /// Deletes every `screenshot-vault-card-*` file in the export directory.
-    /// Called at launch and before a write and when the sheet appears or
-    /// disappears, so an interrupted share cannot leave a stale export behind.
-    static func removeStaleFiles() {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent(directoryName, isDirectory: true)
-        guard let entries = try? FileManager.default.contentsOfDirectory(
-            at: dir, includingPropertiesForKeys: nil
-        ) else {
-            return
-        }
-        for entry in entries where entry.lastPathComponent.hasPrefix(CardExport.filenamePrefix) {
-            try? FileManager.default.removeItem(at: entry)
-        }
-    }
 }
