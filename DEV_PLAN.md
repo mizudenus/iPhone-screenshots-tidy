@@ -277,10 +277,12 @@ when it does.
   - Key-value fields (prompt/translation for language study; merchant/total for receipts;
     tracking number for deliveries).
   - Links, emails, phones, addresses, dates, QR/barcode payloads.
-  - Category, tags, source app, confidence, source thumbnail/crop.
-- Optional crop thumbnail of the relevant region; no full-image copy by default.
-- Export a card (or a multi-card selection) as Markdown or JSON through the system share
-  sheet / Files. Export is user-initiated only; no automatic cloud upload.
+  - Category, tags, source app, confidence. Source thumbnail/crop image storage is outside
+    the Phase 2 Stage A no-image boundary and needs a separate privacy review before storage.
+- No full-image copy by default. Optional crop thumbnails of the relevant region also need
+  that separate privacy review before any are stored.
+- Export one card as Markdown or JSON through the system share sheet / Files. Export is
+  user-initiated only; no automatic cloud upload. Multi-card export is Phase 3.
 - Smart crop (Phase 5) snaps to OCR bounding boxes. Editing happens before cleanup; after
   deletion, only the card text and thumbnail remain.
 
@@ -431,11 +433,11 @@ Assumes one developer, full-time; part-time roughly doubles. Total ~3.5–4 mont
 |---|---|---|---|
 | **0. Python prototype** | 1 week | RapidOCR/PaddleOCR benchmark on 50–100 screenshots in five languages; Duolingo gate; Japanese Vision check; first usefulness rules; engine decision memo | "duolingo" recovered and searchable; OCR recall/latency documented; engine chosen |
 | **1. MVP: ingestion + search** | 2–3 weeks | PhotoKit screenshots-only fetcher; asset state machine; iCloud download/progress; Vision multi-language OCR; GRDB FTS5; search UI with highlights | 1,000 screenshots indexed; search <30 ms; Duolingo query passes; failed assets visible/retryable |
-| **2. Capture + filter** | 2–3 weeks | Entity extraction; rules filter; Core ML usefulness classifier; source-app heuristics + thumbnail classifier; keep/discard/review queue; knowledge cards; user-initiated Markdown/JSON card export via share sheet | Useful/not-useful triage is explainable; cards editable; source-app guesses correctable; an exported card opens correctly in Files |
+| **2. Capture + filter** | 2–3 weeks | Entity extraction; deterministic usefulness rules; keyword-only source-app heuristics with confidence; keep/review/not-useful queue; knowledge cards; user-initiated single-card Markdown/JSON export via share sheet. Core ML usefulness and thumbnail classifiers are deferred and need a separate privacy review | Useful/not-useful triage is explainable; cards editable; source-app guesses correctable; an exported card opens correctly in Files |
 | **3. Organize** | 2 weeks | Categories; tags; smart collections; duplicate grouping; date/source filters; optional semantic search | Library is navigable without the camera roll; duplicates found |
 | **4. Safe delete** | 1–2 weeks | Text review screen; fast purge; verified purge; batch PhotoKit deletion; audit log | No useful screenshot deletable before capture review; Recently Deleted explained |
 | **5. Editor** | 2–3 weeks | Smart crop to OCR boxes; annotate (PencilKit); redact/blur PII; highlight | Shareable, privacy-safe snippets |
-| **6. Release** | 2–3 weeks | Performance profiling; TestFlight; App Store assets/privacy manifest; optional CloudKit sync | Crash-free, review-ready, sync optional |
+| **6. Release** | 2–3 weeks | Performance profiling; TestFlight; App Store assets/privacy manifest; optional CloudKit sync (network surface — not approved by the Phase 2 review; requires its own privacy review) | Crash-free, review-ready, sync optional |
 
 **Parallelism:** Phase 0 must finish before Phase 1 engine choices are locked. Phases 2 and 3
 can overlap once the data model is stable. CloudKit is optional at launch; the schema is
@@ -453,8 +455,9 @@ already sync-ready.
   visible and retryable.
 - **No full image copy by default.** Thumbnail + OCR + cards are the durable record; the user
   can opt into keeping originals.
-- **Privacy default:** on-device processing; optional Python service is explicit opt-in and
-  local-network by default. No analytics/tracking by default.
+- **Privacy default:** on-device processing; no analytics or tracking. Any optional Python
+  service that transmits screenshots or OCR is not approved by default: it requires a
+  masked/aggregate design and explicit opt-in, not merely local-network placement.
 - **Sync-ready schema from day one:** UUIDs, timestamps, `sync_state`; CloudKit later.
 - **Source-app guesses are labels, not facts.** Show confidence; user correction wins.
 
@@ -642,3 +645,540 @@ locally; it outputs a report without uploading anything.
 - `gate.json` is now 20 keys; `scripts/device_gate.sh` prints fail buckets/domains/codes,
   probe, fallback, and disk aggregates. Phase 1 exit criteria on device are met; Vera to
   re-issue the exit review.
+
+### 2026-12-13 — Phase 2 kickoff: capture + filter
+
+- Phase 1 exit is signed: Vera's review is READY TO SIGN (`reports/phase1/exit-review-2026-12-13.md`,
+  gitignored) and Sentinel's privacy co-sign is tracked
+  (`reports/governance/phase1-exit-cosign-2026-12-13.md`, `94d8b9b`, merged `1dc43a5`).
+  The simulator bundle was regenerated from one run and its log masked to aggregate-only.
+- Phase 2 = capture + filter (DEV_PLAN §11 row 2). Wave 1 briefs issued in parallel:
+  - Nova: `docs/specs/capture-filter.md` — card model, review queue, usefulness
+    explanation, source-app badge + correction, share-sheet export UX, CF-* acceptance
+    criteria.
+  - Iris: Stage A data layer — low-disk preflight guard (2 GB threshold, warned-run
+    evidence: CPL 1005 mass failures at 0 GB), DEBUG `-fail-inject <n>` forced-failure
+    path for Retry testing, entity extraction (NSDataDetector → `asset_entity`), and
+    source-app heuristics with confidence.
+  - Echo: usefulness rules v1 + entity-extraction evaluation in `benchmarks/usefulness/`,
+    aggregate-only, evaluated against a locally labeled set under gitignored `.scratch/`.
+- Queued after integration: Vera reviews and runs the simulator gate + forced-failure
+  retry test; Sentinel audits the new PII/entity and share-sheet surfaces before the
+  export UI is accepted. Device-dependent items (full-library pass, on-device
+  forced-failure test, VoiceOver/Dynamic Type) remain queued on phone availability —
+  the free signing profile expires 2026-12-18.
+
+### 2026-12-13 — Phase 2 wave 1 integrated
+
+- Merged: Nova's capture/filter spec (`16858d5`), Echo's usefulness rules + entity harness
+  (`68ff61a`), Iris's Stage A data layer (`ce37054`), Sentinel's scope review
+  (`reports/governance/phase2-scope-review-2026-12-13.md`).
+- Iris evidence on Stage A: simulator gate PASS (23/23 indexed, 0 failed, 939 lines,
+  23 hits, `backupExcluded=true`, 20-key `gate.json`, worst p95 1.45 ms); `-fail-inject 3`
+  produced 20 indexed / 3 failed with domain `InjectedFailure`, and `-retry-failed`
+  recovered 23/23; all 23 assets gained entities (32 rows) and a source guess.
+- Echo evidence: 14 unit tests pass; Phase 0 recall unchanged (460/460); macro-F1 0.406
+  against a provisional structural label set — thresholds need calibration on the real
+  1,100-asset corpus; no discard examples in the corpus yet.
+- Sentinel ruling: APPROVED WITH CONDITIONS — C-ENTITY-1…4 (no silent entity reads;
+  corrections persist over re-index; post-Stage A gate; benchmarks stay local),
+  C-EXPORT-1…7 (one card/one file, no write before Share, protected temp file cleanup,
+  allowlisted serialization, share sheet as only egress, matching privacy copy, no values
+  in test output), C-SRC-1…4 (keyword-only; bands not raw scores; correction wins; no
+  evidence export). Doc corrections D1–D6 applied to `DEV_PLAN.md`/`AGENTS.md`; D5
+  (spec wording) routed to Nova.
+- Vera is re-gating the merged build and running the forced-failure retry test; device
+  items stay queued pending phone availability (signing expires 2026-12-18).
+- Stage A verification (Vera, 2026-12-13): **PASS** — simulator gate on merged Stage A
+  23/23, 0 failed, 939 lines, 23 hits, 20 keys, `backupExcluded=true`, worst p95 0.405 ms;
+  `-fail-inject 3` → 20 indexed / 3 failed (`other=3`, `InjectedFailure=3`);
+  `-retry-failed` → 23/23 recovered with entity rows and guess fields regenerated
+  (aggregates 29/20→32/23 rows, 20→23 guess fields). Low-disk warning renders at a 1 GB
+  override and not at normal space. CF-11: zero deletion calls; CF-23: hits unchanged.
+  Evidence: `reports/phase2/stage-a-verification-2026-12-13.md` (gitignored).
+  Phase 1's forced-failure retry gap is closed; device items stay queued.
+
+### 2026-12-13 — device full-library campaign (starts)
+
+- `scripts/device_gate.sh` COUNT cap raised from 1,100 to 15,000 and the help text now
+  documents resume mode: `RESET_INDEX=0` re-registers up to COUNT (newest first) and OCRs
+  only the pending delta. (The assertion was corrected after the first probe — see the
+  probe result below.) This is the campaign mechanism for the 13,878 pending assets.
+- The phone is available for device runs. Campaign strategy: progressive COUNTs without
+  reset (e.g. 1,300 → 3,000 → 6,000 → … → 14,978), one gate run per chunk, evidence
+  archived per chunk. The app disables the idle timer while scanning, but chunks stay
+  scoped to keep each run supervised; the free signing profile still expires 2026-12-18.
+- Probe run (COUNT=1300, RESET_INDEX=0, concurrency 2) launched to measure delta
+  throughput and confirm resume behavior before sizing later chunks.
+- Probe result (COUNT=1300, RESET_INDEX=0, concurrency 2): the OCR side was clean —
+  1,650 cumulative indexed, 0 failed, 57,390 lines, all fail buckets empty, 50 hits on the
+  fixed query, `backupExcluded=true`, worst p95 8.98 ms, `freeDiskGB` 1. The gate FAILed
+  only its `indexed == COUNT` assertion, because a resume window can include already
+  indexed assets (1,650 > 1,300). Net-new delta was 550 assets in ~24 min of scanning
+  (~23 assets/min at concurrency 2). Evidence: `reports/phase1/device/run-2026-12-13-1650-progress/`
+  (gitignored).
+- Fix: `scripts/device_gate.sh` now asserts `indexed >= COUNT` and `failed == 0` for
+  resume runs (`RESET_INDEX=0`); reset runs keep `indexed == COUNT`. Help text and header
+  updated. One attempt per run, no retry, unchanged.
+- Serialization: `scripts/sim_gate.sh` and `scripts/device_gate.sh` now take
+  `.locks/{sim,device}_gate.lock` (mkdir-based, EXIT-released) and fail fast if another
+  run holds it. Vera's earlier BLOCKED sim gate and a later LaunchdSimError 133 were both
+  concurrent-simulator collisions, not code failures (PARALLEL.md:65).
+- Chunk 2 launched: COUNT=4,500, RESET_INDEX=0, concurrency 4, gate timeout 2 h. Expected
+  delta <= 2,850 assets; ETA 1–2 h if concurrency scales, ~2 h otherwise. Risk noted:
+  `freeDiskGB` is 1 (below the 2 GB guard, inside the documented CPL 1005 zone); failures
+  stay retryable and the probe showed 0. Free up phone storage before the final full run.
+
+### 2026-12-13 — Phase 2 Stage C1 merged (review UI, capture, cards, per-app correction)
+
+- Merged `9c584ff` (Iris `16cbf56`): Review tab (R0 list, R1 item, keep/review/"Not
+  useful" labels, 5 s single and batch undo, batch confirm), capture sheet with kind
+  templates and editable fields, card screen with provenance and Update source app /
+  delete-card, source-app correction sheet with per-app confirmed rules
+  (`source_app_rule` table), and card source-app snapshots.
+- Precedence implemented once and reused: per-app confirmed > per-asset override >
+  heuristic, in `sourceLabel`, `reviewRow`, and `createCard`. Rule keys are the
+  normalized heuristic category only; `unknown`/empty cannot seed a rule. Snapshots
+  store label/band/corrected/scope, never the raw score. No export/share/pasteboard
+  path exists yet (X0 is Stage C2).
+- Iris evidence: `swiftc -typecheck` clean; Stage B1+C1 harness 158/158; simulator
+  gate 23/23, 0 failed, 939 lines, 23 hits, `backupExcluded=true`, 20 keys, worst
+  p95 0.189 ms; Review tab is tag 3 (Library 0, Search 1, Scan 2), screenshots in
+  `reports/ios/` (gitignored). Merged-main harness re-run by Atlas: 158/158.
+- Caveats routed: no fresh R1/C1/C2 simulator screenshots on this host (no tap
+  automation; build/typecheck/audit only) — Vera to confirm; CF-6 per-line confidence
+  wording and the 0.35–0.39 "Not useful" band edge — Nova ruling requested; both
+  flagged to Sentinel for the C1 surface review.
+- In flight: Vera re-verifies B1+C1 on merged main (sim gate with the new lock);
+  Sentinel reviews C1 governance surfaces and the reset-clears-rules question;
+  device campaign chunk 2 (COUNT=4,500) scanning.
+
+### 2026-12-13 — Nova rulings applied (CF-6 confidence split; usefulness bands)
+
+- CF-6 reworded: the per-line OCR percentage stays on the C0 detail OCR list only; C1,
+  C2, review, and export never show OCR confidence (no aggregate, percentage, accuracy
+  label, or VoiceOver mention). Source-app confidence remains Likely/Maybe/no chip (CF-12).
+- §7 bands: the UI renders the scorer's verdict verbatim; rules v1 own the cut points
+  (likely ≥ 0.75, not useful ≤ 0.35, needs a look between). The old 0.40 example was
+  illustrative and is gone.
+- Boundary correction: 0.35 is Not useful; 0.36–0.39 is Needs a look. The harness fixture
+  now pins 0.75/0.74/0.36/0.35/0.34 → likely/look/look/notUseful/notUseful (158 checks,
+  PASS). Iris's "0.35–0.39 renders Not useful" caveat was imprecise; no code defect.
+
+### 2026-12-13 — Sentinel Stage C1 ruling merged; conditions applied
+
+- Sentinel ruling (`98b91f8`, merged `cdd6be8`): **APPROVED WITH CONDITIONS** for
+  Stage C1 — no privacy blocker, no new egress, `card.asset_id` stays internal, per-app
+  precedence verified at every call site, snapshots carry no raw score. Reset semantics:
+  the explicit DEBUG `-reset-index` wipe is acceptable under C-ENTITY-2 (C-RESET-1 keeps
+  it DEBUG-only; normal re-index/retry preserves overrides, rules, and decisions).
+- Conditions applied in `0bbb9eb` (typecheck clean, harness 158/158): C-UI-9 fixed
+  failure copy in `AssetDetailView` and `ScanView` (raw `asset.error` no longer rendered),
+  C-CARD-6 corrected the `createCard` comment (PhotoKit identifier stored only in the
+  internal `asset_id`). C-UI-8 stands: the two forward-looking share/export phrases stay
+  (they match Nova's C2 copy) and no share, pasteboard, or file-writer path exists until
+  X0 is reviewed under C-EXPORT-1…7.
+- Known limitation from the ruling: per-app rules are keyed on the heuristic category, so
+  a re-index that changes an asset's category can stop a rule from applying there; the
+  per-asset override remains the precise fix.
+
+### 2026-12-13 — Vera signs off B1 + C1 at 0bbb9eb
+
+- Stage B1 re-gate (lifts the earlier BLOCKED status): simulator gate PASS on
+  `0bbb9eb` — 23/23 indexed, 0 failed, 939 lines, 23 hits, 20 keys,
+  `backupExcluded=true`, worst p95 0.205 ms; harness 158/158. Fresh DB: 23 scored,
+  23 reasoned, 20/3/0 bands, 0 cards/decisions/rules/overrides. Report:
+  `reports/phase2/stage-b1-regate-2026-12-13.md` (gitignored).
+- Stage C1 verification: **PASS** at `0bbb9eb` (same gate numbers; C-UI-9 app change
+  covered). Sentinel conditions all PASS: C-CARD-6, C-UI-8 (no share/pasteboard/file
+  writer; only the DEBUG `gate.json` write), C-UI-9, C-RESET-1. CF-1…CF-24 in
+  `reports/phase2/stage-c1-verification-2026-12-13.md`; CF-14–CF-17 wait for X0/C2.
+- Residual risks routed: CF-2 (kind suggestion is line-heuristic, not entity-driven) —
+  Nova ruling requested; CF-5 (R1 save banner lacks View card) — Iris fix; CF-20
+  (Library still renders a raw `localizedDescription` banner; card-load failure has no
+  in-place retry) — sanitize before C2/export acceptance. "Use the guess" category-scope
+  confirmation also sent to Nova.
+- Gate-stdout hygiene: `scripts/sim_gate.sh` now pipes every simctl/xcodebuild/cp output
+  through the same redaction the archived log uses (`110eabb`); no UDID or host path
+  reaches chat/tool output.
+
+### 2026-12-13 — Nova dispositions for C1 residual risks
+
+- CF-2: line-heuristic kind suggestion is correct for Phase 2 (stored entities cover only
+  link/email/phone/date/amount, so an entity-primary rule could never suggest Quote or
+  Translation). Spec §9.2 and CF-2 reworded to say the suggestion follows deterministic
+  OCR-text signals; entities inform chips only (`a84fdd6`).
+- CF-5: applies to R1 as well — the review-item capture banner gains **View card** with the
+  same copy and a single VoiceOver announcement.
+- "Use the guess" scope: per-category semantics confirmed. The correction sheet must show
+  **Your choice applies to all {Category} screenshots, not just this one.** with the actions;
+  {Category} uses the display names, never internal keys or the chosen app name. The
+  old "Future guesses for this app" copy is removed. Spec §8 also corrected to a curated
+  on-device app list (the app must never enumerate installed apps; Sentinel C-SRC-5).
+- Iris fix batch launched on `agent/iris` (R1 View card, scope caption, CF-20 Library
+  banner sanitization + card-load retry). On merge, Vera re-gates the new HEAD (any
+  app-source change needs a fresh gate).
+- C1 fix batch merged: `92f5ad9` → `6ccdf99` (R1 View card, category-scope caption
+  with display names, Use-the-guess clears sentence, Library banner fixed copy, scan
+  failure copy without error interpolation, card-load Try Again, C2 provenance no longer
+  says "this app"). Harness 158 → 171 checks, PASS on merged main; Iris gate on the final
+  branch HEAD: 23/23, 0 failed, 939 lines, 20 keys, p95 0.291 ms.
+- Vera is re-gating `6ccdf99` (any app-source change needs a fresh gate); Nova is blessing
+  the new copy strings. Known residual: scan progress banner and Library grid still show
+  the screenshot's own filename (normal browsing UI, not error text) — Vera to judge scope.
+- Nova blessed the fix-batch copy with exact replacements (`e05b2f0`, strings only,
+  typecheck clean, harness 171/171): clears line "Use the guess also clears your choice for
+  all {Category} screenshots.", save confirmation "Your choice is saved for all {Category}
+  screenshots.", card provenance reduced to "Set by you." (scope stays in the sheet — a
+  card is a portable artifact), Library "Couldn't load your library. Your screenshots are
+  unchanged.", scan failures name the object, vault banner reassures screenshots unchanged.
+- Stage C2 (export X0) started on `agent/iris` from `e05b2f0`: one card → one file,
+  nothing written before Share, FileProtection.complete temp file deleted after the sheet
+  closes, §10.1/§10.2 allowlist serializers with pure macOS-harness tests, share sheet as
+  the only egress, §10 privacy copy. Sentinel's C2 review and Vera's CF-14…17 + Files
+  round-trip run after merge.
+
+### 2026-12-13 — B1 + C1 signed at e05b2f0
+
+- Vera delta re-gate at `e05b2f0`: **PASS** — 23/23 indexed, 0 failed, 0 pending,
+  939 lines, 23 hits, exactly 20 keys, `backupExcluded=true`, worst p95 **0.417 ms**
+  (gate 30 ms), `freeDiskGB` 125; harness 171/171. Fresh-vault aggregates: 23 scored,
+  23 reasoned, bands 20/3/0, 0 cards/decisions/rules/overrides. Static audit unchanged:
+  zero `performChanges`/`deleteAssets`; no share/pasteboard/file writer (C2 in flight);
+  the only `.write(to:)` is the DEBUG `gate.json`.
+- Ledger: CF-2, CF-5, CF-20 PASS (residual), C-UI-9, C-CARD-6, C-UI-8, C-RESET-1 PASS.
+- Copy: Nova's seven exact strings are applied at `e05b2f0`; blessing recorded in the Nova
+  session and here — the report's "pending" note is closed by this entry.
+- Atlas ruling on CF-20 residual: the scan failure row showing the screenshot's own
+  filename is acceptable (the user's own on-device content in normal UI; failure text is
+  fixed copy). Library grid filename text is outside CF-20's scope. No new condition.
+- Gate-stdout hygiene complete: every simctl/xcodebuild/cp/io output in `sim_gate.sh` now
+  passes through redaction (`110eabb`, `9445f44`).
+- Runtime-UI limitation stands: R1 banner, correction-sheet states, and card retry are
+  build/typecheck/harness-verified only (this host cannot tap-automate).
+- Open: Stage C2 export review (Iris in flight), device campaign chunk 2, remaining
+  uncommitted docs (`AGENTS.md`, `DEV_PLAN.md`, `scripts/device_gate.sh`).
+
+### 2026-12-13 — Phase 2 Stage C2 (export X0) merged
+
+- Merged `0e4b68d` (Iris `2f80f2b`): pure §10.1/§10.2 serializers
+  (`Data/CardExport.swift`, allowlist only — no asset id, identifiers, paths, OCR ids,
+  boxes, scores, or internal keys), X0 sheet (`Features/CardExportSheet.swift`) with
+  in-memory previews and byte counts, one protected temp file per Share action
+  (`.completeFileProtection`, backup-excluded, deleted on completion/appear/disappear
+  with a stale sweep), single-item share sheet, empty-card disable, §10 privacy copy,
+  and three DEBUG preview routes for screenshot evidence.
+- Evidence: typecheck clean; xcodebuild succeeds; harness 229/229 (including explicit
+  forbidden-key absence in both formats); Iris gate at `2f80f2b` PASS (23/23, 0 failed,
+  939 lines, 23 hits, 20 keys, p95 0.654 ms); runtime check: no export file exists after
+  opening both previews without tapping Share (C-EXPORT-2).
+- Merged-main harness re-run by Atlas: 229/229. Vera gates `0e4b68d` and runs the
+  CF-14…CF-17 ledger (tap-dependent items marked NOT INSPECTABLE if unautomatable);
+  Sentinel reviews the export surface and the DEBUG evidence route; Nova rules on the
+  three new strings and the escaping split.
+- Nova C2 rulings applied at `34e6990` (copy-only delta over the gate baseline):
+  byte caption pluralizes ("1 byte" / "N bytes"); `CardExport.escapedBody` also escapes
+  thematic breaks (3+ of `-`/`*`/`_`) and setext underlines (a line of only `=`) with a
+  leading backslash while leaving list markers as typed. No schema, filename, ordering,
+  file-write, or sharing path changed. Evidence: iphoneos typecheck clean, harness
+  233/233 (4 new checks). Vera and Sentinel were told to cite `34e6990` (or both
+  revisions); gate evidence from `0e4b68d`/`2f80f2b` remains valid since no behavioral
+  path moved.
+- Sentinel C2 ruling: APPROVED WITH CONDITIONS at `0e4b68d` (C-UI-8/C-UI-9 confirmed
+  at `e05b2f0`). New conditions: C-EXPORT-8 (preview route could open a user card) —
+  fixed at `5a2722b`: the route reuses a card only when its title is the synthetic
+  marker and never opens a user-authored card (typecheck clean, harness PASS);
+  C-EXPORT-9 (body escaping) — thematic breaks and setext underlines now escaped at
+  `34e6990`; list markers deliberately left as typed per Nova. Await Sentinel's
+  residual-scope statement before closing.
+- C-EXPORT-9 narrowed by Sentinel to one stale comment; fixed at `e945580` (the
+  `inlineSpecials` doc falsely claimed `. - + ! ?` were escaped at line start —
+  they are deliberately not). Spaced thematic breaks accepted as rendering-only.
+  Sentinel cited C2 APPROVED WITH CONDITIONS at `0e4b68d` and `34e6990`; C2
+  acceptance now rests on Vera's gate plus Sentinel's closing ack of `5a2722b`.
+- Sentinel final C2 ruling: **APPROVED**, no open conditions (`5a2722b`; residue comment
+  fixed at `e945580`). Evidence includes: 233/233 harness, static egress scan 0 hits,
+  unsigned Release build with 0 `-export-preview` and 0 synthetic-title strings (route
+  fully compiled out of Release). Vera's `0e4b68d` gate remains the release gate.
+- Vera's C2 report (at `0e4b68d`): gate PASS (23/23, 20 keys, p95 0.533 ms), harness
+  229, CF-14…17 PASS on static/build/harness evidence; share handoff, post-share
+  cleanup, airplane-mode identity, and Files round-trip NOT INSPECTABLE (no tap
+  automation). C-EXPORT-3 PARTIAL (no launch sweep) — fixed at `f710a6c`:
+  `ScreenshotVaultApp.init()` sweeps `tmp/CardExport` every launch; `removeStaleFiles`
+  no longer creates the dir. Typecheck clean, harness 233.
+- Vera's updated C2 report: **C2 PASS at `f710a6c`** (gate 23/23, 0 failed, 939 lines,
+  23 hits, 20 keys, backupExcluded=true, p95 0.444 ms; harness 233; intermediate gates at
+  `0e4b68d` and `e945580` also PASS). Launch-sweep runtime-verified: a planted synthetic
+  stale export file is gone after a normal launch. Preview route shows synthetic card only.
+  Tap-dependent items (share handoff, post-share cleanup, airplane-mode identity, Files
+  round-trip) remain NOT INSPECTABLE on this host — documented limitation, not a pass.
+- **Stage C2 closed**: Sentinel APPROVED (no open conditions), Vera PASS at `f710a6c`.
+  Standing Phase 2 backlog: device campaign to 14,979, on-device retry/VoiceOver/Dynamic
+  Type checks, Echo real-corpus calibration, docs commit pending user approval.
+- Device campaign chunk 2 (COUNT=4500, concurrency 4): host wrapper hit the 7,200 s
+  background ceiling because `device_gate.sh` polls for `GATE_TIMEOUT + 600` s (7,800 s
+  at the default), so the poller always dies before collection; the app kept scanning
+  on-device. Lesson: for long chunks, launch the script detached (nohup) and watch
+  `Documents/gate.json` on the device for a fresh `date`, instead of holding a background
+  poller against the task ceiling. gate.json is only rewritten at gate end, so stale
+  evidence is distinguishable by `date`.
+- **Device full-library pass — PASS (2026-12-13 04:26Z)**: 14,979/14,979 indexed,
+  0 failed, 0 pending, 547,855 OCR lines, `duolingo` 50 hits, backupExcluded=true,
+  p50 max 4.710 ms / p95 max 4.824 ms (5 queries, gate 30 ms), 20 keys, all fail
+  buckets zero. Evidence: `reports/phase1/device/run-2026-12-13-0426-full/` (gitignored).
+  Operational note: iOS suspends the app while the phone is locked; one chunk paused
+  at 10,647 and finished after unlock + relaunch. Remaining device work before
+  2026-12-18: forced-failure retry test, VoiceOver + Dynamic Type checks.
+- **On-device forced-failure retry test — PASS (2026-12-13)**: phase A `-mark-pending 3`
+  + `-fail-inject 3` → 14,976 indexed / 3 failed (domain `InjectedFailure`, bucket
+  `other=3`); phase B `-retry-failed` → 14,979 indexed / 0 failed, same 547,855 lines.
+  The full index was never reset. Evidence: `reports/phase1/device/run-2026-12-13-0459-
+  retry-inject/` and `run-2026-12-13-0504-retry-recover/` (gitignored). Script fix at
+  `01a692c` (EXPECT_FAILED wasn't passed to the summary). Remaining Phase 2 items:
+  VoiceOver/Dynamic Type evidence, Echo calibration on the complete corpus.
+- Dynamic Type evidence (2026-12-13): `scripts/a11y_shots.sh` (commit) captures Search,
+  Library, Card, and export sheet at AX XXXL on the synthetic library — no clipping or
+  unreachable controls; truncation only (title, tile captions, long values) and all
+  screens scroll. Static audit: 92 identifiers, 10 explicit labels, no Dynamic Type
+  caps, 5 adaptive reads at .accessibility3+. VoiceOver speech/focus NOT INSPECTABLE on
+  this host (no tap automation) — device task for a human pass. Report + images:
+  `reports/phase2/a11y/` (gitignored).
+- **Phase 2 exit state (2026-12-13)**: all Phase 2 exit criteria met — 14,979 indexed
+  on-device, Duolingo query passes, post-scan p95 4.8 ms, failures visible and retried
+  (device forced-failure test), C2 export signed. Open: Echo's real-corpus calibration
+  (in flight) and the human VoiceOver pass (device task). Phase 3 scoping started with
+  Nova (docs/specs/phase3.md: multi-card export + optional on-device semantic search).
+- **Usefulness calibration integrated (2026-12-13, `38af394`)**: Echo's aggregate-only
+  memo (`benchmarks/usefulness/CALIBRATION-2026-12-13.md`) plus read-only
+  `calibrate.py` (17 tests OK). Verdict: keep v1 (keep 0.75, discard 0.35 — the largest
+  discard threshold that keeps 0/13,928 substantive assets out of discard). Swift
+  scorer matches the reference arithmetic 1:1 (98.1% rebuild); the 2.55% band gap is
+  entity detection. Device-corpus entity defect → Iris: `.date` matches with no
+  calendar components are times of day (72.3% of date rows), `phone` fires 12.8× the
+  reference (missing the 7–15-digit-with-structure validator), and 1,647 pre-Stage-A
+  assets have no stored score. No human labels exist; threshold moves stay blocked
+  until a human labelling pass, and that remains a human (not bot) task.
+- **Phase 3 scoping (2026-12-13)**: Nova's `docs/specs/phase3.md` merged at `6cc6571`,
+  Atlas rulings folded at `f9ad9e2` (50-card cap; Cards list in the Library toolbar;
+  Related results off for the pilot; N files over zip; Float16 ≤20 MB with Int8
+  fallback). Sentinel's scope review (`reports/governance/phase3-scope-review-
+  2026-12-13.md`, merged `0f5f464`) is APPROVED WITH CONDITIONS: X1 gets
+  C-EXPORT-17…20 (preflight, batch integrity/names, lifecycle/one sheet, aggregate
+  evidence); semantic search gets C-SEM-6…10 and must not ship until the OS
+  NLEmbedding load path is proven offline (static + network trace, else NOT
+  INSPECTABLE). Iris's entity/score re-derivation is flagged: Sentinel reviews that
+  diff under C-REDERIVE-1…6 before merge.
+- **Entity/score re-derivation built (2026-12-13, `review/entity-rescore` @ `3415fd7`,
+  unmerged)**: calendar-only `.date` validation and the reference `.phone` validator
+  (7–15 digits + structure), plus a one-time v2 pass that rebuilds `asset_entity` and
+  usefulness scores from stored OCR lines for every indexed asset (meta done marker +
+  resumable cursor, 50/transaction, guarded by `ocr_at`, scan-pause, off-main). No new
+  permission, network, schema, or gate key. Verified here: harness 325/325, typecheck
+  exit 0 (host SDK 27.2; 18.5 not installed), xcodebuild iOS 18.6 sim OK; Iris's
+  synthetic 5-asset sim smoke: stale vault re-scored on relaunch, idempotent. Compute
+  ~265 ms/1,000 assets at 6 lines; expect ~30–60 s for 14,979 (I/O estimate). **Sentinel
+  review of `3415fd7`: BLOCKED** on three fixes — free-space check + aggregate progress
+  counts (C-REDERIVE-5), constraint-skipped assets must be retried rather than skipped
+  by the cursor (C-REDERIVE-3), and `runAll` must count failures instead of swallowing
+  them. Iris's fix at `47a3277`: disk-tight pause/resume + aggregate `Stats` (considered/
+  applied/skipped/failed/retries) published on the model; per-asset write outcomes with a
+  meta retry list (id→attempts, cap 3, done marker only when empty); SQLite code carried
+  on `DatabaseError` so constraint classification actually fires. Harness 365/365,
+  typecheck exit 0. Sentinel re-review found two edge cases (unbounded sweep transaction;
+  cursor written before the retry list) — fixed at `9e6fb27` (sweep capped at the batch
+  limit; retry list persisted first; harness 383/383), **Sentinel APPROVED with no new
+  conditions, merged on main at `9e6fb27`**. Vera re-gated (2026-12-13): **sim gate PASS**
+  (23/23, 20 keys, p95 0.531 ms; 23-asset launch pass completed, 0 NULL scores, no extra
+  keys); **device resume gate PASS** (14,979/14,979, 0 failed, 547,855 lines, 50 hits, 20
+  keys, backupExcluded true, worst p95 3.887 ms; COUNT=14979 — a COUNT=15000 run has
+  healthy app evidence but fails the wrapper's coverage assertion, so resume gates must
+  pass the exact library total). **Device completion BLOCKED on free space**: the phone
+  reports `freeDiskGB` 1, below the 2 GB threshold we reused from the PhotoKit-fetch
+  guard, so the one-time pass correctly paused before its first batch (no done marker,
+  no cursor/retry, 1,647 NULL scores remain, pre-fix entity rows). Vera did not lower the
+  threshold or use the DEBUG override. **Sentinel AMENDED C-REDERIVE-5 as 5a**
+  (2026-12-13, recorded `reports/governance/phase3-scope-review-2026-12-13.md` @ Sentinel
+  `15c77f5`, main `396999f`): the pass pauses only below a **512 MB byte-level**
+  write-only floor (`volumeAvailableCapacityForImportantUsage`, not the whole-GB integer,
+  so a reported 1 GB is evaluated honestly); the 2 GB PhotoKit/scan floor stays unchanged
+  and still governs every image fetch/index run. One pass-specific constant/predicate
+  only — no new gate key, permission, table, or evidence field. Iris implemented it
+  (`EntityRescore.diskFloorBytes = 512_000_000` + pure `isDiskTight(freeBytes:)`,
+  `AppModel.currentFreeDiskBytes()`/`entityRescoreDiskIsTight()`; DEBUG override becomes
+  bytes, so `0` pauses and `1` may run; override is never completion evidence), **merged
+  on main at `c956242`** (harness 387/387; typecheck 0 errors, pre-existing warning kinds
+  only; xcodebuild iOS 18.6 sim BUILD SUCCEEDED). **Vera's post-change gates (2026-12-13):
+  PASS.** Sim gate: 23/23, 20 keys, `backupExcluded` true, p95 0.326 ms, 23-asset launch
+  pass complete, 0 NULL. Device gate with `RESET_INDEX=0 COUNT=14979`: 14,979/14,979
+  indexed, 0 failed, 547,855 lines, 50 hits, exactly 20 keys, `backupExcluded` true, p95
+  3.743 ms, `freeDiskGB` 1 (≥1 GB from the byte source, above the 512 MB floor; no
+  override). Completion from a deleted temp DB: `entities_rescored_v2` present, retry key
+  empty `{}`, NULL scores **0** (was 1,647). Post-fix entity assets: date 1,707 (11.40%),
+  phone 658 (4.39%), link 3,309, email 130, amount 1,167; date assets without a calendar
+  shape 7.26% (was 87.43%) and no time-of-day/clock/relative rows. Swift/Python parity:
+  87.17% exact, 99.53% verdict agreement. **Residuals routed:** phone is still 6.8× the
+  reference (658 vs 97 assets) because NSDataDetector emits separator-formatted 7–9-digit
+  candidates the reference pattern never generates — Echo decides candidate-generation
+  alignment; date recall (1,707 vs 2,443) gets the same review. Cursor key retained and
+  retry key present-but-empty after completion are harmless nits. Mid-pass kill/resume
+  stays **NOT INSPECTABLE** (pass completed inside the gate window; recreating a mid-pass
+  state would mean mutating the vault) — no resume claim is made. **Sentinel CONFIRMED
+  C-REDERIVE-5a executed within scope** at `c956242` (byte floor, floor isolation, no new
+  key/permission/schema/evidence field, 20 keys; independent harness 387/387): amendment
+  recorded as satisfied. Sentinel's follow-ups: (1) Vera's metric label — answered: the
+  7.26% is a **stored-row** metric over the 1,707 date-bearing assets, and all 141 "other"
+  rows are weekday-prefixed calendar dates (2,114 stored date rows: 1,973 `calendar_date`,
+  141 weekday-prefixed, 0 time-of-day/datetime, 0 clock, 0 relative/weekday-only; 124
+  explained assets, 0 unexplained), i.e. expected trim behavior, not a v2 guard violation;
+  (2) Echo's residual brief must stay local-only and
+  aggregate; precision before recall with adversarial synthetic cases (amounts, order/
+  account numbers, timestamps); any date broadening must preserve the calendar guard and
+  the 7.26% improvement with a regression set; a rule change bumps the extraction version
+  and re-derives (no mixed rules); entity rows stay out of exports and UI without Sentinel
+  review; no new entity kinds/tables/columns/evidence fields.
+- **Entity residual decision (2026-12-13, Echo, merged `885c7f5`)**: one root cause for
+  both residuals — the port uses `NSDataDetector` as the candidate *generator* while the
+  reference uses anchored regexes; the validators already agree (99.53% verdict
+  agreement). 47-line synthetic probe (fiction ranges only) through the real Swift
+  validators: date lines 11→20 of 20 reference, phone 15→5 of 5 reference, 0 port-only
+  shapes either kind, 0 false positives on 8 negative lines. Recommended fix: generate
+  phone candidates with the reference `_PHONE` shape and reject 7–9 digits without `+`;
+  drop the detector's `.date` path and run `_DATE_MONTH`/`_DATE_NUMERIC` per line under
+  the unchanged `isCalendarDate`; keep the detector for `.link`. Version bump + re-armed
+  one-time pass (`entities_rescored_v3` done key) required because 14,979 stored rows
+  become stale; bounded/512 MB-floor/aggregate-only pass unchanged. **Acceptance bar:**
+  probe date 20 / port-only 0, phone 5 / port-only 0, negatives 0; then Vera on a fresh
+  snapshot after fix + re-derivation — phone assets ≤ 130 (ref 97), date 2,400–2,460
+  (ref 2,443), date-without-calendar ≤ 7.3% and not rising, time rows 0, NULL scores 0,
+  `verdict_agreement` ≥ 99.0%, `mean_abs_delta` ≤ 0.01. **X1 does not depend on it** (no
+  `Features/**` reader of `asset_entity`). Sequencing: X1 lands first; the entity fix
+  gets its own commit and its own device window (vault mutation on single-instance
+  hardware). **Sentinel APPROVED WITH CONDITIONS (2026-12-13, independently reproduced
+  the probe):** (a) add `entities_rescored_v3`/`_v3_cursor`/`_v3_retry`, never delete or
+  reset v2 keys; the v3 pass reuses the approved envelope unchanged (bounded batches,
+  per-asset guard, retry cap 3, 512 MB byte floor, off-main, scan pause, aggregate-only,
+  stored lines only); add a v3 key-isolation test (v2 marker must not short-circuit v3
+  and vice versa) plus idempotent re-run; any further rule change needs a new version and
+  device window. (b) Probe contract exact (20/0, 5/0, negatives 0) as an iOS test-target
+  contract (synthetic fixtures only); existing suites (harness 387+, usefulness 17,
+  phase0 6, typecheck 0 errors); device fresh-snapshot bar as above **and, if phone > 97,
+  aggregate shape/digit-length buckets explaining the overage**; 20 gate keys,
+  `backupExcluded` true, p95 < 30 ms, v3 marker set, v3 retry empty, v2 keys retained,
+  snapshot deleted; record that `isCalendarDate` is month/day range validation
+  (1990–2100), so `Apr 31`/`Feb 30` remain a disclosed limitation. (c) Own device window
+  after X1 confirmed. (d) State the supported date grammar explicitly (English month +
+  numeric only; day-month order, localized months, free-form phrases no longer detected)
+  and the phone tradeoff (drops national-trunk `0xx…` and `1-800-…`); add an
+  overlap/duplicate test (`Fri, Dec 25`, repeated values) with correct `line_id`; no new
+  network/permission/entitlement/framework/table/column/gate key, entity rows out of
+  exports. Record wording corrected in the memo (`83e181f`: "candidate generation", not
+  "validators"). Iris implements only after X1 lands.
+- **Phase 3 X1 built (2026-12-13, `agent/iris` @ `0856506`, unmerged, pending Sentinel)**:
+  Cards screen in the Library toolbar (not a tab), newest-first list, explicit multi-select
+  capped at 50 (44 pt marks, no Select All), "Export N…" bottom bar, batch sheet "Export N
+  cards" with Markdown/JSON, count + total bytes, privacy footer; N=1 routes to the X0
+  sheet and single-card filename. Pure `CardExport.batch/documents` (selection-order names
+  `screenshot-vault-card-YYYY-MM-DD-NN`, cap/empty checks, existing serializer reused);
+  `CardExportFile.writeBatch` writes N protected, backup-excluded temps all-or-nothing;
+  `ActivityShareSheet` now takes `[URL]` (X0 passes exactly one) and presents one sheet.
+  Evidence: harness 430/430 (43 new aggregate-only checks), typecheck 0 errors (two
+  pre-existing warning kinds), xcodebuild iOS 18.6 BUILD SUCCEEDED; synthetic-data
+  screenshots for the Cards list, 3-selected, batch sheet, N=1 X0 sheet, 50-selected cap;
+  temp dir empty after dismiss/relaunch. NOT INSPECTABLE and not claimed: real share
+  handoff / one sheet with N items, post-share cleanup after a genuine dismissal,
+  airplane-mode identity, Files round-trip, forced failure panel, disabled-at-zero visual,
+  VoiceOver/Dynamic Type on the new screens. Gate: sim/device runs stay on merged main;
+  X1 does not touch gate keys (20). **Sentinel reviewed `0856506` (independent harness
+  430/430; static scan clean): APPROVED WITH CONDITIONS — no code defect.** Conditions:
+  (1) record-only C-EXPORT-1 wording amendment (single-card "one item"; batch = one share
+  action carrying N ≤ 50 file items) — Nova updating `docs/specs/phase3.md`; (2) X1-4
+  PARTIAL until `CardExportFile.writeBatch` failure cleanup has a harness test (valid
+  first file + invalid second → throws, 0 prefix files remain) — Iris extracting
+  `CardExportFile` to a Foundation-only `Data/` file so the harness can compile it;
+  (3) X1-5 real share/cancel with N>1 stays NOT INSPECTABLE unless Vera can run it;
+  (4) X1-6 airplane-mode identity is code-inspected only (no network API in the diff);
+  (5) guard the N=1 route — `CardExport.documents` rejects a single-card batch
+  (`CardExportError.singleCard`), tests for 1/2/50/51. Non-blocking: `recentCardsLimit`
+  5,000 bound documented; X0's `try?` backup-exclusion unchanged.
+- **Phase 3 X1 condition closure and merge (2026-12-13)**: Iris closed conditions 2 and 5
+  at `d58a051` (parent `0856506`; 7 files, +252/−98). `CardExportFile` moved to a
+  Foundation-only `Data/CardExportFile.swift` so the harness exercises the shared
+  write/cleanup path; protection constants are `#if os(iOS)` (iOS keeps `.protectionKey:
+  .complete` and `[.atomic, .completeFileProtection]` exactly; the non-iOS branch omits
+  them because macOS rejects them with NSFileWriteNoPermission 513). New harness checks:
+  writeBatch 2 valid → 2 files in order/2 URLs; sweep → 0; [valid, invalid
+  `…-02/nested.md`] → throws NSCocoaError 4 (first write happened), 0 prefix files, nothing
+  returned; 1→`singleCard` (md+json), 2→2, 50→ok, 51→`tooManyCards`. Harness 447/447;
+  teeth check (deleting the catch) 446/1 with the exact failure; typecheck 0 errors;
+  xcodebuild iOS 18.6 SUCCEEDED with `CardExportFile.o` in the app target. **Sentinel
+  re-reviewed `0856506..d58a051`, independently ran 447/447 and reproduced the teeth
+  check: APPROVED — merge both; the `#if os(iOS)` seam is accepted** (harness exercises
+  control flow; production constants build-checked by xcodebuild). Evidence labels for
+  Vera: X1-4 file-cleanup runtime-tested, UI failure/no-share half code-inspected only;
+  X1-5 real share/cancel NOT INSPECTABLE unless achievable; X1-6 code-inspected only;
+  protection constants runtime-exercised only by the sim/device write. Merged on main at
+  `0427afc` (`--no-ff`, merge commit) on top of `f63985c`; merged-tree harness re-run
+  447/447. **Vera's gate on `0427afc`: PASS** — sim 23/23 indexed, 0 failed, 939 lines,
+  23 hits, exactly 20 keys, `backupExcluded` true, worst p95 **0.194 ms** (lineage
+  0.326 ms); five synthetic preview screenshots (Cards list, 3-selected, batch sheet
+  "Export 3 cards" / 3 files / 926 bytes / Markdown default / `-01` name, N=1 X0 sheet,
+  50-cap); temp export dir 0 files before dismissal and after terminate+relaunch.
+  X1 labels accepted as ruled: X1-1 PASS (static+harness; runtime 3/50), X1-2 PARTIAL
+  (format switching code+harness, not tap-captured), X1-3 PASS, X1-4 PARTIAL (file
+  cleanup runtime-tested, UI half code-inspected), X1-5 NOT INSPECTABLE (no tap
+  automation; one controller with N URLs is static-only), X1-6 static PASS / airplane
+  runtime NOT INSPECTABLE, iOS protection constants not runtime-exercised on this host.
+  Human-only: real N>1 share/cancel, VoiceOver/Dynamic Type. Entity v3 build (Iris) runs
+  in `agent/iris`; its device window follows on single-instance hardware.
+- **Entity v3 candidate-generation fix merged (2026-12-13, main `68bbc7c`)**: Iris's
+  `8f12be8` (parent `0427afc`; 8 files) + wording/test fixup `09f5b6c` (doc comment +
+  harness only). Extractor: detector narrowed to `.link`; phone candidates generated by
+  the reference `_PHONE` shape (lookaround digit guards) gated by the unchanged
+  `validatedPhone` plus the 7–9-digit-without-'+' rejection; dates generated by
+  `_DATE_MONTH`/`_DATE_NUMERIC` per line gated by the unchanged `isCalendarDate`; spans
+  stored (not detector ranges); conflict resolution reserves every span (valid or
+  rejected) so overlaps/repeats cannot duplicate rows. Rescore: `Keys` struct with
+  `v2Keys` (kept readable, never written) and `v3Keys` (`entities_rescored_v3`/
+  `_v3_cursor`/`_v3_retry`), `activeKeys = v3Keys`; envelope unchanged. DB selector takes
+  the generation; no schema change. Harness: verbatim 47-line synthetic fixture +
+  reference-derived expected table (20/21 dates, 5/18 phones, 0/8 negatives), exact spans,
+  8 rejected shapes, overlap/dedupe with line_id, **reachable rejected-span reservation
+  case** (a 16-digit `+` phone candidate rejected over the reference cap suppresses the
+  valid numeric date nested inside it; the independent trailing date survives with its
+  line_id), and v2/v3 key isolation. **Echo APPROVED** (patterns byte-equivalent, guard
+  redundant against reference shapes, expected JSON re-derived from `entities.py` with 0
+  mismatches; no FTS impact). **Sentinel CONFIRMED** the exact-rule diff vs conditions
+  (a)–(d), independently re-ran 649/649, and required only two non-blocking wording
+  fixes (phone limitation narrowed to the 3-4-4 trunk / 1-800 / 4-3-3 / bare ten-digit
+  shapes; `Apr 31`/`Feb 30` caveat scoped to month-name dates). Merged-tree harness
+  649/649 (Atlas). Vera's separate device window runs on `68bbc7c`: fresh snapshot; bar =
+  phone ≤130 (shape buckets if >97), date 2,400–2,460, date-without-calendar ≤7.3% (expect
+  ~0) and not rising, time rows 0, NULL 0, verdict_agreement ≥99.0%, mean_abs_delta
+  ≤0.01, 20 keys, backupExcluded true, p95 <30 ms, v3 marker set, v3 retry empty, v2 keys
+  retained, snapshot deleted; kill/resume likely NOT INSPECTABLE.
+- **Entity v3 device window PASS (2026-12-13, `68bbc7c`)**: sim gate 23/23, 0 failed, 939
+  lines, 23 hits, 20 keys, `backupExcluded` true, p95 0.330 ms; sim DB `entities_rescored_v3`
+  set, retry absent (erased sim has no v2 keys). Device `RESET_INDEX=0 COUNT=14979`:
+  14,979/14,979 indexed, 0 failed, 547,855 lines, exactly 20 keys, `backupExcluded` true,
+  p95 3.825 ms, no override. Temp snapshots (quick_check ok, deleted): v3 done set, v3
+  retry `{}`, v3 cursor present; **v2 done/cursor/retry unchanged (salted SHA-256 3/3)**;
+  NULL scores 0. Entity rows/assets: date **3,180 / 2,441** (ref 2,443; bar 2,400–2,460),
+  phone **71 / 56** (ref 97; bar ≤130 — now below reference, a recall gap not an
+  overage), amount 2,155/1,166, email 199/130, link 4,687/3,309. Calibration:
+  `verdict_agreement` **0.9992**, `mean_abs_delta` **0.000931**, all 3,180 date rows
+  `calendar_date`, date-without-calendar assets **0.0%**, time-of-day/clock/relative
+  rows **0**. Every bar PASS; kill/relaunch mid-pass NOT INSPECTABLE (observed mid-flight
+  with cursor present and completed inside the window; re-arming would mutate v3 meta
+  keys — no resume claim). Disclosed: month-name dates are day-range validated
+  (`Apr 31`/`Feb 30` pass); numeric dates calendar-validated. Phone 56 vs 97 stays an
+  optional Echo follow-up direction, not a blocker. Phase 3 X1 and entity v3 are both
+  signed; remaining are human-only checks and workstream B under C-SEM-6.
+- **Sentinel closed v3 (2026-12-13)**: execution within the approved envelope confirmed;
+  tree identical to `09f5b6c` post-merge; 649/649 re-run; both gate files exactly 20 keys;
+  no DB artifacts retained; the four phone/date limitation wording corrections are in;
+  mid-pass resume NOT INSPECTABLE (not a bar item); phone recall below reference remains
+  Echo's retrieval-fidelity lane. Workstream B's C-SEM-6 offline proof is in flight
+  (Echo): static surface, per-language availability/dimension on iOS 18, runtime network
+  trace with positive control, offline result equality, frozen content-line filter,
+  Float16 ≤ 20 MB check, synthetic paraphrase set. No semantic implementation until the
+  trace is clean; NOT INSPECTABLE means no ship.

@@ -38,9 +38,13 @@ Duolingo case), so this app owns its OCR and its own full-text index.
   `reports/phase1/device/run-2026-12-13-1100-pass/` (aggregate-only, gitignored).
 - Phase 1 exit (2026-12-13): Vera's review (`reports/phase1/exit-review-2026-12-13.md`,
   gitignored) is **READY TO SIGN**; all four device criteria PASS. Sentinel co-signed the
-  privacy exit (`reports/governance/phase1-exit-cosign-2026-12-13.md`, tracked). Phase 2 may
-  start after the follow-ups Vera lists (full-library pass, forced-failure retry test,
-  VoiceOver/Dynamic Type runtime checks, low-disk preflight guard).
+  privacy exit (`reports/governance/phase1-exit-cosign-2026-12-13.md`, tracked).
+- Phase 2 started (2026-12-13): Stage A merged at `ce37054` (low-disk preflight guard,
+  DEBUG `-fail-inject`, `asset_entity` extraction, keyword-only source-app guesses).
+  Sentinel's scope review (`reports/governance/phase2-scope-review-2026-12-13.md`) is
+  APPROVED WITH CONDITIONS; export UI must meet C-EXPORT-1…7 before acceptance. Still
+  queued: device full-library pass, on-device retry/VoiceOver/Dynamic Type checks; signing
+  expires 2026-12-18.
 - Device diagnosis chain (2026-12-12/13): (1) main-actor `meta(for:)` over all 14,978
   assets caused `0x8BADF00D` scene-update watchdog kills — enumeration now runs off-main
   and stops at `scanLimit` (`PhotoLibrary.scanMetas(limit:)`); (2) the remaining per-asset
@@ -59,7 +63,67 @@ Duolingo case), so this app owns its OCR and its own full-text index.
   real-OCR harness measured 1.59 ms over 39,983 lines; the full device pass measured
   worst p95 6.54 ms over 40,181 indexed lines.
 - No screenshot is ever deleted automatically. No image is copied into the vault by
-  default. No uploads.
+  default. No uploads — the user-initiated single-card share sheet is the only egress.
+- Phase 2 kickoff (2026-12-13): wave 1 merged — Nova's capture/filter spec
+  (`docs/specs/capture-filter.md`), Iris's Stage A data layer, Echo's usefulness rules
+  (`benchmarks/usefulness/`; labels are provisional and need calibration on the real
+  corpus). Vera re-gates the merged build and runs the forced-failure retry test;
+  Sentinel conditions stand for the export UI and correction persistence.
+- Phase 2 progress (2026-12-13): B1 + C1 signed at `e05b2f0` (gate 23/23, harness 171).
+  Stage C2 single-card export closed — Sentinel APPROVED, Vera PASS at `f710a6c` (gate
+  23/23, 20 keys, p95 0.444 ms, harness 233; launch sweep runtime-verified). Tap-dependent
+  export checks (share handoff, post-share cleanup, airplane-mode identity, Files
+  round-trip) are NOT INSPECTABLE on this host — no tap automation — and must not be
+  reported as passes. Device campaign: full library 14,979/14,979 indexed, 0 failed, 547,855 OCR lines
+  (p95 max 4.8 ms post-scan); forced-failure retry PASS; Dynamic Type AX-XXXL evidence
+  captured. VoiceOver speech/focus remains a human device task (NOT INSPECTABLE by bots).
+- Phase 2 entity fix (2026-12-13): Echo's device-corpus calibration (`38af394`) upheld
+  usefulness v1 and exposed the iOS extractor marking times of day as dates and phones
+  12.8× the reference. Iris fixed both validators and added a one-time, resumable,
+  disk- and scan-aware re-derivation of stored entities/scores; Sentinel APPROVED under
+  C-REDERIVE-1…6; merged at `9e6fb27` (harness 383 checks). Vera re-gated: sim gate PASS
+  (23/23, 20 keys, p95 0.531 ms) and device resume gate PASS (14,979/14,979, 0 failed,
+  20 keys, worst p95 3.887 ms). Sentinel amended the low-disk rule as C-REDERIVE-5a: the
+  one-time pass pauses only below a 512 MB byte-level write-only floor, while the 2 GB
+  PhotoKit/scan floor is unchanged. Implemented and merged at `c956242` (harness 387).
+  Vera's post-change gates PASS: sim 23/23 (20 keys, p95 0.326 ms) and device
+  14,979/14,979 (0 failed, 547,855 lines, 20 keys, `backupExcluded` true, p95 3.743 ms);
+  the one-time pass completed on the real vault — done marker set, retry list empty,
+  **0 NULL scores** (was 1,647), date-without-calendar-shape 7.26% (was 87.43%), no
+  time-of-day rows. Residuals measured then: phone 4.39% of assets vs 0.65% reference
+  (6.8×; NSDataDetector emits 7–9-digit candidates the reference never generates) and
+  date recall 11.40% vs 16.31%. Mid-pass kill/resume is NOT INSPECTABLE (pass finished
+  inside the gate window; no vault mutation to recreate it).
+- Entity candidate-generation v3 (2026-12-13): Echo's label-free probe (`885c7f5`)
+  proved the residual root cause is candidate *generation*, not validators. Iris's
+  `8f12be8` + wording/test fixup `09f5b6c` merged at `68bbc7c`: phones come from the
+  reference shape, dates from the reference month/numeric regexes, each gated by the
+  unchanged validators; detector kept for links only; re-derivation re-armed under
+  `entities_rescored_v3`/cursor/retry with v2 keys untouched. Echo APPROVED, Sentinel
+  CONFIRMED; harness 649/649. Vera's own device window PASS: sim 23/23 (20 keys, p95
+  0.330 ms) and device 14,979/14,979 (0 failed, 547,855 lines, 20 keys, `backupExcluded`
+  true, p95 3.825 ms); v3 marker set, retry `{}`, v2 keys byte-unchanged; NULL scores 0;
+  date 2,441 assets (ref 2,443), phone 56 (ref 97 — under, a recall gap not an overage,
+  optional Echo follow-up), date-without-calendar 0.0%, time/clock/relative rows 0,
+  `verdict_agreement` 0.9992, `mean_abs_delta` 0.000931. Kill/resume NOT INSPECTABLE; no
+  resume claim. Month-name dates are day-range validated (`Apr 31`/`Feb 30` pass);
+  numeric dates are calendar-validated.
+- Phase 3 X1 export (2026-12-13): multi-card export merged at `0427afc` (`0856506` +
+  condition-closing `d58a051`; Sentinel APPROVED with 447/447 and a teeth check). Cards
+  screen in the Library toolbar, explicit selection capped at 50, deterministic
+  content-free names `…-NN`, all-or-nothing protected temp set, one share sheet with N
+  URLs, N=1 routes to the X0 sheet. Vera's sim gate PASS: 23/23, 0 failed, 939 lines,
+  23 hits, 20 keys, `backupExcluded` true, p95 0.194 ms; five synthetic previews; temp
+  dir clean before dismissal and after relaunch. X1-4 is PARTIAL (file cleanup
+  runtime-tested, UI failure half code-inspected); X1-5 real N>1 share/cancel and
+  airplane-mode identity are NOT INSPECTABLE (no tap automation); VoiceOver/Dynamic
+  Type remain human tasks.
+- Phase 3 workstream B (semantic search) is scoped in `docs/specs/phase3.md` and gated by
+  Sentinel's C-SEM-6…10 (`reports/governance/phase3-scope-review-2026-12-13.md`): no
+  implementation until the OS model's offline behavior is proven with a static and
+  runtime network check; a NOT INSPECTABLE trace means no ship. Echo's offline-proof
+  memo is in flight. Human usefulness labels and VoiceOver remain human tasks;
+  thresholds stay frozen until then.
 
 ## Team roster
 
@@ -165,5 +229,10 @@ Policy: **no PII leaves this machine; mask it before any transfer to a model or 
   iCloud fetch is enabled only to load offloaded originals for OCR. Any new permission,
   entitlement, background mode, network API, or third-party SDK requires Sentinel review
   and a documented justification; the production app stays on-device.
+- Phase 2 entity values (links, emails, phones, dates, amounts) and source-app guesses are
+  PII: they never enter gate evidence, logs, crash reports, screenshots, or tracked
+  reports. The user-initiated single-card share sheet is the only egress for them
+  (Sentinel C-ENTITY-1, C-EXPORT-5); "no uploads" means no transfer the user did not
+  explicitly start.
 - Sentinel audits privacy, permissions, and code scope before integration and may block a
   change. Vera confirms evidence is aggregate-only. No agent may weaken these rules.
