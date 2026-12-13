@@ -1,7 +1,8 @@
 # Phase 4 scoping — reviewed deletion of screenshot originals
 
 Owner: Nova · Status: shipped Phase 4 flow (C-DEL-1…7 at `f844cce`, merged `1c90ee3`);
-revision R1 **ruled** 2026-12-14 — C-DEL-1 amended; A-1…A-5 approved subject to R1-1…R1-9 ·
+revision R1 **ruled** 2026-12-14 — C-DEL-1 amended; A-1…A-5 approved subject to R1-1…R1-9;
+revision R2 **spec only** 2026-12-14 — Review tag groups, cleanup as a selection action ·
 Date: 2026-12-13, revised 2026-12-14
 Scope: cleanup of screenshot originals only. This is a **spec**. The canonical C-DEL-1…7
 text is recorded in §6; C-DEL-1 is amended verbatim by Sentinel's R1 ruling at `18c8af7`, and
@@ -16,6 +17,17 @@ two-way choice between **Review N…** and **Keep**. Text review per item (C-DEL
 destructive alert (C-DEL-4), Recently Deleted only, the 50-cap, the marker, and the
 aggregate-only evidence rule are unchanged. Sections marked **[R1]** are ruled;
 everything else describes the approved behavior.
+
+Revision R2 (2026-12-14, product-owner feedback recorded as F6.12–F6.15 in
+`docs/plan/REQUIREMENTS.md`): the Review tab is the cleanup surface. A screenshot's **tag** is
+its review decision — **Keep**, **Needs a look**, **Not useful** — plus **Unreviewed**, and the
+tags become grouping chips at the top of Review. Multi-select and **Select All** work inside
+every chip. The footer/bottom **Cleanup** entry is gone: cleanup is now an **action on the
+current selection** in the select-mode bar. C-DEL-1…7 are **unchanged**, the 50-cap is
+unchanged, there is still no fifth tab, and the destructive path (T1 text review → one T2
+alert → one `performChanges` → Recently Deleted) is untouched. R2 changes chrome, grouping,
+and copy only. Sections marked **[R2]** are this revision; its exact strings are listed in
+§8 ruling 23 and must be used verbatim.
 
 ## 1. Purpose and evidence base
 
@@ -113,18 +125,29 @@ claim):
 Phase 4 adds **no tab** and does not reorder or retag the existing four. The DEBUG
 `-initial-tab` contract and the gate's Search tab selection stay unchanged.
 
-Entry (Atlas decision): a **Cleanup** action in the Review tab's footer, directly below the
-existing line **Nothing here deletes a screenshot. Cleanup comes later, with your review.** It
-pushes a Cleanup screen. Rationale: the user arrives from the place where Keep / Review / Not
-useful were decided, the existing copy already points there, and the Library toolbar stays
-uncrowded. A Library toolbar overflow item next to **Cards** was the alternative; a fifth tab is
-not used.
+**[R2] Entry rule (supersedes the Review-footer entry).** There is **no Cleanup row, button,
+or link in any footer, bottom area, or Library toolbar**, and no fifth tab. The **Review tab is
+the cleanup surface**: it carries the tag chips (§3.3), the grouped screenshots, select mode,
+and the bottom action bar. **Cleanup is an action on the current selection, not a
+destination**: the bar's trailing **Review N…** is the only way into the text-review screen
+(T1), and it is disabled at 0. Nothing about the destructive path changes — T1/T2 are reachable
+only by selecting screenshots in the active chip and tapping that action. Rationale
+(product-owner R2 feedback, F6.12–F6.15): the footer entry made Cleanup a second place with its
+own filter model, so one screenshot was grouped one way in Review and another way in Cleanup;
+R2 keeps one surface, one grouping vocabulary, and one way to delete.
+
+Retired with the entry: the old queue footer line ("Nothing here deletes a screenshot. Cleanup
+comes later, with your review.") **and** its §8 ruling 13 replacement ("Nothing here deletes a
+screenshot by itself. Cleanup lets you choose, with review first."). Both name Cleanup as a
+place to go, which R2 makes false. The Review surface instead carries the already-approved
+browse footer pair from §3.3 (**Nothing is deleted until you confirm.** and the Recently
+Deleted sentence). No new safety promise is invented.
 
 Surfaces:
 
 | # | Surface | Presentation | Primary content |
 |---|---|---|---|
-| C0 | Cleanup | Pushed screen from Review | **[R1]** Photos-style grid of screenshots, filter chips, Select mode, Select All, bottom action bar |
+| C0 | **Review tab (cleanup surface)** | **[R2]** Existing Review tab; no push, no footer entry | Tag chips with exact counts, grouped screenshots, Select mode, bottom action bar |
 | T1 | Review before deleting | Sheet or pushed detail | Per-item OCR text and saved card, review acknowledgement |
 | T2 | Confirmation | iOS alert | Count, Recently Deleted, cards stay, destructive confirm |
 | C1 | Progress | In-place state on C0 | Count only; controls disabled |
@@ -141,11 +164,11 @@ recovery is Photos → Recently Deleted (§3.6).
 
 ### 3.2 Candidate classes and exclusions — [R1] ruled
 
-**R1 rule (ruled by Sentinel 2026-12-14, `reports/governance/phase4-r1-scope-review-2026-12-14.md`).** A screenshot is a **candidate** when it is indexed **and has reviewable content**: at least one OCR line containing non-whitespace text, or a saved card with a non-whitespace title/body or at least one non-empty field. Its user decision (`keep`, `review`, `discard`, or none) and its usefulness score are **not** eligibility gates; they are badges and filters inside C0. The canonical C-DEL-1 in §6 now carries this rule.
+**R1 rule (ruled by Sentinel 2026-12-14, `reports/governance/phase4-r1-scope-review-2026-12-14.md`).** A screenshot is a **candidate** when it is indexed **and has reviewable content**: at least one OCR line containing non-whitespace text, or a saved card with a non-whitespace title/body or at least one non-empty field. Its user decision (`keep`, `review`, `discard`, or none) and its usefulness score are **not** eligibility gates; **[R2]** the decision is the screenshot's tag and appears as a grouping chip and a badge, and the score is a badge only. The canonical C-DEL-1 in §6 now carries this rule.
 
 | Class | Eligibility [R1] | How it reads in C0 |
 |---|---|---|
-| **Any reviewable screenshot** | Indexed and (≥ 1 OCR line with non-whitespace text, or a card with non-whitespace title/body or a non-empty field) | Selectable tile; filter chips and badges show the decision and card state |
+| **Any reviewable screenshot** | Indexed and (≥ 1 OCR line with non-whitespace text, or a card with non-whitespace title/body or a non-empty field) | Selectable tile; **[R2]** its tag chip is the group it appears under, and badges show the tag and card state |
 | **No text to review** | Indexed and no non-whitespace OCR line and no non-empty saved card | **Excluded from selection.** Visible only under the **No text to review** filter, as an unselectable tile |
 
 Rules:
@@ -188,19 +211,20 @@ Rules:
   local identifier. This is the shipped query order (`created_at DESC, id`) and matches Photos.
   Usefulness, decision, and card state never reorder the grid; they only filter it.
 
-### 3.3 C0 — Cleanup grid (Photos-like) — [R1]
+### 3.3 C0 — Review grid (Photos-like) — [R1], [R2]
 
 C0 opens on a **grid**, not a sectioned list. Copy and controls are exact; Iris applies them
 in code and adds the identifiers in §3.7.
 
 Chrome, browse mode:
 
-- Navigation title: **Cleanup**.
+- Navigation title: **Review** ([R2]; was **Cleanup**). The tab title and the screen title are
+  the same word; no second title is invented.
 - Header: **Reviewed deletion only. Nothing is removed automatically.** (unchanged).
-- Count caption: **N ready to review · M saved cards** (counts only, updated live).
-- Filter row, horizontally scrolling chips, single-select, default **All**: **All** ·
-  **Not useful** · **In a card** · **No text to review**. A chip filters a view; it never
-  changes eligibility and never deletes.
+- Count caption: **N ready to review · M saved cards** (counts only, updated live). **[R2]** The
+  "ready to review" number must equal the **All** chip count exactly; the "saved cards" number
+  is the existing vault count and is not a chip.
+- **[R2] Tag chip row** — the grouping control, described in full below.
 - Grid: square tiles, 3 columns, newest first, lazy thumbnail fetch from PhotoKit, 8 pt
   spacing, rounded corners. A tile shows the thumbnail only, plus a small **Card** badge when
   a non-empty saved card exists and a small **Kept** badge when the decision is `keep`.
@@ -210,45 +234,120 @@ Chrome, browse mode:
   the first tap always lands on the text the user must read before deleting (§3.4).
 - Footer: **Nothing is deleted until you confirm.** then, in its own line, the approved
   sentence **Photos keeps deleted items in Recently Deleted. Open Recently Deleted in Photos
-  to restore them.** (C-DEL-4, unchanged; no day count).
+  to restore them.** (C-DEL-4, unchanged; no day count). **[R2]** This pair is the surface's
+  only footer; there is no Cleanup entry line (§3.1).
 - A caption appears under the count when the library contains no-content screenshots:
-  **N have no text to review.** (count only). It is informational; the **No text to review**
-  chip is the way to see them.
+  **N have no text to review.** (count only). It is informational *and*, from R2, the way into
+  the no-content group; the tag chips are the way to see everything else.
+
+**[R2] Tag chips (grouping).** A screenshot's **tag** is its review decision — **Keep**,
+**Needs a look**, **Not useful** — plus **Unreviewed** when no decision has been recorded. The
+chip row sits at the top of the surface, scrolls horizontally, is single-select, and is the
+only grouping control:
+
+| # | Chip label (exact) | Tag shown | Count |
+|---|---|---|---|
+| 1 | **All** | Every reviewable screenshot, whatever its tag (A-1 candidate rule) | Reviewable total; equals the count caption's "ready to review" number |
+| 2 | **Unreviewed** (default) | Reviewable, no decision recorded | Reviewable with no decision |
+| 3 | **Keep** | Reviewable, decision `keep` | Reviewable tagged Keep |
+| 4 | **Needs a look** | Reviewable, decision `review` | Reviewable tagged Needs a look |
+| 5 | **Not useful** | Reviewable, decision `discard` | Reviewable tagged Not useful |
+
+Rules:
+
+- **Order and labels are fixed** exactly as above. No sixth tag chip, no "In a card" chip, no
+  icon-only chip, no reordering by count.
+- **Exact counts, label then count.** Each chip renders its exact label followed by its exact
+  count, joined by one space: **All 1204**, **Unreviewed 812**, **Keep 37**, **Needs a look
+  402**, **Not useful 97**. Counts are plain decimal digits with no thousands separator,
+  matching the count caption. They come from SQL, update live after every tag change, and a
+  chip at 0 still renders its label and **0**.
+- **The tag counts partition the library.** Every reviewable screenshot is in **All** and in
+  exactly one of Unreviewed / Keep / Needs a look / Not useful, so those four counts sum to
+  the All count. Zero-content screenshots are in no chip and are counted only by the
+  **N have no text to review.** caption. A mismatch between that caption's All total and the
+  **All** chip is a bug, not a rounding difference.
+- **Newest-first grouping.** Inside every chip the rows are newest first by creation date with
+  a stable local-identifier tie-break — the A-5 order — unless the user picks another sort in
+  the retained sort menu below. A chip never reorders by score, label provenance, or card
+  state.
+- **Default chip is Unreviewed**, always, including when it is empty. The default never depends
+  on counts, so the first screen is deterministic. An empty Unreviewed group shows the
+  empty-group copy and **All** is one chip away.
+- **Per-item and batch tag updates are retained** (F6.13). Tapping a chip changes the view,
+  never a tag, and never deletes. Tag updates continue to work from the item screen, from the
+  Review rows, and as a batch from select mode (the shipped tag menu in the toolbar, next to
+  **Done**; the bottom bar's three slots do not change). Changing a tag updates every chip
+  count, and a row that no longer matches the active chip leaves the group on refresh — it is
+  never left as a stale row. If that row was selected, it is unchecked, its
+  acknowledgement is cleared, the batch is rebuilt, and the shipped notice
+  **This list changed. Review the screenshots again.** is shown.
+- **No-content reachability.** **N have no text to review.** is now a button that opens the
+  **No text to review** group: unselectable tiles with the existing badge and caption, Select
+  All disabled, no tag chip highlighted. Zero-content screenshots stay excluded from selection
+  and are never silently hidden (C-DEL-1); the caption keeps the identifier
+  `cleanup.filter.nocontent`.
+- **The "In a card" chip is retired.** Card state stays visible as the **Card** badge on the
+  tile and in T1. Removing a view-only chip changes no eligibility, candidate, or C-DEL rule.
+- **Choosing a chip shows only that group.** In browse mode it is instant. In select mode it
+  clears the whole selection and every acknowledgement and shows the shipped list-changed
+  notice (§3.3). Returning to the previous chip does not restore the selection.
+- **The sort menu is retained** from the shipped Review surface. It reorders the rendered rows
+  inside the active chip only: it never changes a chip's membership or count, never changes
+  the newest-first keyset read order (A-5 unchanged), and never changes eligibility.
+  **Select All follows the rendered order**, so a non-default sort changes which 50 are filled;
+  the 50-cap and the "first 50 in display order" rule are unchanged.
+- **The Keep chip is not the Keep button.** The chip shows the group of screenshots tagged
+  Keep; the bottom bar's **Keep** and T1's **Keep in Photos** back out of a selection. They are
+  never in the same row, the chip is a filter (never destructive), and VoiceOver distinguishes
+  them ("Keep, filter, 37 screenshots" vs "Keep, button. Clears the selection. Nothing is
+  deleted."). If usability testing shows the shared word causes a wrong tap, the chip renames to
+  **Kept** on a later ruling — not silently in code.
 
 Select mode (entered by **Select** or by tapping a tile):
 
 - Navigation title becomes **N Selected** (Photos convention).
+- **[R2]** The tag chip row stays visible and enabled. Changing a chip clears the selection
+  (§3.3) and is not an exit from select mode.
 - Every reviewable tile shows a 44 pt checkmark overlay, unselected by default; a
   no-content tile never shows one. Tapping a tile toggles it. Tapping a checkmark toggles it.
 - Bottom action bar (safe-area, Photos-like, three slots):
   - leading **Keep** — clears the selection, leaves select mode, performs 0 PhotoKit calls
     and 0 vault writes. No alert is shown, because nothing was deleted. Already-recorded
     **I reviewed this** toggles clear with the selection (C-DEL-2).
-  - middle **Select All** / **Deselect All** — semantics below.
-  - trailing **Review N…** — enabled only when N ≥ 1; opens T1 for the selection (§3.4).
+  - middle **Select All** / **Deselect All** — semantics below, unchanged by R2.
+  - trailing **Review N…** — **[R2] this is the cleanup action.** Its label always carries the
+    live selection count (`Review 0…`, `Review 1…`, `Review 3…`, …), it is **disabled at 0**,
+    and when enabled it opens T1 for exactly the selected items (§3.4). It is the only entry
+    into T1/T2 and it is never labeled "Delete".
 - Toolbar trailing **Done** — the same back-out as **Keep** (leave select mode, clear the
   selection, nothing deleted). Two affordances, one guarantee; both are allowed, and the spec
   requires both to be free of PhotoKit and vault side effects.
+- **[R2]** Toolbar tag menu — the shipped batch tag update, next to **Done**. It sets the tag
+  for the current selection and updates the chip counts; a row that leaves the active chip is
+  unchecked with its acknowledgement cleared and the list-changed notice shown. It never
+  deletes and never calls PhotoKit.
 - The 51st checkmark is refused and the shipped notice **You can review up to 50 screenshots
   at a time.** is shown once per attempt.
 
 **Select All semantics (exact):**
 
-1. Select All fills the selection with eligible, **non-Kept** tiles in the active filter's
-   display order (newest first, stable local-identifier tie-break) until the total reaches
-   **50**. Existing Kept selections count toward the 50; Select All fills only the remaining
-   room and never exceeds 50.
-2. If the filtered view has **more than 50** eligible non-Kept tiles, the first 50 newest are
+1. Select All fills the selection with eligible, **non-Kept** tiles in the active chip's
+   rendered order (newest first under the default sort, stable local-identifier tie-break;
+   the retained sort menu reorders the fill) until the total reaches **50**. Existing Kept
+   selections count toward the 50; Select All fills only the remaining room and never exceeds
+   50.
+2. If the chip has **more than 50** eligible non-Kept tiles, the first 50 in rendered order are
    selected, the rest stay unselected, and the notice **You can review up to 50 screenshots at
    a time.** is shown once per attempt. The button stays **Select All**.
-3. If every eligible non-Kept tile in the filtered view is checked and the selection is
-   complete, the button becomes **Deselect All**, which clears the whole selection (including
-   any Kept selection — it is non-destructive). Otherwise it stays **Select All**.
+3. If every eligible non-Kept tile in the chip is checked and the selection is complete, the
+   button becomes **Deselect All**, which clears the whole selection (including any Kept
+   selection — it is non-destructive). Otherwise it stays **Select All**.
 4. If Kept tiles were skipped, the notice **Kept screenshots aren't selected in bulk. Tap one
    to review it.** is shown once, in addition to the cap notice when both apply.
-5. Select All is **disabled** under the **No text to review** filter, when the active filter
+5. Select All is **disabled** in the no-content group, in an empty chip, when the active chip
    holds no eligible non-Kept tile, while loading/scanning, in the failed/blocked states, and
-   while an interrupted marker is present. It is driven by an exact filter-specific eligible
+   while an interrupted marker is present. It is driven by an exact chip-specific eligible
    count and ordered set; if that count/order is stale, unavailable, or the page read failed,
    Select All is disabled and the failure state is shown — never a partial or guessed set
    called complete. A failed page or count read preserves the loaded tiles and the current
@@ -267,52 +366,64 @@ Select mode (entered by **Select** or by tapping a tile):
    decision, display order). The accessibility tree should expose each tile's selected state
    and the selected count so D9's assertions are not purely visual (R1-4, R1-5).
 
-**Filters** (view only; the count caption and Select All follow the active filter):
+**Chips and groups** (view only; the counts and Select All follow the active chip):
 
-| Chip | Shows | Selection |
+| Chip / entry | Shows | Selection |
 |---|---|---|
-| **All** (default) | Every reviewable screenshot, plus Kept ones | All selectable |
+| **All** | Every reviewable screenshot, whatever its tag | All selectable |
+| **Unreviewed** (default) | Reviewable with no decision recorded | Selectable |
+| **Keep** | Reviewable screenshots whose decision is `keep` | Selectable by explicit tap only; Select All skips them (A-3) |
+| **Needs a look** | Reviewable screenshots whose decision is `review` | Selectable |
 | **Not useful** | Reviewable screenshots whose decision is `discard` | Selectable |
-| **In a card** | Reviewable screenshots with at least one non-empty saved card | Selectable |
-| **No text to review** | Indexed screenshots with no non-whitespace OCR line and no non-empty card | **Never selectable** |
+| **No text to review** (caption entry, not a chip) | Indexed screenshots with no non-whitespace OCR line and no non-empty card | **Never selectable** |
 
-**Filter change while in select mode.** Changing chips clears the whole selection and every
+**Chip change while in select mode.** Changing chips clears the whole selection and every
 in-memory acknowledgement, and shows the shipped list-changed notice. This is the ruled
-preferred branch (R1-6): no off-filter selected item is carried into T1/T2 and none is hidden
-from review.
+preferred branch (R1-6): no off-chip selected item is carried into T1/T2 and none is hidden
+from review. The same applies to opening or leaving the no-content group, and R2 does not
+restore a selection when the user returns to the previous chip.
 
-Under **No text to review**, the grid replaces the normal tile overlay with the badge **No
-text to review** and the caption **These have no text, so they can't be deleted here.** No
-checkmark renders, Select All is disabled, and **Review N…** stays at 0.
+Under **No text to review** (opened from the caption), the grid replaces the normal tile
+overlay with the badge **No text to review** and the caption **These have no text, so they
+can't be deleted here.** No checkmark renders, Select All is disabled, and **Review N…** stays
+at **Review 0…** and disabled.
 
-**States** (the header stays visible in every in-screen state; the filter row stays visible and
-enabled for the empty and filtered-empty states, is disabled while loading or scanning, and is
+**States** (the header stays visible in every in-screen state; the chip row stays visible and
+enabled for the empty and empty-group states, is disabled while loading or scanning, and is
 hidden with the grid for the access and interrupted blocks; each row below states its own
 chrome):
 
 | State | When | Content |
 |---|---|---|
-| C0-empty | No indexed screenshots at all | **No screenshots yet.** Body: **Index your screenshots on the Scan tab. Nothing is deleted automatically.** Filters and Select hidden; no action deletes anything |
-| C0-empty-filter | The active filter matches nothing | **No screenshots here.** Body: **Nothing matches this filter. Nothing was deleted.** **All** chip remains reachable |
-| C0-empty-nocontent | Indexed screenshots exist but none is reviewable | **Nothing to review.** Body: **Your screenshots have no text to review, so none can be deleted here.** **No text to review** chip stays enabled |
-| C0-loading | First page or count in progress | `ProgressView` + **Checking what's ready…**; no skeleton; Select and Select All disabled |
-| C0-failed | Vault read error, including a failed next page | **Cleanup is unavailable.** Body: **The on-device vault couldn't be read. Nothing was deleted.** **Try Again**. A failed next page keeps the loaded tiles and shows the same failure line under the grid with **Try Again**; it never renders as an empty grid |
-| C0-blocked-scan | Scan or index running | **Finish scanning first.** Body: **Cleanup needs an up-to-date index. Nothing was deleted.** Grid, filters, Select, and Select All disabled |
+| C0-empty | No indexed screenshots at all | **No screenshots yet.** Body: **Index your screenshots on the Scan tab. Nothing is deleted automatically.** Chip row and Select hidden; no action deletes anything |
+| C0-empty-filter | The active chip (or the no-content group) matches nothing | **No screenshots here.** Body: **Nothing matches this filter. Nothing was deleted.** Every chip and the caption remain reachable; the empty state never reads as an empty library |
+| C0-empty-nocontent | Indexed screenshots exist but none is reviewable | **Nothing to review.** Body: **Your screenshots have no text to review, so none can be deleted here.** The **N have no text to review.** caption stays enabled |
+| C0-loading | First page or chip counts in progress | `ProgressView` + **Checking what's ready…**; no skeleton; Select and Select All disabled |
+| C0-failed | Vault read error, including a failed next page or a failed chip count | **Cleanup is unavailable.** Body: **The on-device vault couldn't be read. Nothing was deleted.** **Try Again**. A failed next page keeps the loaded tiles and shows the same failure line under the grid with **Try Again**; it never renders as an empty grid |
+| C0-blocked-scan | Scan or index running | **Finish scanning first.** Body: **Cleanup needs an up-to-date index. Nothing was deleted.** Grid, chips, Select, and Select All disabled |
 | C0-blocked-access | Photos access is off, limited, denied, or not determined | **Photos access is off or limited.** Body: **Cleanup needs full access to compare the library. Nothing was deleted.** Action opens Settings guidance; no custom bypass and no limited-library picker (C-DEL-5). Grid and toolbar hidden |
-| C0-blocked-interrupted | A C-DEL-6 marker is present and unreconciled | **Finish the interrupted cleanup first.** Body: **An earlier cleanup was interrupted. Nothing was deleted automatically.** **Try Again** runs marker-scoped reconciliation only. Grid, filters, Select, and Select All hidden; no new batch can start |
+| C0-blocked-interrupted | A C-DEL-6 marker is present and unreconciled | **Finish the interrupted cleanup first.** Body: **An earlier cleanup was interrupted. Nothing was deleted automatically.** **Try Again** runs marker-scoped reconciliation only. Grid, chips, Select, and Select All hidden; no new batch can start |
 
-Empty, filter-empty, no-content, and failed are four different messages. A failed read never
-renders as an empty grid, and a filtered-out grid never reads as "nothing to clean up".
+Empty, empty-group, no-content, and failed are four different messages. A failed read never
+renders as an empty grid, and a filtered-out group never reads as "nothing to clean up".
 
-**Paging.** The grid loads a first page of at most 200 tiles plus two counts (reviewable and
-saved-card), then pages on scroll with keyset pagination on `(created_at, id)`; the total is
-computed by SQL, not by loading every row. T1 review works only on selected tiles, all of which
-are already loaded. The ratified C0 budget still applies to the **first page plus counts** on
-the synthetic 14,979-row vault: p95 ≤ 500 ms, p50 ≤ 250 ms (Vera's gate, §9). If that fails,
-reduce the page size, not the budget.
+**[R2] State copy keeps the shipped strings.** The failure and block titles keep the product
+name (**Cleanup is unavailable.**, **Cleanup needs an up-to-date index.**, **Cleanup needs full
+access to compare the library.**). "Cleanup" there names the act, not a destination, so it stays
+correct with the **Review** title and no approved string is churned for a rename. Renaming them
+to **Review** is a separate copy decision, not part of R2.
 
-**No filters beyond the four.** No sort control, no search field inside Cleanup, no date
-picker, no album scope, no smart grouping. Search stays read-only (C-DEL-1).
+**Paging.** The grid loads a first page of at most 200 tiles plus the counts (reviewable,
+saved-card, and the four tag counts), then pages on scroll with keyset pagination on
+`(created_at, id)`; the total is computed by SQL, not by loading every row. T1 review works only
+on selected tiles, all of which are already loaded. The ratified C0 budget still applies to the
+**first page plus counts** on the synthetic 14,979-row vault: p95 ≤ 500 ms, p50 ≤ 250 ms
+(Vera's gate, §9). R2 adds one count per tag, so the budget is measured on the summed read and
+reported in D14/D10, not inherited. If that fails, reduce the page size, not the budget.
+
+**No chips beyond the five, and no new controls.** No search field inside Review, no date
+picker, no album scope, no smart grouping, no icon-only chip. The retained sort menu is the only
+ordering control and it is view-only (§3.3). Search stays read-only (C-DEL-1).
 
 ### 3.4 T1 — Text review before deleting
 
@@ -323,8 +434,11 @@ unchanged from the approved text; only item 1 gains the decision badge.
 
 T1 contents, per item:
 
-1. Date and band/decision label. **[R1]** The label is a badge: **Not useful**, **Kept**, or
-   **Not labeled**; a **Card** badge when a non-empty saved card exists. When the badge is
+1. Date and tag label. **[R1]** The label is a badge; **[R2]** the badge uses the same tag
+   vocabulary as the chips: **Not useful**, **Kept**, **Needs a look**, or **Unreviewed** (a
+   `review` decision now reads **Needs a look**, and an absent decision reads **Unreviewed**;
+   the old single string **Not labeled** is retired), plus a **Card** badge when a non-empty
+   saved card exists. When the badge is
    **Kept**, one extra status line appears for every Kept item in the batch, before and
    independent of the acknowledgement: **You marked this Keep. Deleting it removes it
    anyway.** It is informative only; **I reviewed this** starts off and is still required.
@@ -352,6 +466,12 @@ any **I reviewed this** toggles still in place for this session (they are in-mem
 returns to the grid with the tile unchecked. **Cancel** closes T1 without deleting and keeps
 the other selections. Neither action calls PhotoKit or writes the vault, and neither is a
 "restore".
+
+**[R2] Tag changes while a batch exists.** A tag can be changed from the item screen or as a
+batch without leaving the selection flow, and it never deletes. If a tag change moves an item
+out of the active chip, that item is unchecked, its **I reviewed this** is cleared, the batch
+is rebuilt (C-DEL-2 snapshot), and the shipped list-changed notice is shown. T1 still shows
+exactly the selected items and nothing else.
 
 The user cannot reach T2 from an item whose review contains neither OCR text nor a saved card;
 such an asset is excluded in §3.2, and any legacy row that reaches T1 shows the block copy
@@ -439,46 +559,56 @@ Recently Deleted explanation (copy constraints, C-DEL-4):
 
 ### 3.7 Accessibility and stable identifiers
 
-[R1] grid rules replace the old row/VoiceOver wording; T1/T2 rules are unchanged.
+[R1] grid rules replace the old row/VoiceOver wording; T1/T2 rules are unchanged. [R2] updates
+the label vocabulary and adds the chips.
 
-- VoiceOver C0 tile, browse mode: "{date}. {Not labeled | Not useful | Kept}. {Saved card.}
-  Double-tap to review." Never a filename, identifier, score, or snippet.
-- VoiceOver C0 tile, select mode: "{date}. {Not labeled | Not useful | Kept}. {Saved card.}.
-  {Checked | Not checked}. Double-tap to toggle." A no-content tile announces
+- VoiceOver C0 tile, browse mode: "{date}. {Unreviewed | Needs a look | Not useful | Kept}.
+  {Saved card.} Double-tap to review." Never a filename, identifier, score, or snippet.
+- VoiceOver C0 tile, select mode: "{date}. {Unreviewed | Needs a look | Not useful | Kept}.
+  {Saved card.}. {Checked | Not checked}. Double-tap to toggle." A no-content tile announces
   "No text to review. Not available."
+- **[R2] VoiceOver chip**: "{label}, filter, {N} screenshots" plus ", selected" for the active
+  chip, e.g. "Unreviewed, filter, 812 screenshots, selected". The chip row is one adjustable or
+  grouped control; each chip is a button. The no-content entry announces "{N} have no text to
+  review, button".
 - VoiceOver bottom bar: **Keep** announces "Keep, button. Clears the selection. Nothing is
   deleted." **Select All** announces the cap result after the action ("50 selected. You can
   review up to 50 screenshots at a time."), and **Review N…** announces its disabled state and
-  repeats the count.
+  repeats the count ("Review, dimmed. 0 selected." when empty).
+- **[R2]** A chip change in select mode announces the list-changed notice once, after the new
+  group renders. The tag menu announces the new tag for the selection and the updated count.
 - T1 acknowledges state: "I reviewed this, button, not selected/selected." The delete button
   announces its disabled state and repeats the count. A **Kept** item announces its status line.
 - T2 focus: the destructive confirm repeats the count; the cancel action remains available.
   VoiceOver must announce **Recently Deleted** in the body.
 - Dynamic Type: grid stays 3 columns to AX2 and drops to 2 columns at AX3 and above; the bottom
   bar stacks full-width so **Keep**, **Select All**, and **Review N…** never truncate; chips
-  scroll; T1 text scrolls; the confirmation body never truncates the count or the Recently
-  Deleted sentence.
-- Color is never the only signal for selection, filter state, review state, or destructive role.
+  scroll at every size and never truncate a label or a count; T1 text scrolls; the confirmation
+  body never truncates the count or the Recently Deleted sentence.
+- Color is never the only signal for selection, chip state, review state, or destructive role.
+  The active chip is marked by weight/border as well as fill.
 - The thumbnail is skipped by VoiceOver; the text in T1 is the review content.
 
-Identifiers for QA (existing ones are kept; [R1] adds the grid set):
+Identifiers for QA (existing ones are kept; [R1] adds the grid set, [R2] adds the tag set):
 
 | Identifier | Element |
 |---|---|
-| `cleanup.screen` | C0 container |
+| `cleanup.screen` | C0 container (now the Review surface) |
 | `cleanup.list` | grid container (reused) |
 | `cleanup.grid.tile` | [R1] each screenshot tile |
 | `cleanup.grid.tile.select` | [R1] 44 pt checkmark overlay |
 | `cleanup.grid.tile.nocontent` | [R1] unselectable no-content tile |
-| `cleanup.filter.all` / `.notuseful` / `.incard` / `.nocontent` | [R1] filter chips |
+| `cleanup.filter.all` / `.unreviewed` / `.keep` / `.needsalook` / `.notuseful` | **[R2] the five tag chips**, in that order |
+| `cleanup.filter.nocontent` | **[R2]** the **N have no text to review.** entry (was the chip); opens the no-content group |
 | `cleanup.toolbar.select` / `cleanup.toolbar.done` | [R1] **Select** / **Done** |
+| `cleanup.toolbar.tag` | **[R2]** the batch tag menu next to **Done** |
 | `cleanup.bottombar` | [R1] bottom action bar |
 | `cleanup.bottombar.keep` | [R1] **Keep** |
 | `cleanup.bottombar.selectAll` | [R1] **Select All** / **Deselect All** |
-| `cleanup.bottombar.review` | **Review N…** (renamed from `cleanup.footer.review`) |
+| `cleanup.bottombar.review` | **Review N…** (renamed from `cleanup.footer.review`); [R2] the cleanup action |
 | `cleanup.selectionCount` | live **N selected** (kept) |
-| `cleanup.counts` | count caption (kept) |
-| `cleanup.notice` | [R1] transient notice (cap / skipped-Kept); reused, not new |
+| `cleanup.counts` | count caption (kept); [R2] must agree with the **All** chip |
+| `cleanup.notice` | [R1] transient notice (cap / skipped-Kept / list-changed); reused, not new |
 | `cleanup.state.empty` / `cleanup.state.emptyFilter` / `cleanup.state.emptyNoContent` | states |
 | `cleanup.state.error` / `cleanup.state.blocked` | states (kept) |
 | `cleanup.retry` | **Try Again** (kept) |
@@ -494,20 +624,22 @@ Identifiers for QA (existing ones are kept; [R1] adds the grid set):
 | `cleanup.result` | C2 |
 
 `cleanup.section.discard` and `cleanup.section.cards` are retired with the two-section list;
-`cleanup.row` / `cleanup.row.select` are replaced by the `cleanup.grid.tile*` family. Iris keeps
-the old identifiers only if a shipped harness still asserts them, and notes the retirement in
-the harness changelog.
+`cleanup.row` / `cleanup.row.select` are replaced by the `cleanup.grid.tile*` family.
+**[R2]** `cleanup.filter.incard` is retired with the **In a card** chip; `cleanup.filter.notuseful`
+is kept and joined by the other four. Iris keeps the old identifiers only if a shipped harness
+still asserts them, and notes the retirement in the harness changelog.
 
 ### 3.8 Wireframes — MODEL, not shipped
 
 These are layout models, not screenshots, and describe no verified behavior. [R1] replaces the
-list model with a grid model; the T1/T2 models below are unchanged.
+list model with a grid model; [R2] moves the surface into the Review tab and puts the tag chips
+on top; the T1/T2 models below are unchanged except for the tag label wording.
 
 ```
-Cleanup                                   [ Select ]
+Review                                    [ Select ]
 Reviewed deletion only. Nothing is removed automatically.
 124 ready to review · 37 saved cards
-[ All ]  Not useful   In a card   No text to review
+[ All 124 ] [ Unreviewed 21 ]  Keep 37   Needs a look 57   Not useful 9
 9 have no text to review.
 
 ┌────┐ ┌────┐ ┌────┐
@@ -524,6 +656,7 @@ Open Recently Deleted in Photos to restore them.
 
 ```
 3 Selected                                [ Done ]
+[ All 124 ] [ Unreviewed 21 ]  Keep 37   Needs a look 57   Not useful 9
 ┌────┐ ┌────┐ ┌────┐
 │  ✓ │ │    │ │  ✓ │
 └────┘ └────┘ └────┘
@@ -535,7 +668,7 @@ Open Recently Deleted in Photos to restore them.
 
 ```
 Review 3 before deleting                    [Cancel]
-┌──────┐  3 Dec 2026 · Not labeled
+┌──────┐  3 Dec 2026 · Unreviewed
 │thumb │  Recognized text
 └──────┘  "…full OCR lines, scrollable…"
           Saved card: Receipt or order
@@ -557,11 +690,13 @@ Cards and their text stay in this app. Thumbnails may disappear.
 
 | Condition | Behavior | Copy constraint |
 |---|---|---|
-| No selection | **Review N…** disabled in the bottom bar; no T2, no `performChanges` | Count 0 never opens a confirm |
+| No selection | **Review N…** disabled in the bottom bar and reads **Review 0…** ([R2]); no T2, no `performChanges` | Count 0 never opens a confirm; no "Delete" label |
 | [R1] **Keep**, **Done**, or leaving select mode | Clears the selection, performs 0 PhotoKit calls and 0 vault writes, shows no alert | Back-out is silent because nothing happened; no "restore" label |
+| [R2] **Tag change** (per item or batch) that moves a row out of the active chip | The row leaves the group on refresh; if selected it is unchecked, its ack cleared, the batch rebuilt, the shipped list-changed notice shown | Tag changes never delete and never call PhotoKit |
+| [R2] **Chip change** in select mode | Clears the selection and every acknowledgement; shows the shipped list-changed notice; stays in select mode | No off-chip item is carried into T1/T2 |
 | [R1] Select All fill limited by the cap | Selects the newest 50 selectable, non-Kept tiles only; shows the cap notice once; never enters T1/T2 | Never deletes; never exceeds 50 |
 | [R1] Kept screenshot | Selectable by an explicit tile tap only; never selected by Select All; T1 shows the **Kept** status line and still requires the ack | Bulk actions never sweep a Kept item (Keep wins, §6.8 A-3) |
-| [R1] No-content screenshot | Never selectable; shown unselectable only under the **No text to review** filter; excluded from Select All; T1 blocks if a legacy row reaches it | **These have no text, so they can't be deleted here.** |
+| [R1] No-content screenshot | Never selectable; shown unselectable in the **[R2] No text to review** group, reached from the caption; excluded from Select All; T1 blocks if a legacy row reaches it | **These have no text, so they can't be deleted here.** |
 | Empty card or no reviewable content | Excluded from selection in C0; blocked in T1 if reached | No filename-only path |
 | Photos access denied, restricted, limited, or not determined | Block before T2; cleanup requires `.authorized`. `.limited` is blocked with Settings guidance and no custom limited-library picker. Not determined may use the existing authorization request, never a custom prompt | **Photos access is off or limited. Nothing was deleted.** No bypass (C-DEL-5) |
 | Access revoked between T1 and confirm | Re-check before T2 and again before `performChanges`; abort with no mutation | **Photos access changed. Nothing was deleted.** |
@@ -630,6 +765,12 @@ C-DEL-6, and C-DEL-7 (Iris owns the implementation details listed at the end of 
   No new table, column, index-only migration, or gate key is approved by this revision; if Iris
   proposes an index to hold the ratified first-page budget, it is a schema change and needs
   Sentinel review before merge.
+- **[R2] Tag grouping needs no schema change.** A chip is a predicate on the existing
+  `asset_decision` value (`keep`, `review`, `discard`, or no row = Unreviewed) joined to the
+  same reviewable-content rule; each chip count is an indexed `COUNT` over that predicate. No
+  tag column, no new decision value, no tag table, no grouping table, and no gate key are
+  added. The sort menu reorders the rendered rows only and must not change the keyset read
+  order or the counts.
 
 Needs Iris confirmation (implementation detail, not open policy):
 
@@ -644,6 +785,9 @@ Needs Iris confirmation (implementation detail, not open policy):
 4. **[R1]** The paging shape: page size, keyset cursor, the two count queries, and the
    filter predicates for **All**, **Not useful**, **In a card**, and **No text to review**,
    with the measured first-page latency reported against the ratified budget (§3.3).
+   **[R2]** supersedes the chip list: the same paging shape with the four tag predicates
+   (Unreviewed / Keep / Needs a look / Not useful) plus **All** and the no-content group, one
+   `COUNT` per tag, and the summed first-page-plus-counts latency reported in D14/D10.
 5. **[R1]** How a content change while selected is detected cheaply (the shipped
    `listChangedNotice` path already exists) without re-reading the whole library.
 
@@ -655,6 +799,18 @@ selection only. It introduces **no add-usage string, no new entitlement, no back
 network API, no analytics, and no third-party SDK**. No image bytes are copied, cached, or
 exported; the review thumbnail is the existing on-demand PhotoKit fetch, not a stored copy. The
 only new PhotoKit mutation is the confirmed delete.
+
+**[R2] No canonical sentence changes.** R2 moves the entry point (no footer entry; cleanup is an
+action on the selection), groups the surface by tag, and adjusts copy in §3.1/§3.3/§3.4/§3.7.
+None of C-DEL-1…7 is edited, relaxed, or renumbered: confirmed selection, per-item text
+review, aggregate-only evidence, Recently Deleted only, `.authorized` only with no new
+permission/network, the interrupted-batch marker, and row removal all read exactly as before.
+The tag is a *label on a screenshot*, never a deletion gate and never a bulk-delete trigger; a
+tag change never calls PhotoKit. Where C-DEL-1 says a zero-content asset is "surfaced with an
+aggregate count and a **No text to review** filter", R2's caption-opened group **is** that
+filter: the same set, the same count, the same unselectable tiles, the same T1 block — it is
+entered from the **N have no text to review.** caption instead of a chip, because the chip row
+is now the tag row. Nothing else in the clause changes.
 
 **Canonical text — Sentinel, `reports/governance/phase4-scope-review-2026-12-13.md`, with C-DEL-1 amended by `reports/governance/phase4-r1-scope-review-2026-12-14.md`.** These seven conditions replace the earlier title-only placeholders and may not be weakened by implementation. The §3.2/§3.3 [R1] revision is **ruled** (2026-12-14): A-1…A-5 are approved subject to R1-1…R1-9, and A-3 is approved in the individually selectable with Kept bulk rail form. The amended C-DEL-1 below is the canonical paragraph; the ruling report is canonical for R1-1…R1-9.
 
@@ -856,6 +1012,15 @@ reported as a pass. A human-run simulator or device check is required for those.
 | **D11** | Keep/back-out leaves no trace | Select 3, ack 2, tap **Keep**; repeat with **Done** and with T1 **Cancel**; select a Kept tile by explicit tap and complete T1 | Selection and acks clear (T1 **Cancel** keeps them for the session); 0 `performChanges`, 0 vault writes, 0 marker writes, no alert, no Photos change; no control is labeled "Restore". Kept path: explicit tap selects it; T1 shows the exact Kept line; the ack is required and Delete stays disabled until it is on | Simulator (tap-dependent → **NOT INSPECTABLE** by bot) |
 | **D12** | Zero-content disclosure and states | Vault with no-content screenshots; empty vault; a filter with no matches; a failed content read; `.limited` access; an unreconciled marker | The no-content caption shows the correct count; the no-content filter renders unselectable tiles with the badge and caption; empty, filter-empty, no-content-only, failed, blocked-scan, blocked-access, and blocked-interrupted render seven distinct states with the grid or toolbar hidden as specified; a failed read is never mislabeled as zero-content; no state reads as "nothing to clean up" for a failed read; a legacy zero-content row is blocked in T1 | Simulator + static review |
 | **D13** | Damaged-card candidate parity | Synthetic fixtures with malformed `fields_json`, an unknown card kind, and an unreadable timestamp | A damaged card alone is zero-content and unselectable; OCR plus a damaged card is eligible through OCR; the candidate count and the Swift content rule agree; the candidate read does not abort; the strict card screen still throws; no damaged row is counted as content. Aggregate counts only | Simulator + static review |
+| **D14** | [R2] Tag grouping, counts, default, ordering | Synthetic vault with known counts per decision (keep / review / discard / none), zero-content assets mixed in, a tag change while a chip is active, both sort orders, and an empty chip | The chip row is exactly **All · Unreviewed · Keep · Needs a look · Not useful**, in that order and wording; the default chip is **Unreviewed** even when its count is 0; each chip shows its exact label and count and only its own group; the four tag counts sum to the **All** count and the caption's "ready to review" number equals **All**; zero-content is in no chip and is counted only by the caption; a tag change updates every count and removes the row from a chip it no longer matches (no stale row); the sort menu reorders the view without changing membership, counts, or the keyset read order; an empty chip shows the empty-group copy and never reads as an empty library; no schema, gate key, or decision value is added. Chip count/tap rendering is tap-dependent → **NOT INSPECTABLE** by a bot; counts and predicates are asserted through the model/SQL layer and the accessibility tree where readable | Simulator (model + SQL assertions) + human pass for the visual half |
+| **D15** | [R2] Per-chip selection, Select All purity, cap, and deselect | For each of the five chips and the no-content group: 0, 1, 49, 50, 51 eligible tiles, Kept mixed in, Kept selections already consuming cap room, a chip change while selected, and a later page load | Multi-select and **Select All** work in every tag chip, including **All**; the fill is exactly the active chip's eligible non-Kept tiles in rendered order, capped at 50 total; the 51st manual check is refused; **Deselect All** appears only when the selection is complete and also clears Kept selections; Select All is disabled in the no-content group, in an empty chip, and in the loading/failed/blocked/interrupted states; 0 PhotoKit calls, 0 vault writes, 0 marker writes, no T1/T2, no identifier persistence; a chip change in select mode clears the selection and acknowledgements and shows the shipped list-changed notice; the tag menu updates counts and leaves no stale selection. Tap/checkmark half → **NOT INSPECTABLE** by a bot | Simulator (pure selection-model fixtures) + human pass for the UI half |
+| **D16** | [R2] Cleanup action scope and unchanged destructive path | Static scan of the Review surface plus a selection of N = 0, 1, 3, and 50; then run the existing T1/T2 path | No footer or bottom **Cleanup** entry and no fifth tab exist anywhere (static scan); the bar's trailing action reads **Review N…** with the live count, reads **Review 0…** and is disabled at 0, and is never labeled "Delete"; tapping it opens T1 with **exactly** the selected items and nothing off-chip; the review set equals the selection snapshot; C-DEL-1…7 are unchanged and visible: ack off by default, Kept status line where applicable, **Delete N screenshots…** disabled until every item is acked, exactly one alert with the approved copy, exactly one `performChanges` with `deleteAssets`, Recently Deleted only, **Keep**/**Done**/**Cancel** and **Keep in Photos** perform 0 PhotoKit calls and 0 vault writes, and no control is labeled "Restore". Static checks and the 0-selection/marker half run here; the real deletion, the alert, and Recently Deleted are **NOT INSPECTABLE** by a bot | Simulator + static scan; T2/Recently Deleted half is human-run |
+
+D1–D13 remain in force. Where D1, D9, or D12 say "**No text to review** filter" or "chip", read
+the R2 no-content group reached from the **N have no text to review.** caption; the
+reachability, unselectability, and count guarantees are unchanged. D9's "each filter" reads
+"each of the five tag chips and the no-content group", and its fill order is the rendered order.
+D10's first-page budget now covers the five chip counts as well (see §3.3 paging).
 
 If a host cannot perform a tap-dependent check, record **NOT INSPECTABLE** with the reason; do
 not substitute a code inspection for a runtime pass.
@@ -868,7 +1033,9 @@ with A-3 in the individually selectable with Kept bulk rail form, and Atlas conf
 Conditions live in the ruling report and §3.2/§3.3.
 
 1. **Entry placement (Atlas).** Resolved: **Cleanup** action in the Review footer; no fifth tab,
-   and the DEBUG `-initial-tab` contract is untouched.
+   and the DEBUG `-initial-tab` contract is untouched. **Superseded by R2 (ruling 22):** the
+   footer action is removed and cleanup becomes an action on the current selection in the
+   select-mode bar. The "no fifth tab" and "`-initial-tab` untouched" parts stand.
 2. **Batch cap (Atlas).** Resolved: **50**, matching export, enforced at selection and again
    before execution; the cap is visible and never a hidden limit.
 3. **"Not useful" with no text and no card; card-linked unscored (Atlas, C-DEL-1).** Resolved:
@@ -903,8 +1070,10 @@ Conditions live in the ruling report and §3.2/§3.3.
     deletion or resume, and unverified rows stay.
 13. **Review-tab footer copy once Cleanup is reachable (Nova).** Resolved: retire the old queue
     footer line ("Nothing here deletes a screenshot. Cleanup comes later, with your review.")
-    because it becomes false the moment the Cleanup row is tappable. Authoritative replacement,
-    88 characters:
+    because it becomes false the moment the Cleanup row is tappable. **R2 retires both strings
+    below** as well, because there is no footer entry and no "Cleanup" destination to name; the
+    surface uses the approved browse footer pair in §3.3 instead (§8 ruling 22). The superseded
+    replacement was, 88 characters:
 
     `Nothing here deletes a screenshot by itself. Cleanup lets you choose, with review first.`
 
@@ -918,7 +1087,8 @@ Conditions live in the ruling report and §3.2/§3.3.
     is uploaded.") is unchanged. Sentinel's verbatim Recently Deleted copy in §3.5, §3.6, and
     §6 is untouched; this footer is a separate, shorter line and makes no retention claim.
     Copy is authoritative here; Iris applies it in code. No screenshot of the new string
-    exists yet, so it must not be described as shipped.
+    exists yet, so it must not be described as shipped. **R2 supersedes this pair: no footer
+    entry exists, so neither candidate string is shipped.**
 
 14. **Cleanup copy against Sentinel C4-5 (C-DEL-4).** Resolved: two paraphrases are replaced
     verbatim with the approved sentence, and the status string is approved as-is.
@@ -996,12 +1166,67 @@ Conditions live in the ruling report and §3.2/§3.3.
     tie-break, under every filter. No sort control, no search field, no date picker, no album
     scope, and no smart grouping inside C0. Filters are exactly **All**, **Not useful**, **In a
     card**, **No text to review**; they change the view and the Select All result, never
-    eligibility.
+    eligibility. **R2 supersedes the chip set and the sort sentence** (ruling 22): the chips are
+    the five tags, the sort menu is retained as view-only, and the no-content group is reached
+    from the caption.
 
 21. **[R1] (Nova, UX).** C0 pages: a first page of at most 200 tiles plus two counts, then
     keyset pages on scroll. A failed page keeps the loaded tiles and shows the failure line; it
     never renders an empty grid or drops the selection silently. Vera's ratified first-page
     budget (§9) is not loosened for the larger eligible set; the page size absorbs the cost.
+    **[R2]** the counts are now the reviewable, saved-card, and four tag counts; the summed read
+    is what D14/D10 measure.
+
+22. **[R2] (Nova, UX; product-owner F6.12–F6.15).** The Review tab is the cleanup surface. A
+    screenshot's tag is its review decision (**Keep** / **Needs a look** / **Not useful**) plus
+    **Unreviewed**, and the tags are grouping chips in the fixed order **All · Unreviewed ·
+    Keep · Needs a look · Not useful**, each showing its exact label and exact count, with
+    **Unreviewed** as the permanent default. Grouping is newest-first inside every chip (A-5
+    unchanged; the retained sort menu reorders the view only). Every chip supports multi-select
+    and **Select All** with the unchanged 50-cap and every R1 guarantee; a chip change in select
+    mode clears the selection and acknowledgements and shows the shipped list-changed notice.
+    There is **no footer or bottom Cleanup entry and no fifth tab**: cleanup is the select-mode
+    bar's trailing action, labeled **Review N…**, disabled at 0, and it opens the existing
+    text-review flow with exactly the selected items. C-DEL-1…7 are unchanged, and the
+    zero-content set stays counted and reachable through the **N have no text to review.**
+    caption after the **In a card** and no-content chips are retired. Tag changes remain
+    available per item, in batch, and from the item screen; they update the counts and never
+    delete. The "Keep" chip names a group; the **Keep** button and T1's **Keep in Photos** back
+    out of a selection — VoiceOver distinguishes them, and if testing shows the collision costs a
+    user a mistake, the chip renames to **Kept** on a later ruling.
+
+23. **[R2] exact copy (Nova; authoritative for Iris and QA).** These strings ship verbatim; no
+    paraphrase, no extra "Delete" label, no day count.
+
+    | Element | Exact string |
+    |---|---|
+    | Tag chip 1 | **All** + one space + count, e.g. **All 124** |
+    | Tag chip 2 (default) | **Unreviewed** + count, e.g. **Unreviewed 21** |
+    | Tag chip 3 | **Keep** + count, e.g. **Keep 37** |
+    | Tag chip 4 | **Needs a look** + count, e.g. **Needs a look 57** |
+    | Tag chip 5 | **Not useful** + count, e.g. **Not useful 9** |
+    | Counts | Plain decimal digits, no thousands separator; **0** renders in the chip |
+    | Screen title / select mode | **Review** / **N Selected** (kept) |
+    | Cleanup action, N ≥ 1 | **Review N…**, e.g. **Review 3…** (kept label, new role) |
+    | Cleanup action, N = 0 (disabled) | **Review 0…**, dimmed; never hides, never says "Delete" |
+    | Empty group title | **No screenshots here.** (existing) |
+    | Empty group line | **Nothing matches this filter. Nothing was deleted.** (existing) |
+    | Select-all / deselect-all | **Select All** / **Deselect All** (existing) |
+    | Cap notice | **You can review up to 50 screenshots at a time.** (existing) |
+    | Kept-skip notice | **Kept screenshots aren't selected in bulk. Tap one to review it.** (existing) |
+    | Chip-change / list-changed notice | **This list changed. Review the screenshots again.** (existing) |
+    | No-content entry | **N have no text to review.** (existing; **1 has …** for one) |
+    | No-content group caption | **These have no text, so they can't be deleted here.** (existing) |
+    | Tag badge in T1 / VoiceOver | **Kept**, **Needs a look**, **Not useful**, **Unreviewed**; **Not labeled** is retired |
+    | Kept status line | **You marked this Keep. Deleting it removes it anyway.** (existing, unchanged) |
+    | Back-out | **Keep**, **Done**, **Keep in Photos**, **Cancel** (existing, unchanged) |
+    | Browse footer | **Nothing is deleted until you confirm.** + **Photos keeps deleted items in Recently Deleted. Open Recently Deleted in Photos to restore them.** (existing) |
+    | Entering the flow | No string at all: there is no footer entry to label |
+
+    The **Cleanup** word survives only as the product's name for the act. It is not a button,
+    a title, or a footer link in R2's surface. No string in R2 may contain "Delete" except the
+    already-approved T1 **Delete N screenshots…**, T2 **Delete N screenshots?** / **Delete N
+    Screenshots**, and the C2 failure lines.
 
 ## 9. Approval status, evidence, and model disclosure
 
@@ -1016,6 +1241,9 @@ Conditions live in the ruling report and §3.2/§3.3.
 | R1 Keep rail (A-3), Select All (A-4) | **RULED**: A-3 explicit-tap-only Kept rail with strict-exclusion fallback; A-4 bounded Select All (R1-3…R1-5) | Sentinel / Atlas |
 | R1 grid chrome, copy, states, identifiers | Nova ruling, not a governance change; copy is authoritative for Iris | Nova |
 | Cap value (50) | **Confirmed by Atlas**; fill semantics ruled (16) | Atlas |
+| **R2 amendment (chips, per-chip selection, cleanup action)** | **SPEC ONLY, authored 2026-12-14**; requirements F6.12–F6.15 are the product owner's; §3.1/§3.3/§3.4/§3.7/§3.8/§4/§5/§6/§7 amended. Governance cadence is **dormant until final product sign-off** (`AGENTS.md`, 2026-12-14): no interim Sentinel review, and the final sign-off covers this diff. Atlas enforces the guards mechanically on merge; nothing here weakens C-DEL-1…7 | Nova (author) / Atlas (merge guards) |
+| **R2 exact copy list** | **Ruled** by Nova (ruling 23); authoritative for Iris and QA; no screenshot exists | Nova |
+| **R2 chip rename (Keep chip vs Keep button)** | **Open** for the product owner; current ruling keeps **Keep** and disambiguates verbally; fallback rename to **Kept** | Product owner / Nova |
 
 **Evidence**
 
@@ -1033,6 +1261,18 @@ Conditions live in the ruling report and §3.2/§3.3.
   not report them as passes.
 - No PhotoKit deletion has been run. Any device deletion still needs explicit user approval on a
   synthetic library (C-DEL-5/C-DEL-6 evidence rules), independent of this revision.
+- **[R2] No R2 UI exists.** No tag chip, chip count, per-chip Select All, cleanup action, or
+  removed footer entry exists in code for this revision; §3.8's chip row is a **MODEL**, not a
+  screenshot, and no screen of R2 has been visually verified. The shipped R1 gate evidence
+  (harness 1040/1040, sim 23/23, seven synthetic preview screens, C0 realistic p50 44.9 /
+  p95 46.7 ms) describes the R1 surface and is **not** evidence for R2.
+- **[R2] No R2 latency evidence.** Five chip counts replace two counts, so the first-page
+  budget must be re-measured before R2 is called performant; D14/D10 own that number.
+- **[R2] Source fact, not a claim:** the shipped `CleanupCopy.decisionLabel` maps `review` and
+  no-decision both to "Not labeled" (`ios/ScreenshotVault/Data/Cleanup.swift`). R2 splits that
+  single string into **Needs a look** and **Unreviewed**, which changes visible copy and any
+  harness string equality assertion. It changes no behavior. No screenshot of the new wording
+  exists.
 
 **Model disclosure.** Deletion is the most destructive feature in the product. The original
 spec took the most conservative reading everywhere; R1 keeps every one of those rails that
@@ -1040,9 +1280,16 @@ still protects a screenshot — per-item text review, one alert, Recently Delete
 no in-app undo, no background or automatic action, aggregate-only evidence, one
 `performChanges` per batch — and moves the gate from "the user already labeled it" to "the user
 has read its text". The 50-cap, the Kept bulk skip, and the mandatory ack are what keep a
-Photos-like grid from becoming a mass-delete surface.
+Photos-like grid from becoming a mass-delete surface. R2 adds no new destructive surface: it
+groups the same screenshots by their existing tag, keeps the same selection model and cap, and
+moves the entry point from a footer row onto the selection, so the distance between "I can see
+these" and "these get deleted" does not shrink — T1's per-item review is still the wall.
 
-**Next owner:** Iris implements the ruled grid under R1-1…R1-9; Vera runs D1–D13 with synthetic
-fixtures and aggregate-only evidence; Sentinel reviews the implementation before merge. No
-production code, schema change, or new gate key may land from this revision without that review
-and, for any device deletion, explicit user approval on a synthetic library.
+**Next owner:** going to the product owner first for the **Keep** chip wording decision (ruling
+22's open item; fallback rename to **Kept**). Then Iris implements the chips, per-chip selection,
+and the cleanup action against §3.3/§3.7 and ruling 23's verbatim copy; Vera runs D1–D16 with
+synthetic fixtures and aggregate-only evidence; Sentinel is dormant until final product sign-off,
+whose review covers this diff (so R2 needs no interim governance review, but any guardrail
+change inside it is still a stop-and-ask). No production code, schema change, new gate key, or
+new permission may land from this revision, and any device deletion still needs explicit user
+approval on a synthetic library.

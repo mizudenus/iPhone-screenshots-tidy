@@ -36,6 +36,7 @@ requirements and their exact wording live in the specs and governance reports ci
 | 2026-12-14 | R1 integrated and gated: Sentinel wave review APPROVED at `717c6a8`; O-1 (Select All pages to the 50-cap) fixed `2ddd547`; R1 benchmark `db5504c`; main `6045d3b`; Vera gate PASS WITH GAPS (harness 1040, sim 23/23, C0 44.9/46.7 ms; tap-dependent checks NOT INSPECTABLE; no device deletion run). | Atlas; `reports/governance/phase4-r1-wave-review-2026-12-14.md`; `reports/phase4/r1-gate-2026-12-14.md` |
 | 2026-12-14 | Documentation split into PLAN / REQUIREMENTS / NFR / TECH_DESIGN / TEST_PLAN / WORKLOG; this file becomes the index and decision log. | Atlas |
 | 2026-12-14 | **Governance review cadence:** Sentinel reviews at wave boundaries (new scope, wave integration to main, or changes touching permission/network/PhotoKit/schema/evidence/deletion/governance), not on every commit. Routine fixes, copy, tests, refactors, and docs inside a reviewed scope do not need Sentinel. Substance unchanged; changes outside a reviewed diff void the review. | Product owner direction; `AGENTS.md` |
+| 2026-12-14 | **Sentinel dormant until final product sign-off** (supersedes the wave-boundary cadence above). No interim Sentinel reviews; the final sign-off covers the accumulated product diff. Atlas still enforces all hard constraints and evidence mechanically on every merge; guardrail-weakening changes remain stop-and-ask. | Product owner direction; `AGENTS.md` |
 
 ## How the loop works
 
