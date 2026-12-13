@@ -1237,3 +1237,28 @@ locally; it outputs a report without uploading anything.
   PhotoKit-missing reconciliation pass), audit vs no record, tombstone vs row removal.
 - No bot may implement any of this until Sentinel approves the scope and Atlas gives a
   go-ahead; device deletion runs need explicit user approval and synthetic fixtures.
+
+### 2026-12-13 — Phase 4 scope APPROVED WITH CONDITIONS (C-DEL-1…7)
+
+- Sentinel's review `reports/governance/phase4-scope-review-2026-12-13.md` merged at
+  `f844cce`: **APPROVED WITH CONDITIONS**, scope only — no production code,
+  `performChanges`, schema, permission, tab, or gate-key change approved by the review
+  itself. Canonical conditions: **1** confirmed selection only (two candidate classes,
+  Keep/Review and no-content excluded, Keep wins, card-linked unscored held until scoring,
+  50-cap, no Select All, one batch, one `performChanges`); **2** per-item text review with
+  an off-by-default ack, one alert, cancel/background performs nothing; **3** aggregate-only
+  evidence, no per-asset log, `delete_log` superseded, gate stays 20 keys, no DEBUG deletion
+  key; **4** Recently Deleted only — no undo/restore/empty/permanent delete, no day count
+  (approved copy exact); **5** `.authorized` required, `.limited` blocked, re-check before
+  T2 and the change, no add-usage/entitlement/network, offline iCloud failure = stayed;
+  **6** protected backup-excluded transient marker (PhotoKit IDs only, no new table/column)
+  plus marker-scoped launch reconciliation, no broad missing-asset sweep, no auto-resume;
+  **7** row removal (asset + cascade + FTS, per-asset transaction), no tombstone, cards
+  survive.
+- Nova folded all seven into `docs/specs/phase4.md` with the canonical text verified
+  token-identical to the review (`89ee12e`, merged `190c0d4`); the §3.2 class-B row now
+  requires a score and D1 gained a card-linked-unscored fixture.
+- Iris implementation is in progress under these conditions; no PhotoKit deletion is run
+  in the build task. Integration requires Sentinel's code-scope review; a runtime deletion
+  test requires a dedicated synthetic library, and a device deletion run needs explicit
+  user approval on top of it.

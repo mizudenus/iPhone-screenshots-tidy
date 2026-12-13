@@ -153,8 +153,14 @@ Duolingo case), so this app owns its OCR and its own full-text index.
   background mode, or network. Atlas rulings (DEV_PLAN): Cleanup entry in the Review
   footer (no fifth tab), 50-cap, Keep wins over card linkage, no in-app undo, no
   per-asset deletion log, row removal including FTS, per-asset delete out of scope.
-  Sentinel's C-DEL scope review is the gate before any implementation, and a device
-  deletion run requires explicit user approval.
+  Sentinel's scope review (`reports/governance/phase4-scope-review-2026-12-13.md`,
+  merged `f844cce`) is **APPROVED WITH CONDITIONS**: canonical C-DEL-1…7 (confirmed
+  selection, text review, aggregate-only evidence, Recently Deleted only, no new
+  permission/network, protected interrupted-batch marker with scoped reconciliation, row
+  removal not tombstones); `.limited` Photos access is blocked and retention copy never
+  names a day count. The conditions are folded into the spec (`190c0d4`). Implementation
+  is in progress; integration needs Sentinel's code-scope review, and any device deletion
+  run needs explicit user approval on a synthetic library.
 
 ## Team roster
 
