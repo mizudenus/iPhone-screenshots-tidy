@@ -235,8 +235,9 @@ Select mode (entered by **Select** or by tapping a tile):
 **Select All semantics (exact):**
 
 1. Select All fills the selection with eligible, **non-Kept** tiles in the active filter's
-   display order (newest first) until the total reaches **50**. Existing Kept selections count
-   toward the 50; Select All fills only the remaining room and never exceeds 50.
+   display order (newest first, stable local-identifier tie-break) until the total reaches
+   **50**. Existing Kept selections count toward the 50; Select All fills only the remaining
+   room and never exceeds 50.
 2. If the filtered view has **more than 50** eligible non-Kept tiles, the first 50 newest are
    selected, the rest stay unselected, and the notice **You can review up to 50 screenshots at
    a time.** is shown once per attempt. The button stays **Select All**.
@@ -250,7 +251,8 @@ Select mode (entered by **Select** or by tapping a tile):
    while an interrupted marker is present. It is driven by an exact filter-specific eligible
    count and ordered set; if that count/order is stale, unavailable, or the page read failed,
    Select All is disabled and the failure state is shown — never a partial or guessed set
-   called complete.
+   called complete. A failed page or count read preserves the loaded tiles and the current
+   selection.
 6. Select All is **in-memory selection only**: it performs **0 PhotoKit calls, 0 vault writes,
    0 marker writes**, opens no T1/T2, shows no destructive alert, triggers no new PhotoKit
    request, permission prompt, or thumbnail export, and persists or logs no identifiers or
@@ -786,8 +788,9 @@ Ruled changes, all inside C-DEL-1:
   and independent of the acknowledgement; the acknowledgement starts off. A decision change to
   or from `keep` unchecks the item, clears its acknowledgement, shows the list-changed notice,
   and rebuilds the batch. No bulk action sweeps a Kept item; **Deselect All** may clear one.
-  If any condition cannot be implemented and proven, Kept stays entirely excluded — strict
-  exclusion is the approved fallback.
+  T2 copy is unchanged: no special "permanent" variant, no extra destructive alert, no in-app
+  undo. If any condition cannot be implemented and proven, Kept stays entirely excluded —
+  strict exclusion is the approved fallback.
 - **A-4 (Select All).** Ruled: the bounded **Select All** of §3.3 — in-memory only, 0 PhotoKit/
   vault/marker actions, no T1/T2/alert, no new fetch trigger, no identifier persistence or
   logging; exact filter-specific count and order; at most 50 total including existing Kept
