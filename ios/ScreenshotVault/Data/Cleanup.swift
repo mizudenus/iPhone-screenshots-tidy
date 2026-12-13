@@ -15,96 +15,433 @@ enum Cleanup {
     /// before the snapshot.
     static let maxSelectionCount = 50
 
-    /// Upper bound for the candidate read; the list may hold more than one
-    /// selection's worth. Never a hidden per-day limit.
-    static let candidateLimit = 500
+    /// R1: the grid pages 200 tiles at a time. The first page is always large
+    /// enough to hold the whole selection cap, so Select All never needs a
+    /// second page to find the newest 50 eligible non-Kept tiles.
+    static let pageSize = 200
 
-    /// A card counts as saved content only when it carries body text or at
-    /// least one non-empty field (spec §3.2). Card validation already drops
-    /// empty values, so only legacy or damaged rows can fail this.
+    /// A card counts as saved content only when its title, body, or at least
+    /// one field carries non-whitespace text (spec §3.2). Card validation
+    /// already drops empty values, so only legacy or damaged rows can fail this.
     ///
-    /// C4-6: this is the one content rule. The candidate query only narrows by
-    /// card-row existence and then counts with this function, and the review
-    /// snapshot filters with it too, so `candidate.cardCount` and
-    /// `item.cards.count` can never disagree.
+    /// C4-6/R1-1: this is the one content rule. The database query narrows by
+    /// OCR/card-row existence and then uses this function (through
+    /// `readableCards`) for every content decision; the review snapshot filters
+    /// with it too, so `candidate.cardCount` and `item.cards.count` can never
+    /// disagree.
     static func cardHasContent(_ card: CaptureCard) -> Bool {
-        cardTextHasContent(body: card.body, fields: card.fields)
+        CleanupContent.cardHasContent(card)
     }
 
-    /// The body/field rule on raw column values, shared by every caller that
-    /// has to decide card content without a decoded card.
-    static func cardTextHasContent(body: String, fields: [String: String]) -> Bool {
-        if !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return true
-        }
-        return fields.values.contains {
-            !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        }
+    /// The title/body/field rule on raw column values, shared by every caller
+    /// that has to decide card content without a decoded card.
+    static func cardTextHasContent(
+        title: String? = nil, body: String, fields: [String: String]
+    ) -> Bool {
+        CleanupContent.cardTextHasContent(title: title, body: body, fields: fields)
     }
 }
 
-/// The two candidate classes (spec §3.2, C-DEL-1). Order is display order:
-/// "Marked not useful" section first, then "Saved in cards".
+/// The single reviewable-content rule (C-DEL-1 as amended, R1-1).
+///
+/// Non-whitespace only: an OCR line counts when it has text after trimming
+/// Unicode whitespace and newlines; a card counts when its title, body, or one
+/// field does. The SQL predicates use the same character set, and damaged cards
+/// are dropped by the C4-9 readable-card path before this rule runs.
+enum CleanupContent {
+    static func textHasContent(_ text: String) -> Bool {
+        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    static func ocrLinesHaveContent(_ lines: [String]) -> Bool {
+        lines.contains(where: textHasContent)
+    }
+
+    static func cardHasContent(_ card: CaptureCard) -> Bool {
+        cardTextHasContent(title: card.title, body: card.body, fields: card.fields)
+    }
+
+    static func cardTextHasContent(
+        title: String? = nil, body: String, fields: [String: String]
+    ) -> Bool {
+        if let title, textHasContent(title) { return true }
+        if textHasContent(body) { return true }
+        return fields.values.contains(where: textHasContent)
+    }
+
+    static func hasReviewableContent(
+        lines: [String], cards: [CaptureCard]
+    ) -> Bool {
+        ocrLinesHaveContent(lines) || cards.contains(where: cardHasContent)
+    }
+}
+
+/// Kept for the batch item's fixed badge wording. It is no longer an
+/// eligibility class: decision and card state are badges and filters only.
 enum CleanupReason: String, CaseIterable, Equatable {
     case markedNotUseful
     case savedInCard
 }
 
-/// One eligible cleanup candidate. `assetID` is the internal key; it is never
-/// rendered, announced, logged, or exported (C-DEL-3).
+/// One cleanup tile. `assetID` is the internal key; it is never rendered,
+/// announced, logged, or exported (C-DEL-3). The grid shows only the thumbnail
+/// and the Card/Kept badges; the decision label belongs to VoiceOver and T1.
 struct CleanupCandidate: Identifiable, Equatable {
     let assetID: String
     let createdAt: Date?
     let score: Double?
     let decision: ReviewDecision?
     let lineCount: Int
+    /// Readable cards that carry non-whitespace content (C4-9/C4-6).
     let cardCount: Int
-    let reasons: [CleanupReason]
-    /// The screenshot's own text, first lines only, for the row's two-line
-    /// snippet. Nil when the asset has no OCR lines.
-    let snippet: String?
+    /// SQL saw at least one non-whitespace OCR line.
+    let hasOCRText: Bool
+    /// At least one readable card carries content.
+    let hasCardContent: Bool
 
     var id: String { assetID }
-    var isMarkedNotUseful: Bool { reasons.contains(.markedNotUseful) }
-    var isSavedInCard: Bool { reasons.contains(.savedInCard) }
+    var hasContent: Bool { hasOCRText || hasCardContent }
+    var isSelectable: Bool { hasContent }
+    var isMarkedNotUseful: Bool { decision == .discard }
+    var isSavedInCard: Bool { hasCardContent }
+    var isKept: Bool { decision == .keep }
     var band: ReviewBand? { ReviewBand.from(score: score) }
 
-    /// Fixed reason wording for the section and VoiceOver (never a filename).
-    var reasonLabel: String {
-        if isMarkedNotUseful { return "Marked not useful" }
-        return "Saved in a card"
+    var reasons: [CleanupReason] {
+        var reasons: [CleanupReason] = []
+        if isMarkedNotUseful { reasons.append(.markedNotUseful) }
+        if isSavedInCard { reasons.append(.savedInCard) }
+        return reasons
+    }
+
+    /// Fixed decision wording. Never a filename, score, or snippet.
+    var decisionLabel: String {
+        CleanupCopy.decisionLabel(decision)
+    }
+
+    /// The subset of fields selection cares about. A score, date, or other
+    /// non-content change must not uncheck a reviewed tile (R1-5).
+    var selectionFingerprint: CleanupSelectionFingerprint {
+        CleanupSelectionFingerprint(
+            decision: decision,
+            lineCount: lineCount,
+            cardCount: cardCount,
+            hasOCRText: hasOCRText,
+            hasCardContent: hasCardContent
+        )
     }
 }
 
-/// Eligibility rules from C-DEL-1. Pure; the database query narrows with the
-/// same decision/index predicates and this decides the two classes.
-enum CleanupEligibility {
-    struct Input: Equatable {
-        var indexed: Bool
-        var decision: ReviewDecision?
-        var lineCount: Int
-        var nonEmptyCardCount: Int
-        var score: Double?
+struct CleanupSelectionFingerprint: Equatable {
+    let decision: ReviewDecision?
+    let lineCount: Int
+    let cardCount: Int
+    let hasOCRText: Bool
+    let hasCardContent: Bool
+
+    init(_ candidate: CleanupCandidate) {
+        decision = candidate.decision
+        lineCount = candidate.lineCount
+        cardCount = candidate.cardCount
+        hasOCRText = candidate.hasOCRText
+        hasCardContent = candidate.hasCardContent
     }
 
-    /// Empty when the asset is not a candidate. Keep wins over card linkage;
-    /// unscored card-only assets are held until scoring.
-    static func reasons(_ input: Input) -> [CleanupReason] {
-        guard input.indexed else { return [] }
-        guard input.decision != .keep, input.decision != .review else { return [] }
+    init(
+        decision: ReviewDecision?,
+        lineCount: Int,
+        cardCount: Int,
+        hasOCRText: Bool,
+        hasCardContent: Bool
+    ) {
+        self.decision = decision
+        self.lineCount = lineCount
+        self.cardCount = cardCount
+        self.hasOCRText = hasOCRText
+        self.hasCardContent = hasCardContent
+    }
+}
 
-        let hasText = input.lineCount > 0
-        let hasCard = input.nonEmptyCardCount > 0
-        guard hasText || hasCard else { return [] }
+/// The four ruled filter chips (spec §3.3, ruling 20). A chip changes the view
+/// and the Select All set, never eligibility.
+enum CleanupFilter: String, CaseIterable, Equatable {
+    case all
+    case notUseful
+    case inCard
+    case noContent
 
-        var reasons: [CleanupReason] = []
-        if input.decision == .discard, hasText || hasCard {
-            reasons.append(.markedNotUseful)
+    var title: String {
+        switch self {
+        case .all: "All"
+        case .notUseful: "Not useful"
+        case .inCard: "In a card"
+        case .noContent: "No text to review"
         }
-        if hasCard, input.score != nil {
-            reasons.append(.savedInCard)
+    }
+
+    var identifier: String {
+        switch self {
+        case .all: "cleanup.filter.all"
+        case .notUseful: "cleanup.filter.notuseful"
+        case .inCard: "cleanup.filter.incard"
+        case .noContent: "cleanup.filter.nocontent"
         }
-        return reasons
+    }
+
+    /// Pure view predicate; the database uses the same rule.
+    func matches(_ candidate: CleanupCandidate) -> Bool {
+        switch self {
+        case .all:
+            return candidate.hasContent
+        case .notUseful:
+            return candidate.hasContent && candidate.decision == .discard
+        case .inCard:
+            return candidate.hasCardContent
+        case .noContent:
+            return !candidate.hasContent
+        }
+    }
+}
+
+/// Exact filter-specific counts from one SQL/card pass (never a full OCR-text
+/// load). `savedCards` counts screenshots with at least one non-empty card.
+struct CleanupGridCounts: Equatable {
+    var indexed = 0
+    var ready = 0
+    var savedCards = 0
+    var notUseful = 0
+    var notUsefulCards = 0
+    var inCard = 0
+    var inCardKept = 0
+    var kept = 0
+    var noContent = 0
+
+    func total(for filter: CleanupFilter) -> Int {
+        switch filter {
+        case .all: return ready
+        case .notUseful: return notUseful
+        case .inCard: return inCard
+        case .noContent: return noContent
+        }
+    }
+
+    func savedCardScreenshots(for filter: CleanupFilter) -> Int {
+        switch filter {
+        case .all: return savedCards
+        case .notUseful: return notUsefulCards
+        case .inCard: return inCard
+        case .noContent: return 0
+        }
+    }
+
+    func keptCount(for filter: CleanupFilter) -> Int {
+        switch filter {
+        case .all: return kept
+        case .inCard: return inCardKept
+        case .notUseful, .noContent: return 0
+        }
+    }
+
+    /// Eligible non-Kept tiles in the filter. Select All fills only these.
+    func eligibleNonKept(for filter: CleanupFilter) -> Int {
+        max(0, total(for: filter) - keptCount(for: filter))
+    }
+}
+
+/// Keyset cursor on the shipped total order `(created_at DESC, id ASC)`.
+/// `createdAtRaw` keeps the raw SQLite value so a NULL date sorts after every
+/// dated asset and cannot be confused with an unreadable zero date.
+struct CleanupPageCursor: Equatable {
+    let createdAtRaw: Double?
+    let assetID: String
+}
+
+struct CleanupPage: Equatable {
+    let candidates: [CleanupCandidate]
+    let nextCursor: CleanupPageCursor?
+    let hasMore: Bool
+}
+
+/// Transient Select All feedback. Exact shipped strings, once per attempt.
+enum CleanupNotice: String, Equatable, CaseIterable {
+    case cap
+    case keptSkipped
+
+    var text: String {
+        switch self {
+        case .cap: CleanupCopy.capNotice
+        case .keptSkipped: CleanupCopy.keptNotice
+        }
+    }
+
+    static func combined(_ notices: [CleanupNotice]) -> String? {
+        let present = Set(notices)
+        let unique = CleanupNotice.allCases.filter(present.contains)
+        guard !unique.isEmpty else { return nil }
+        return unique.map(\.text).joined(separator: "\n")
+    }
+}
+
+struct CleanupSelectionChange: Equatable {
+    var changed = false
+    var refused = false
+    var added: Set<String> = []
+    var removed: Set<String> = []
+    var notices: [CleanupNotice] = []
+
+    var noticeText: String? { CleanupNotice.combined(notices) }
+}
+
+/// Pure, in-memory selection model for C0 (R1-3/4/5). Nothing here performs a
+/// PhotoKit call, vault write, marker write, fetch, or log.
+struct CleanupSelection: Equatable {
+    private(set) var items: [String: CleanupCandidate] = [:]
+    private(set) var acknowledged: Set<String> = []
+
+    var count: Int { items.count }
+    var isEmpty: Bool { items.isEmpty }
+    var identifiers: Set<String> { Set(items.keys) }
+    var selectedKeptCount: Int { items.values.filter(\.isKept).count }
+    var selectedNonKeptCount: Int { items.values.filter { !$0.isKept }.count }
+
+    func contains(_ assetID: String) -> Bool { items[assetID] != nil }
+    func isAcknowledged(_ assetID: String) -> Bool { acknowledged.contains(assetID) }
+
+    /// Used only by the explicit Try Again path, which rebuilds a selection
+    /// from newly verified candidates. Never a restore of prior state.
+    mutating func replaceSelection(
+        _ candidates: [CleanupCandidate], acknowledged: Set<String> = []
+    ) {
+        items.removeAll()
+        for candidate in candidates where items[candidate.assetID] == nil {
+            items[candidate.assetID] = candidate
+        }
+        self.acknowledged = acknowledged.intersection(items.keys)
+    }
+
+    mutating func clear() {
+        items.removeAll()
+        acknowledged.removeAll()
+    }
+
+    mutating func deselectAll() -> CleanupSelectionChange {
+        var change = CleanupSelectionChange()
+        change.removed = Set(items.keys)
+        change.changed = !items.isEmpty
+        clear()
+        return change
+    }
+
+    mutating func remove(_ assetID: String) -> CleanupSelectionChange {
+        var change = CleanupSelectionChange()
+        guard items.removeValue(forKey: assetID) != nil else { return change }
+        acknowledged.remove(assetID)
+        change.changed = true
+        change.removed = [assetID]
+        return change
+    }
+
+    /// Explicit tap only. A Kept tile is never added by any bulk path, but it
+    /// is added here because the user tapped that exact tile (R1-3).
+    mutating func toggle(_ candidate: CleanupCandidate) -> CleanupSelectionChange {
+        var change = CleanupSelectionChange()
+        guard candidate.hasContent else { return change }
+        if items.removeValue(forKey: candidate.assetID) != nil {
+            acknowledged.remove(candidate.assetID)
+            change.changed = true
+            change.removed = [candidate.assetID]
+            return change
+        }
+        guard items.count < Cleanup.maxSelectionCount else {
+            change.refused = true
+            change.notices = [.cap]
+            return change
+        }
+        items[candidate.assetID] = candidate
+        acknowledged.remove(candidate.assetID)
+        change.changed = true
+        change.added = [candidate.assetID]
+        return change
+    }
+
+    /// Bounded Select All over the active filter's display order. Existing Kept
+    /// selections consume cap room; Kept tiles are never added here. The exact
+    /// filter counts decide the cap notice and completeness, not the loaded page.
+    mutating func selectAll(
+        _ orderedCandidates: [CleanupCandidate],
+        filter: CleanupFilter,
+        exactFilterCount: Int,
+        exactFilterKeptCount: Int
+    ) -> CleanupSelectionChange {
+        var change = CleanupSelectionChange()
+        guard filter != .noContent, exactFilterCount >= 0 else { return change }
+        let eligibleNonKept = max(0, exactFilterCount - exactFilterKeptCount)
+        guard eligibleNonKept > 0 else { return change }
+
+        var seen: Set<String> = []
+        for candidate in orderedCandidates {
+            guard items.count < Cleanup.maxSelectionCount else { break }
+            guard candidate.hasContent, filter.matches(candidate), !candidate.isKept,
+                  !items.keys.contains(candidate.assetID),
+                  seen.insert(candidate.assetID).inserted else { continue }
+            items[candidate.assetID] = candidate
+            acknowledged.remove(candidate.assetID)
+            change.added.insert(candidate.assetID)
+            change.changed = true
+        }
+
+        let selectedNonKept = items.values.filter { !$0.isKept }.count
+        if selectedNonKept < eligibleNonKept {
+            change.notices.append(.cap)
+        }
+        if exactFilterKeptCount > selectedKeptCount {
+            change.notices.append(.keptSkipped)
+        }
+        return change
+    }
+
+    /// The exact filter says Select All has nothing left to do. Deselect All is
+    /// non-destructive and may clear Kept selections too (R1-3).
+    func isComplete(filterCount: Int, filterKeptCount: Int) -> Bool {
+        let eligibleNonKept = max(0, filterCount - filterKeptCount)
+        guard !items.isEmpty else { return false }
+        return selectedNonKeptCount >= eligibleNonKept
+    }
+
+    func middleActionTitle(filterCount: Int, filterKeptCount: Int) -> String {
+        isComplete(filterCount: filterCount, filterKeptCount: filterKeptCount)
+            ? CleanupCopy.deselectAll
+            : CleanupCopy.selectAll
+    }
+
+    mutating func setAcknowledged(_ value: Bool, for assetID: String) {
+        guard items[assetID] != nil else { return }
+        if value {
+            acknowledged.insert(assetID)
+        } else {
+            acknowledged.remove(assetID)
+        }
+    }
+
+    mutating func setAcknowledgements(_ acknowledged: Set<String>) {
+        self.acknowledged = acknowledged.intersection(items.keys)
+    }
+
+    /// R1-5 no silent growth: loading a page never adds selections. A loaded
+    /// tile whose decision or content changed is unchecked, its ack cleared,
+    /// and the caller shows the list-changed notice.
+    mutating func reconcile(loaded: [CleanupCandidate]) -> CleanupSelectionChange {
+        var change = CleanupSelectionChange()
+        for candidate in loaded {
+            guard let selected = items[candidate.assetID] else { continue }
+            if selected.selectionFingerprint != candidate.selectionFingerprint {
+                items.removeValue(forKey: candidate.assetID)
+                acknowledged.remove(candidate.assetID)
+                change.changed = true
+                change.removed.insert(candidate.assetID)
+            }
+        }
+        return change
     }
 }
 
@@ -123,6 +460,9 @@ struct CleanupBatchItem: Equatable, Identifiable {
     let cards: [CaptureCard]
 
     var id: String { assetID }
+    var isKept: Bool { decision == .keep }
+    var hasSavedCard: Bool { cardCount > 0 }
+    var decisionLabel: String { CleanupCopy.decisionLabel(decision) }
 }
 
 struct CleanupBatch: Equatable {
@@ -136,7 +476,9 @@ struct CleanupBatch: Equatable {
     var hasUniqueIdentifiers: Bool { Set(identifiers).count == identifiers.count }
     /// The snapshot the run may act on: capped and duplicate-free.
     var isWellFormed: Bool { isWithinCap && hasUniqueIdentifiers }
-    /// T1 can only delete when every item has something to review.
+    /// T1 can only delete when every item has non-whitespace OCR text or a
+    /// non-empty saved card. A legacy zero-content row can still be shown and
+    /// blocked, but it can never pass this gate.
     var isReviewable: Bool {
         !items.isEmpty && items.allSatisfy(CleanupBatchRules.hasReviewableContent)
     }
@@ -147,33 +489,34 @@ struct CleanupBatch: Equatable {
 
 enum CleanupBatchRules {
     static func hasReviewableContent(_ item: CleanupBatchItem) -> Bool {
-        !item.ocrLines.isEmpty || !item.cards.isEmpty
+        CleanupContent.hasReviewableContent(lines: item.ocrLines, cards: item.cards)
     }
 
-    /// Snapshots one candidate with the content shown in T1. Nil when the
-    /// candidate is no longer eligible or has nothing to review.
+    /// Snapshots one candidate with the content shown in T1. Nil only when the
+    /// candidate is gone. A zero-content legacy item is still snapshotted so T1
+    /// can show the approved block copy; `CleanupBatch.isReviewable` and the
+    /// run gate keep it from reaching a mutation.
     static func make(
         candidate: CleanupCandidate,
         lines: [OCRLine],
         cards: [CaptureCard]
     ) -> CleanupBatchItem? {
-        guard !candidate.reasons.isEmpty else { return nil }
         let contentCards = cards.filter(Cleanup.cardHasContent)
         let item = CleanupBatchItem(
             assetID: candidate.assetID,
             decision: candidate.decision,
             reasons: candidate.reasons,
-            lineCount: candidate.lineCount,
+            lineCount: lines.count,
             cardCount: contentCards.count,
             ocrLines: lines.map(\.text),
             cards: contentCards
         )
-        guard hasReviewableContent(item) else { return nil }
         return item
     }
 
     /// True when the live data still matches what the user reviewed. Any
-    /// difference discards the batch instead of deleting stale content.
+    /// content, decision, or candidate change discards the batch instead of
+    /// deleting stale content.
     static func isCurrent(
         _ item: CleanupBatchItem,
         candidate: CleanupCandidate?,
@@ -181,13 +524,18 @@ enum CleanupBatchRules {
         cards: [CaptureCard]
     ) -> Bool {
         guard let candidate else { return false }
-        guard candidate.reasons == item.reasons else { return false }
         guard candidate.decision == item.decision else { return false }
         guard candidate.lineCount == item.ocrLines.count else { return false }
         guard candidate.cardCount == item.cards.count else { return false }
+        guard candidate.reasons == item.reasons else { return false }
         let contentCards = cards.filter(Cleanup.cardHasContent)
         guard contentCards == item.cards else { return false }
         guard lines.map(\.text) == item.ocrLines else { return false }
+        // The live candidate must carry the same content flags the snapshot
+        // was built from; a card/OCR that vanished makes the review stale.
+        guard candidate.hasOCRText == CleanupContent.ocrLinesHaveContent(item.ocrLines)
+        else { return false }
+        guard candidate.hasCardContent == !contentCards.isEmpty else { return false }
         return true
     }
 
@@ -240,7 +588,10 @@ enum CleanupBatchRules {
             guard candidate.reasons == item.reasons,
                   candidate.decision == item.decision,
                   candidate.lineCount == item.lineCount,
-                  candidate.cardCount == item.cardCount else { continue }
+                  candidate.cardCount == item.cardCount,
+                  candidate.hasOCRText
+                    == CleanupContent.ocrLinesHaveContent(item.ocrLines),
+                  candidate.hasCardContent == !item.cards.isEmpty else { continue }
             kept.insert(item.assetID)
         }
         return kept
@@ -714,6 +1065,8 @@ enum CleanupMarkerDecision {
 enum CleanupCopy {
     static let screenTitle = "Cleanup"
     static let header = "Reviewed deletion only. Nothing is removed automatically."
+    /// Retired with the two-section list; kept only so old harness strings do
+    /// not silently linger in the UI. The R1 grid uses badges, not sections.
     static let sectionDiscardTitle = "Marked not useful"
     static let sectionDiscardCaption =
         "You labeled these Not useful. Check the text before deleting."
@@ -724,20 +1077,41 @@ enum CleanupCopy {
     static let footer =
         "Photos keeps deleted items in Recently Deleted. Open Recently Deleted in Photos to restore them."
     static let screenFooter = footer
+    static let browseFooterLine = "Nothing is deleted until you confirm."
     static let capNotice = "You can review up to 50 screenshots at a time."
+    static let keptNotice =
+        "Kept screenshots aren't selected in bulk. Tap one to review it."
+    static let keptStatusLine =
+        "You marked this Keep. Deleting it removes it anyway."
     static let listChangedNotice = "This list changed. Review the screenshots again."
     static let thumbnailPlaceholder = "Preview unavailable"
     static let recognizedTextTitle = "Recognized text"
     static let noText = "No text was read from this screenshot."
     static let savedCardTitle = "Saved card"
+    static let cardBadge = "Card"
+    static let keptBadge = "Kept"
+    static let noContentBadge = "No text to review"
     static let noReviewContent =
         "This screenshot has no text and no saved card, so there is nothing to review. It can't be deleted here."
     static let ackTitle = "I reviewed this"
     static let keepInPhotos = "Keep in Photos"
+    static let select = "Select"
+    static let done = "Done"
+    static let keep = "Keep"
+    static let selectAll = "Select All"
+    static let deselectAll = "Deselect All"
 
-    static let emptyTitle = "Nothing to clean up."
+    static let emptyTitle = "No screenshots yet."
     static let emptyBody =
-        "Screenshots you mark Not useful, or whose content you save in a card, will appear here for review."
+        "Index your screenshots on the Scan tab. Nothing is deleted automatically."
+    static let emptyFilterTitle = "No screenshots here."
+    static let emptyFilterBody =
+        "Nothing matches this filter. Nothing was deleted."
+    static let emptyNoContentTitle = "Nothing to review."
+    static let emptyNoContentBody =
+        "Your screenshots have no text to review, so none can be deleted here."
+    static let noContentFilterCaption =
+        "These have no text, so they can't be deleted here."
     static let loadingText = "Checking what's ready…"
     static let failedTitle = "Cleanup is unavailable."
     static let failedBody = "The on-device vault couldn't be read. Nothing was deleted."
@@ -759,6 +1133,26 @@ enum CleanupCopy {
 
     static func countCaption(ready: Int, cards: Int) -> String {
         "\(ready) ready to review · \(cards) saved \(cards == 1 ? "card" : "cards")"
+    }
+
+    static func noContentCaption(_ count: Int) -> String {
+        "\(count) \(count == 1 ? "has" : "have") no text to review."
+    }
+
+    static func selectedTitle(_ count: Int) -> String {
+        "\(count) Selected"
+    }
+
+    static func selectionCount(_ count: Int) -> String {
+        count == 1 ? "1 selected" : "\(count) selected"
+    }
+
+    static func decisionLabel(_ decision: ReviewDecision?) -> String {
+        switch decision {
+        case .discard: "Not useful"
+        case .keep: "Kept"
+        case .review, .none: "Not labeled"
+        }
     }
 
     static func reviewButton(_ count: Int) -> String {

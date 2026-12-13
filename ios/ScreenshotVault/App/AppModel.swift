@@ -690,12 +690,35 @@ final class AppModel: ObservableObject {
         authorization == .authorized
     }
 
-    /// Eligible candidates for C0. Nil means the vault read failed, which the
-    /// screen shows as its own state, never as "nothing to clean up".
-    func loadCleanupCandidates() async -> [CleanupCandidate]? {
+    /// Exact C0 counts (reviewable, saved-card, and filter splits) or nil when
+    /// the vault read failed. The screen shows a failure state, never zero
+    /// content, when this is nil.
+    func loadCleanupCounts() async -> CleanupGridCounts? {
         guard let database else { return nil }
         return await Task.detached(priority: .userInitiated) {
-            try? database.cleanupCandidates()
+            try? database.cleanupCounts()
+        }.value
+    }
+
+    /// One keyset page for the active filter. Nil means the vault read failed;
+    /// the view keeps its loaded tiles and disables Select All.
+    func loadCleanupPage(
+        filter: CleanupFilter,
+        after cursor: CleanupPageCursor? = nil,
+        limit: Int = Cleanup.pageSize
+    ) async -> CleanupPage? {
+        guard let database else { return nil }
+        return await Task.detached(priority: .userInitiated) {
+            try? database.cleanupPage(filter: filter, after: cursor, limit: limit)
+        }.value
+    }
+
+    /// One live candidate for T1 preparation/verification. Nil when the asset
+    /// is no longer indexed.
+    func loadCleanupCandidate(assetID: String) async -> CleanupCandidate? {
+        guard let database else { return nil }
+        return await Task.detached(priority: .userInitiated) {
+            try? database.cleanupCandidate(assetID: assetID)
         }.value
     }
 
@@ -717,16 +740,16 @@ final class AppModel: ObservableObject {
     }
 
     /// Snapshots the reviewed batch after re-reading each item's live content.
-    /// Nil when any selected item is no longer eligible, has nothing to review,
-    /// repeats an identifier, or exceeds the cap (C4-7: no trapping uniquing).
+    /// Nil when any selected item disappeared, repeats an identifier, or
+    /// exceeds the cap (C4-7). A legacy zero-content item is still snapshotted
+    /// so T1 can show the approved block copy; `CleanupBatch.isReviewable` and
+    /// the run gate keep it from reaching a mutation.
     func prepareCleanupBatch(ids: [String]) async -> CleanupBatch? {
         guard !ids.isEmpty, ids.count <= Cleanup.maxSelectionCount,
               Set(ids).count == ids.count else { return nil }
-        guard let candidates = await loadCleanupCandidates() else { return nil }
-        let byID = CleanupBatchRules.byIdentifier(candidates)
         var items: [CleanupBatchItem] = []
         for id in ids {
-            guard let candidate = byID[id],
+            guard let candidate = await loadCleanupCandidate(assetID: id),
                   let content = await cleanupReviewContent(assetID: id),
                   let item = CleanupBatchRules.make(
                       candidate: candidate,
@@ -738,7 +761,7 @@ final class AppModel: ObservableObject {
             items.append(item)
         }
         let batch = CleanupBatch(items: items)
-        return batch.isWellFormed && batch.isReviewable ? batch : nil
+        return batch.isWellFormed && !batch.items.isEmpty ? batch : nil
     }
 
     /// Re-checks the snapshot against live data before T2 and again inside
@@ -746,10 +769,8 @@ final class AppModel: ObservableObject {
     /// batch instead of deleting content the user did not review (C-DEL-2).
     func verifyCleanupBatch(_ batch: CleanupBatch) async -> Bool {
         guard batch.isWellFormed, !batch.items.isEmpty else { return false }
-        guard let candidates = await loadCleanupCandidates() else { return false }
-        let byID = CleanupBatchRules.byIdentifier(candidates)
         for item in batch.items {
-            guard let candidate = byID[item.assetID],
+            guard let candidate = await loadCleanupCandidate(assetID: item.assetID),
                   let content = await cleanupReviewContent(assetID: item.assetID),
                   CleanupBatchRules.isCurrent(
                       item,

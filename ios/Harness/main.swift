@@ -2427,68 +2427,55 @@ final class CleanupRunRecorder {
 // aggregate counts, fixed copy, and row removal (asset + FTS in one
 // transaction; cards survive). No PhotoKit call, no network path, no real data.
 
-// CleanupEligibility matrix: only the two approved classes ever surface.
-let eligibleDiscardText = CleanupEligibility.reasons(
-    .init(indexed: true, decision: .discard, lineCount: 2,
-          nonEmptyCardCount: 0, score: 0.2)
-)
-checkEqual("eligibility: discard with text", eligibleDiscardText, [.markedNotUseful])
-checkEqual(
-    "eligibility: discard with a scored card",
-    CleanupEligibility.reasons(
-        .init(indexed: true, decision: .discard, lineCount: 0,
-              nonEmptyCardCount: 1, score: 0.6)
-    ),
-    [.markedNotUseful, .savedInCard]
-)
-checkEqual(
-    "eligibility: no decision with a scored card",
-    CleanupEligibility.reasons(
-        .init(indexed: true, decision: nil, lineCount: 0,
-              nonEmptyCardCount: 2, score: 0.7)
-    ),
-    [.savedInCard]
-)
-checkEqual(
-    "eligibility: no decision with an unscored card is held",
-    CleanupEligibility.reasons(
-        .init(indexed: true, decision: nil, lineCount: 0,
-              nonEmptyCardCount: 1, score: nil)
-    ),
-    []
-)
-checkEqual(
-    "eligibility: keep wins over a card",
-    CleanupEligibility.reasons(
-        .init(indexed: true, decision: .keep, lineCount: 3,
-              nonEmptyCardCount: 2, score: 0.9)
-    ),
-    []
-)
-checkEqual(
-    "eligibility: review is never a candidate",
-    CleanupEligibility.reasons(
-        .init(indexed: true, decision: .review, lineCount: 1,
-              nonEmptyCardCount: 0, score: 0.5)
-    ),
-    []
-)
-checkEqual(
-    "eligibility: no content is no candidate",
-    CleanupEligibility.reasons(
-        .init(indexed: true, decision: .discard, lineCount: 0,
-              nonEmptyCardCount: 0, score: 0.4)
-    ),
-    []
-)
-checkEqual(
-    "eligibility: unindexed is no candidate",
-    CleanupEligibility.reasons(
-        .init(indexed: false, decision: .discard, lineCount: 4,
-              nonEmptyCardCount: 0, score: 0.4)
-    ),
-    []
-)
+// R1 content rule: eligibility is reviewable content only. Decision and score
+// never grant or deny; a damaged card is content-free; OCR wins independently.
+check("content: non-whitespace OCR text counts",
+      CleanupContent.hasReviewableContent(lines: ["Synthetic line"], cards: []))
+check("content: whitespace-only OCR text does not count",
+      !CleanupContent.hasReviewableContent(lines: [" \n\t "], cards: []))
+check("content: an empty OCR list is zero content",
+      !CleanupContent.hasReviewableContent(lines: [], cards: []))
+check("content: empty/whitespace lines alone are zero content",
+      !CleanupContent.hasReviewableContent(lines: ["", "   "], cards: []))
+check("content: a non-empty saved card counts with no OCR",
+      CleanupContent.hasReviewableContent(
+        lines: [], cards: [syntheticCard(body: "Synthetic body", fields: [:])]
+      ))
+check("content: OCR counts beside a whitespace-only card",
+      CleanupContent.hasReviewableContent(
+        lines: ["Synthetic line"],
+        cards: [syntheticCard(body: "  ", fields: [:])]
+      ))
+check("content: decision is not part of the rule", {
+    let kept = CleanupCandidate(
+        assetID: "synthetic-content-kept", createdAt: nil, score: 0.9,
+        decision: .keep, lineCount: 1, cardCount: 0,
+        hasOCRText: true, hasCardContent: false)
+    let review = CleanupCandidate(
+        assetID: "synthetic-content-review", createdAt: nil, score: 0.5,
+        decision: .review, lineCount: 1, cardCount: 0,
+        hasOCRText: true, hasCardContent: false)
+    let unlabeled = CleanupCandidate(
+        assetID: "synthetic-content-none", createdAt: nil, score: nil,
+        decision: nil, lineCount: 0, cardCount: 1,
+        hasOCRText: false, hasCardContent: true)
+    return kept.hasContent && review.hasContent && unlabeled.hasContent
+}())
+check("content: zero-content decisions are still zero-content", {
+    for decision in [ReviewDecision.discard, .review, .keep, nil] {
+        let candidate = CleanupCandidate(
+            assetID: "synthetic-content-zero", createdAt: nil, score: 0.9,
+            decision: decision, lineCount: 0, cardCount: 0,
+            hasOCRText: false, hasCardContent: false)
+        if candidate.hasContent || candidate.isSelectable { return false }
+    }
+    return true
+}())
+check("content: an OCR line and a damaged card stay eligible via OCR",
+      CleanupContent.hasReviewableContent(
+        lines: ["Synthetic line"],
+        cards: [syntheticCard(body: "  ", fields: ["merchant": " "])]
+      ))
 
 // Card content guard (spec §3.2): body or a non-empty field, nothing else.
 func syntheticCard(body: String, fields: [String: String]) -> CaptureCard {
@@ -2671,98 +2658,198 @@ do {
         )
     )
 
-    // Candidate query (C-DEL-1): exactly the five eligible assets, newest
-    // first, with the screenshot's own snippet and no identifier display.
-    let candidates = try db.cleanupCandidates()
-    checkEqual("cleanup candidates: count", candidates.count, 5)
+    // R1 candidate query + exact counts. Every reviewable decision class is
+    // eligible; decision/score never gate. No-content rows are excluded and
+    // counted separately.
+    let countsBefore = try db.cleanupCounts()
+    checkEqual("cleanup counts: indexed", countsBefore.indexed, 17)
+    checkEqual("cleanup counts: ready", countsBefore.ready, 9)
+    checkEqual("cleanup counts: saved-card screenshots", countsBefore.savedCards, 7)
+    checkEqual("cleanup counts: not useful", countsBefore.notUseful, 4)
+    checkEqual("cleanup counts: not useful with cards", countsBefore.notUsefulCards, 3)
+    checkEqual("cleanup counts: in a card", countsBefore.inCard, 7)
+    checkEqual("cleanup counts: in a card and kept", countsBefore.inCardKept, 2)
+    checkEqual("cleanup counts: kept", countsBefore.kept, 2)
+    checkEqual("cleanup counts: no content", countsBefore.noContent, 8)
     checkEqual(
-        "cleanup candidates: ordered newest first",
+        "cleanup counts: ready and no-content partition indexed",
+        countsBefore.ready + countsBefore.noContent, countsBefore.indexed
+    )
+    checkEqual(
+        "cleanup counts: filter totals",
+        [countsBefore.total(for: .all), countsBefore.total(for: .notUseful),
+         countsBefore.total(for: .inCard), countsBefore.total(for: .noContent)],
+        [9, 4, 7, 8]
+    )
+    checkEqual(
+        "cleanup counts: eligible non-Kept per filter",
+        [countsBefore.eligibleNonKept(for: .all),
+         countsBefore.eligibleNonKept(for: .notUseful),
+         countsBefore.eligibleNonKept(for: .inCard),
+         countsBefore.eligibleNonKept(for: .noContent)],
+        [7, 4, 5, 8]
+    )
+
+    let firstPage = try db.cleanupPage(filter: .all, after: nil, limit: 200)
+    let candidates = firstPage.candidates
+    checkEqual("cleanup page: exact ready count", candidates.count, countsBefore.ready)
+    check(
+        "cleanup page: first page reports no more at limit 200",
+        !firstPage.hasMore
+    )
+    checkEqual(
+        "cleanup page: newest first with local-id tie-break",
         candidates.map(\.assetID),
-        [cDiscardCard, cBoth, cClassB, cNC, cFieldValue]
+        [cRemove, cDiscardCard, cBoth, cClassB, cUnscored, cReview, cKeep, cNC,
+         cFieldValue]
+    )
+    check(
+        "cleanup page: every returned row has reviewable content",
+        candidates.allSatisfy(\.hasContent)
     )
     let byCandidate = Dictionary(uniqueKeysWithValues: candidates.map { ($0.assetID, $0) })
     checkEqual(
-        "cleanup candidates: discard text reasons",
-        byCandidate[cNC]?.reasons,
-        [.markedNotUseful]
+        "cleanup candidate: keep with text is eligible and Kept",
+        byCandidate[cKeep]?.isKept, true
     )
     checkEqual(
-        "cleanup candidates: both-reason asset",
-        byCandidate[cBoth]?.reasons,
-        [.markedNotUseful, .savedInCard]
+        "cleanup candidate: review with text is eligible",
+        byCandidate[cReview]?.decision, .review
     )
     checkEqual(
-        "cleanup candidates: class B reasons",
-        byCandidate[cClassB]?.reasons,
-        [.savedInCard]
+        "cleanup candidate: scoreless card is eligible",
+        byCandidate[cUnscored]?.decision, nil
     )
-    checkEqual("cleanup candidates: class B decision", byCandidate[cClassB]?.decision, nil)
-    checkEqual("cleanup candidates: discard decision kept", byCandidate[cNC]?.decision, .discard)
-    checkEqual("cleanup candidates: line count", byCandidate[cNC]?.lineCount, 3)
-    checkEqual("cleanup candidates: card count", byCandidate[cClassB]?.cardCount, 1)
     checkEqual(
-        "cleanup candidates: snippet is the first two lines joined",
-        byCandidate[cNC]?.snippet,
-        "Synthetic cleanup alpha line Synthetic cleanup beta line"
+        "cleanup candidate: discard text reasons",
+        byCandidate[cNC]?.reasons, [.markedNotUseful]
     )
-    checkEqual("cleanup candidates: no-text asset has no snippet", byCandidate[cClassB]?.snippet, nil)
-    check(
-        "cleanup candidates: keep excluded",
-        !candidates.contains { $0.assetID == cKeep }
+    checkEqual(
+        "cleanup candidate: both-reason asset",
+        byCandidate[cBoth]?.reasons, [.markedNotUseful, .savedInCard]
     )
-    check(
-        "cleanup candidates: review excluded",
-        !candidates.contains { $0.assetID == cReview }
+    checkEqual(
+        "cleanup candidate: card-only reasons",
+        byCandidate[cClassB]?.reasons, [.savedInCard]
     )
-    check(
-        "cleanup candidates: unscored card held",
-        !candidates.contains { $0.assetID == cUnscored }
+    checkEqual("cleanup candidate: text line count", byCandidate[cNC]?.lineCount, 3)
+    checkEqual("cleanup candidate: card count", byCandidate[cClassB]?.cardCount, 1)
+    checkEqual(
+        "cleanup candidate: content flags agree with the text rule",
+        byCandidate[cNC]?.hasOCRText, true
     )
-    check(
-        "cleanup candidates: empty card excluded",
-        !candidates.contains { $0.assetID == cEmptyCard }
-    )
-    check(
-        "cleanup candidates: no-content excluded",
-        !candidates.contains { $0.assetID == cNoContent }
+    checkEqual(
+        "cleanup candidate: card flag agrees with the card rule",
+        byCandidate[cClassB]?.hasCardContent, true
     )
     check(
-        "cleanup candidates: pending excluded",
+        "cleanup candidate: no content row is excluded",
+        !candidates.contains { $0.assetID == cNoContent || $0.assetID == cEmptyCard }
+    )
+    check(
+        "cleanup candidate: unindexed row is excluded",
         !candidates.contains { $0.assetID == cPending }
     )
-    // C4-6: SQL and `Cleanup.cardHasContent` must agree in both directions.
     check(
-        "cleanup candidates: empty-valued field card is not content",
-        !candidates.contains { $0.assetID == cFieldEmpty }
-    )
-    check(
-        "cleanup candidates: whitespace body is not content",
-        !candidates.contains { $0.assetID == cWhitespaceBody }
+        "cleanup candidate: whitespace-only rows are zero-content",
+        !candidates.contains {
+            $0.assetID == cWhitespaceBody || $0.assetID == cFieldEmpty
+        }
     )
     checkEqual(
-        "cleanup candidates: a real field value counts under a whitespace body",
+        "cleanup candidate: a real field value counts under a whitespace body",
         byCandidate[cFieldValue]?.cardCount, 1
     )
     checkEqual(
-        "cleanup candidates: field-valued card reason set",
+        "cleanup candidate: field-valued card reason set",
         byCandidate[cFieldValue]?.reasons, [.markedNotUseful, .savedInCard]
     )
     var cardCountParity = true
     for candidate in candidates {
-        let liveCount = try db.cards(assetID: candidate.assetID)
+        let liveCount = try db.readableCards(assetID: candidate.assetID)
             .filter(Cleanup.cardHasContent).count
         if liveCount != candidate.cardCount { cardCountParity = false }
     }
     check(
-        "cleanup candidates: every card count matches the Swift content rule",
+        "cleanup page: every card count matches the Swift content rule",
         cardCountParity
     )
-    let limited = try db.cleanupCandidates(limit: 2)
-    checkEqual("cleanup candidates: limit is honoured", limited.count, 2)
+
+    // Filter-specific pages. The SQL total and the paged row set agree.
+    let notUsefulPage = try db.cleanupPage(filter: .notUseful, after: nil, limit: 200)
     checkEqual(
-        "cleanup candidates: limit keeps the newest eligible rows",
-        limited.map(\.assetID),
-        [cDiscardCard, cBoth]
+        "cleanup page: Not useful filter rows",
+        notUsefulPage.candidates.map(\.assetID),
+        [cDiscardCard, cBoth, cNC, cFieldValue]
+    )
+    checkEqual(
+        "cleanup page: Not useful count agrees",
+        notUsefulPage.candidates.count, countsBefore.notUseful
+    )
+    let inCardPage = try db.cleanupPage(filter: .inCard, after: nil, limit: 200)
+    checkEqual(
+        "cleanup page: In a card filter rows",
+        inCardPage.candidates.map(\.assetID),
+        [cRemove, cDiscardCard, cBoth, cClassB, cUnscored, cKeep, cFieldValue]
+    )
+    checkEqual(
+        "cleanup page: In a card count agrees",
+        inCardPage.candidates.count, countsBefore.inCard
+    )
+    let noContentPage = try db.cleanupPage(filter: .noContent, after: nil, limit: 200)
+    checkEqual(
+        "cleanup page: No text filter count agrees",
+        noContentPage.candidates.count, countsBefore.noContent
+    )
+    check(
+        "cleanup page: No text rows are all zero-content",
+        noContentPage.candidates.allSatisfy { !$0.hasContent && !$0.isSelectable }
+    )
+    check(
+        "cleanup page: No text rows include the no-content decisions",
+        noContentPage.candidates.contains { $0.assetID == cNoContent }
+            && noContentPage.candidates.contains { $0.assetID == cNoContent }
+    )
+
+    // Keyset paging, page size, cursor, and equal-date tie-break.
+    let pageA = try db.cleanupPage(filter: .all, after: nil, limit: 4)
+    checkEqual(
+        "cleanup paging: first page newest four",
+        pageA.candidates.map(\.assetID),
+        [cRemove, cDiscardCard, cBoth, cClassB]
+    )
+    check("cleanup paging: first page has more", pageA.hasMore)
+    check("cleanup paging: first page has a cursor", pageA.nextCursor != nil)
+    let pageB = try db.cleanupPage(filter: .all, after: pageA.nextCursor, limit: 4)
+    checkEqual(
+        "cleanup paging: second page continues without overlap",
+        pageB.candidates.map(\.assetID),
+        [cUnscored, cReview, cKeep, cNC]
+    )
+    check("cleanup paging: second page has more", pageB.hasMore)
+    let pageC = try db.cleanupPage(filter: .all, after: pageB.nextCursor, limit: 4)
+    checkEqual(
+        "cleanup paging: final page holds the remainder",
+        pageC.candidates.map(\.assetID), [cFieldValue]
+    )
+    check("cleanup paging: final page reports no more", !pageC.hasMore)
+    check("cleanup paging: final page has no cursor", pageC.nextCursor == nil)
+    checkEqual(
+        "cleanup paging: concatenated pages equal the full order",
+        pageA.candidates.map(\.assetID) + pageB.candidates.map(\.assetID)
+            + pageC.candidates.map(\.assetID),
+        candidates.map(\.assetID)
+    )
+    let limited = try db.cleanupPage(filter: .all, after: nil, limit: 2)
+    checkEqual("cleanup page: limit is honoured", limited.candidates.count, 2)
+    checkEqual(
+        "cleanup page: limit keeps the newest eligible rows",
+        limited.candidates.map(\.assetID), [cRemove, cDiscardCard]
+    )
+    let capped = try db.cleanupPage(filter: .all, after: nil, limit: 999)
+    checkEqual(
+        "cleanup page: limit clamps to the page size",
+        capped.candidates.count, countsBefore.ready
     )
 
     // Review snapshot (C-DEL-2).
@@ -2808,24 +2895,27 @@ do {
             )
         } == false
     )
-    check(
-        "snapshot: no content means no item",
-        CleanupBatchRules.make(
-            candidate: CleanupCandidate(
-                assetID: "synthetic-cleanup-nothing",
-                createdAt: nil,
-                score: 0.5,
-                decision: .discard,
-                lineCount: 0,
-                cardCount: 1,
-                reasons: [.savedInCard],
-                snippet: nil
-            ),
-            lines: [],
-            cards: [syntheticCard(body: "", fields: [:])]
-        ) == nil
+    let zeroContentItem = CleanupBatchRules.make(
+        candidate: CleanupCandidate(
+            assetID: "synthetic-cleanup-nothing",
+            createdAt: nil,
+            score: 0.5,
+            decision: .discard,
+            lineCount: 0,
+            cardCount: 0,
+            hasOCRText: false,
+            hasCardContent: false
+        ),
+        lines: [],
+        cards: [syntheticCard(body: "", fields: [:])]
     )
-    let classBItem = try db.cleanupCandidates().first { $0.assetID == cClassB }.flatMap {
+    check(
+        "snapshot: a legacy zero-content row can be shown but not deleted",
+        zeroContentItem != nil
+            && !CleanupBatchRules.hasReviewableContent(zeroContentItem!)
+            && !CleanupBatch(items: [zeroContentItem!]).isReviewable
+    )
+    let classBItem = try byCandidate[cClassB].flatMap {
         CleanupBatchRules.make(
             candidate: $0,
             lines: try db.lines(assetID: cClassB),
@@ -2891,7 +2981,9 @@ do {
         )
     )
 
-    let damagedCandidates = try db.cleanupCandidates()
+    let damagedCandidates = try db.cleanupPage(
+        filter: .all, after: nil, limit: 200
+    ).candidates
     checkEqual(
         "C4-9: the candidate read succeeds with damaged cards present",
         damagedCandidates.map(\.assetID),
@@ -2979,6 +3071,30 @@ do {
         "C4-9: every candidate count matches the readable-card content rule",
         damagedParity
     )
+    let countsAfterDamage = try db.cleanupCounts()
+    checkEqual(
+        "C4-9: counts equal the readable candidate set",
+        countsAfterDamage.ready, damagedCandidates.count
+    )
+    checkEqual(
+        "C4-9: the readable-plus-damaged asset becomes ready by its card",
+        countsAfterDamage.ready, countsBefore.ready + 1
+    )
+    checkEqual(
+        "C4-9: no-content count drops by the same one",
+        countsAfterDamage.noContent, countsBefore.noContent - 1
+    )
+    checkEqual(
+        "C4-9: damaged-only rows stay in the no-content count",
+        countsAfterDamage.noContent,
+        countsBefore.noContent - 1
+    )
+    let damagedReady = try db.cleanupPage(filter: .all, after: nil, limit: 200)
+        .candidates
+    check(
+        "C4-9: damaged-only candidates stay out of every reviewable filter",
+        damagedReady.allSatisfy { $0.hasContent }
+    )
 
     // Acknowledgement invalidation (C4-2): an ack survives only for an item
     // whose identifier and content are identical to the previously reviewed one.
@@ -3045,8 +3161,8 @@ do {
             decision: ncCandidate.decision,
             lineCount: ncCandidate.lineCount + 1,
             cardCount: ncCandidate.cardCount,
-            reasons: ncCandidate.reasons,
-            snippet: ncCandidate.snippet
+            hasOCRText: ncCandidate.hasOCRText,
+            hasCardContent: ncCandidate.hasCardContent
         )
         checkEqual(
             "acks: a candidate reload drops a changed item",
@@ -3291,7 +3407,9 @@ do {
             let cardRun = CleanupRunRecorder()
             cardRun.verifyPasses = CleanupBatchRules.isCurrent(
                 classBItem,
-                candidate: try db.cleanupCandidates().first { $0.assetID == cClassB },
+                candidate: try db.cleanupPage(
+                    filter: .all, after: nil, limit: 200
+                ).candidates.first { $0.assetID == cClassB },
                 lines: try db.lines(assetID: cClassB),
                 cards: try db.cards(assetID: cClassB)
             )
@@ -3730,12 +3848,428 @@ do {
     check("removal of an unknown id reports no failure", unknownRemoval.failedIDs == [])
     checkEqual(
         "removal does not change the candidate set",
-        try db.cleanupCandidates().map(\.assetID),
-        [cDiscardCard, cBoth, cClassB, cNC, cFieldValue, cReadablePlusDamaged]
+        try db.cleanupPage(filter: .all, after: nil, limit: 200)
+            .candidates.map(\.assetID),
+        [cDiscardCard, cBoth, cClassB, cUnscored, cReview, cKeep, cNC,
+         cFieldValue, cReadablePlusDamaged]
     )
 } catch {
     check("cleanup scratch database", false)
 }
+
+// MARK: R1 selection, paging, and damaged-card contracts (D9–D13)
+
+// Pure selection fixture. Content is the only eligibility input; decision and
+// score are labels. Nothing here reads PhotoKit, SQLite, or the marker.
+func syntheticSelectionCandidate(
+    _ id: String,
+    decision: ReviewDecision? = nil,
+    ocr: Bool = true,
+    card: Bool = false
+) -> CleanupCandidate {
+    CleanupCandidate(
+        assetID: id,
+        createdAt: nil,
+        score: decision == nil ? nil : 0.5,
+        decision: decision,
+        lineCount: ocr ? 1 : 0,
+        cardCount: card ? 1 : 0,
+        hasOCRText: ocr,
+        hasCardContent: card
+    )
+}
+
+do {
+    // D9.1: empty, one, 49, 50, 51.
+    var selection = CleanupSelection()
+    let zeroChange = selection.selectAll(
+        [], filter: .all, exactFilterCount: 0, exactFilterKeptCount: 0
+    )
+    check("D9: Select All on zero candidates changes nothing", !zeroChange.changed)
+    check("D9: Select All on zero candidates gives no notice", zeroChange.noticeText == nil)
+    checkEqual(
+        "D9: zero candidates stay Select All",
+        selection.middleActionTitle(filterCount: 0, filterKeptCount: 0),
+        CleanupCopy.selectAll
+    )
+
+    let one = [syntheticSelectionCandidate("d9-one")]
+    let oneChange = selection.selectAll(
+        one, filter: .all, exactFilterCount: 1, exactFilterKeptCount: 0
+    )
+    checkEqual("D9: one candidate is selected", selection.count, 1)
+    check("D9: one candidate is complete", selection.isComplete(
+        filterCount: 1, filterKeptCount: 0
+    ))
+    check("D9: one candidate raises no cap notice", oneChange.noticeText == nil)
+    checkEqual(
+        "D9: a complete selection offers Deselect All",
+        selection.middleActionTitle(filterCount: 1, filterKeptCount: 0),
+        CleanupCopy.deselectAll
+    )
+
+    let fortyNine = (0..<49).map { syntheticSelectionCandidate("d9-49-\($0)") }
+    selection = CleanupSelection()
+    _ = selection.selectAll(
+        fortyNine, filter: .all, exactFilterCount: 49, exactFilterKeptCount: 0
+    )
+    checkEqual("D9: 49 candidates are selected", selection.count, 49)
+    check("D9: 49 candidates are complete", selection.isComplete(
+        filterCount: 49, filterKeptCount: 0
+    ))
+
+    let fifty = (0..<50).map { syntheticSelectionCandidate("d9-50-\($0)") }
+    selection = CleanupSelection()
+    let fiftyChange = selection.selectAll(
+        fifty, filter: .all, exactFilterCount: 50, exactFilterKeptCount: 0
+    )
+    checkEqual("D9: 50 candidates are selected", selection.count, 50)
+    check("D9: 50 is allowed without a cap notice", fiftyChange.noticeText == nil)
+    check("D9: 50 candidates are complete", selection.isComplete(
+        filterCount: 50, filterKeptCount: 0
+    ))
+
+    let fiftyOne = (0..<51).map { syntheticSelectionCandidate("d9-51-\($0)") }
+    selection = CleanupSelection()
+    let fiftyOneChange = selection.selectAll(
+        fiftyOne, filter: .all, exactFilterCount: 51, exactFilterKeptCount: 0
+    )
+    checkEqual("D9: Select All caps at 50", selection.count, 50)
+    checkEqual("D9: 51 candidates show the cap notice", fiftyOneChange.notices, [.cap])
+    checkEqual(
+        "D9: 51 candidates show the exact cap copy",
+        fiftyOneChange.noticeText, CleanupCopy.capNotice
+    )
+    check("D9: 51 candidates stay incomplete", !selection.isComplete(
+        filterCount: 51, filterKeptCount: 0
+    ))
+    checkEqual(
+        "D9: 51 candidates stay Select All",
+        selection.middleActionTitle(filterCount: 51, filterKeptCount: 0),
+        CleanupCopy.selectAll
+    )
+    let repeatChange = selection.selectAll(
+        fiftyOne, filter: .all, exactFilterCount: 51, exactFilterKeptCount: 0
+    )
+    check("D9: a repeated Select All adds nothing", repeatChange.added.isEmpty)
+    checkEqual(
+        "D9: each attempt refuses with the cap notice once",
+        repeatChange.notices, [.cap]
+    )
+
+    // 50 allowed, the 51st explicit check refused.
+    selection = CleanupSelection()
+    _ = selection.selectAll(
+        fifty, filter: .all, exactFilterCount: 50, exactFilterKeptCount: 0
+    )
+    let fiftyFirst = selection.toggle(
+        syntheticSelectionCandidate("d9-explicit-51")
+    )
+    check("D9: the 51st checkmark is refused", fiftyFirst.refused)
+    checkEqual("D9: the 51st refusal shows the cap notice", fiftyFirst.notices, [.cap])
+    checkEqual("D9: the 51st refusal leaves 50 selected", selection.count, 50)
+
+    // D9.2/D9.3: Kept tiles are never added in bulk but explicit taps work.
+    let kept = [
+        syntheticSelectionCandidate("d9-kept-a", decision: .keep),
+        syntheticSelectionCandidate("d9-kept-b", decision: .keep),
+        syntheticSelectionCandidate("d9-normal-a", decision: .discard),
+        syntheticSelectionCandidate("d9-normal-b", decision: .review),
+        syntheticSelectionCandidate("d9-normal-c", card: true),
+    ]
+    selection = CleanupSelection()
+    let mixedChange = selection.selectAll(
+        kept, filter: .all, exactFilterCount: 5, exactFilterKeptCount: 2
+    )
+    checkEqual("D9: Kept tiles are skipped in bulk", selection.selectedKeptCount, 0)
+    checkEqual("D9: all non-Kept eligible tiles are selected", selection.count, 3)
+    checkEqual("D9: skipped Kept tiles show their notice", mixedChange.notices, [.keptSkipped])
+    checkEqual(
+        "D9: skipped Kept tiles show the exact copy",
+        mixedChange.noticeText, CleanupCopy.keptNotice
+    )
+    check("D9: the non-Kept set is complete", selection.isComplete(
+        filterCount: 5, filterKeptCount: 2
+    ))
+    selection = CleanupSelection()
+    let explicitKept = selection.toggle(kept[0])
+    check("D9: an explicit Kept tap is allowed", explicitKept.changed)
+    checkEqual("D9: an explicit Kept tap checks the tile", selection.count, 1)
+    checkEqual("D9: an explicit Kept selection counts as Kept", selection.selectedKeptCount, 1)
+    _ = selection.toggle(kept[0])
+    checkEqual("D9: unchecking a Kept tile removes it", selection.count, 0)
+
+    // Kept selections consume cap room.
+    selection = CleanupSelection()
+    _ = selection.toggle(syntheticSelectionCandidate("d9-room-kept", decision: .keep))
+    let many = (0..<60).map { syntheticSelectionCandidate("d9-room-\($0)") }
+    let roomChange = selection.selectAll(
+        many, filter: .all, exactFilterCount: 62, exactFilterKeptCount: 2
+    )
+    checkEqual("D9: existing Kept selection consumes cap room", selection.count, 50)
+    checkEqual("D9: Kept room leaves 49 non-Kept selections",
+               selection.selectedNonKeptCount, 49)
+    checkEqual(
+        "D9: cap plus Kept notices are both shown once",
+        roomChange.notices, [.cap, .keptSkipped]
+    )
+    checkEqual(
+        "D9: combined notices keep the shipped order",
+        roomChange.noticeText,
+        CleanupCopy.capNotice + "\n" + CleanupCopy.keptNotice
+    )
+
+    // No-content mixed with reviewable candidates.
+    let zero = syntheticSelectionCandidate("d9-zero", ocr: false, card: false)
+    let content = syntheticSelectionCandidate("d9-content")
+    selection = CleanupSelection()
+    let zeroToggle = selection.toggle(zero)
+    check("D9: a no-content tile cannot be toggled", !zeroToggle.changed)
+    checkEqual("D9: a no-content toggle selects nothing", selection.count, 0)
+    let mixedContent = selection.selectAll(
+        [zero, content, zero], filter: .all, exactFilterCount: 1,
+        exactFilterKeptCount: 0
+    )
+    checkEqual("D9: no-content entries in the page are skipped",
+               selection.count, 1)
+    check("D9: the reviewable entry is the one selected",
+          selection.contains(content.assetID))
+    check("D9: a skipped no-content entry is not called a cap",
+          mixedContent.notices.isEmpty)
+
+    // D9.4: every filter selects only its exact set.
+    let d = syntheticSelectionCandidate("d9-filter-d", decision: .discard)
+    let r = syntheticSelectionCandidate("d9-filter-r", decision: .review)
+    let n = syntheticSelectionCandidate("d9-filter-n", card: true)
+    let k = syntheticSelectionCandidate("d9-filter-k", decision: .keep)
+    let z = syntheticSelectionCandidate("d9-filter-z", ocr: false, card: false)
+    selection = CleanupSelection()
+    _ = selection.selectAll(
+        [d, r, n, k], filter: .all, exactFilterCount: 4, exactFilterKeptCount: 1
+    )
+    checkEqual("D9: All selects discard/review/card, never Kept",
+               selection.identifiers, Set([d.assetID, r.assetID, n.assetID]))
+    selection = CleanupSelection()
+    _ = selection.selectAll(
+        [d, r, n, k], filter: .notUseful, exactFilterCount: 1,
+        exactFilterKeptCount: 0
+    )
+    checkEqual("D9: Not useful selects only discard",
+               selection.identifiers, Set([d.assetID]))
+    selection = CleanupSelection()
+    _ = selection.selectAll(
+        [d, r, n, k], filter: .inCard, exactFilterCount: 1,
+        exactFilterKeptCount: 0
+    )
+    checkEqual("D9: In a card selects only card content",
+               selection.identifiers, Set([n.assetID]))
+    selection = CleanupSelection()
+    _ = selection.selectAll(
+        [z], filter: .noContent, exactFilterCount: 1, exactFilterKeptCount: 0
+    )
+    check("D9: No text filter selects nothing", selection.isEmpty)
+    check("D9: No text filter is never complete", !selection.isComplete(
+        filterCount: 1, filterKeptCount: 0
+    ))
+
+    // D9.5: filter change clears selection and acknowledgements.
+    selection = CleanupSelection()
+    _ = selection.selectAll(
+        [d, r], filter: .all, exactFilterCount: 2, exactFilterKeptCount: 0
+    )
+    selection.setAcknowledged(true, for: d.assetID)
+    selection.clear()
+    check("D9: filter change clearing removes every selection", selection.isEmpty)
+    check("D9: filter change clearing removes every acknowledgement",
+          selection.acknowledged.isEmpty)
+
+    // D9.6: later pages never grow the selection silently.
+    let p1 = [syntheticSelectionCandidate("d9-page-1"),
+              syntheticSelectionCandidate("d9-page-2"),
+              syntheticSelectionCandidate("d9-page-3")]
+    let p2 = [syntheticSelectionCandidate("d9-page-4"),
+              syntheticSelectionCandidate("d9-page-5")]
+    selection = CleanupSelection()
+    _ = selection.selectAll(
+        p1, filter: .all, exactFilterCount: 5, exactFilterKeptCount: 0
+    )
+    let later = selection.reconcile(loaded: p2)
+    checkEqual("D9: a later page adds no selections", selection.count, 3)
+    check("D9: a later page reports no list change", !later.changed)
+
+    // D9.7: a changed selected tile is unchecked and its ack cleared.
+    selection = CleanupSelection()
+    _ = selection.selectAll(
+        [d, r], filter: .all, exactFilterCount: 2, exactFilterKeptCount: 0
+    )
+    selection.setAcknowledged(true, for: d.assetID)
+    let changed = syntheticSelectionCandidate(
+        d.assetID, decision: .keep, ocr: true
+    )
+    let reconcileChange = selection.reconcile(loaded: [changed])
+    check("D9: a changed selected tile reports a list change", reconcileChange.changed)
+    check("D9: a changed selected tile is unchecked",
+          !selection.contains(d.assetID))
+    check("D9: a changed selected tile loses its acknowledgement",
+          !selection.isAcknowledged(d.assetID))
+    checkEqual("D9: the other selected tile survives", selection.count, 1)
+    checkEqual(
+        "D9: the list-changed copy is exact",
+        CleanupCopy.listChangedNotice,
+        "This list changed. Review the screenshots again."
+    )
+
+    // D9.8: completeness and Deselect All include explicit Kept selections.
+    selection = CleanupSelection()
+    _ = selection.selectAll(
+        kept, filter: .all, exactFilterCount: 5, exactFilterKeptCount: 2
+    )
+    _ = selection.toggle(kept[0])
+    check("D9: Kept plus every non-Kept is complete", selection.isComplete(
+        filterCount: 5, filterKeptCount: 2
+    ))
+    checkEqual(
+        "D9: a complete mixed selection offers Deselect All",
+        selection.middleActionTitle(filterCount: 5, filterKeptCount: 2),
+        CleanupCopy.deselectAll
+    )
+    let cleared = selection.deselectAll()
+    check("D9: Deselect All removes everything", selection.isEmpty)
+    check("D9: Deselect All clears Kept selections too",
+          !selection.contains(kept[0].assetID))
+    check("D9: Deselect All is non-destructive and acknowledged",
+          cleared.changed && cleared.removed.count == 4)
+    check("D9: Deselect All clears acknowledgements", selection.acknowledged.isEmpty)
+}
+
+// D10: keyset order on equal dates uses the local identifier, pages never
+// overlap, and a failed/empty page never looks like a complete read.
+do {
+    let equalURL = tempDirectory.appendingPathComponent("cleanup-equal-dates.sqlite")
+    let equalDB = try VaultDatabase(url: equalURL)
+    let equalDate = Date(timeIntervalSince1970: 1_767_369_600)
+    let equalIDs = ["synthetic-equal-c", "synthetic-equal-a", "synthetic-equal-e",
+                    "synthetic-equal-b", "synthetic-equal-d"]
+    for id in equalIDs {
+        try register(equalDB, id: id, created: equalDate)
+        _ = try equalDB.saveOCR(
+            assetID: id,
+            lines: [("Synthetic equal-date line", 0.9, 0.05, 0.04, 0.90, 0.05)],
+            engine: "synthetic",
+            languages: "synthetic"
+        )
+        try equalDB.markIndexed(id, sourceGuess: nil, sourceConfidence: nil,
+                                usefulnessScore: 0.5, usefulnessReason: "mixed signals")
+    }
+    let equalCounts = try equalDB.cleanupCounts()
+    checkEqual("D10: equal-date counts are exact", equalCounts.ready, 5)
+    let equalPageA = try equalDB.cleanupPage(filter: .all, after: nil, limit: 2)
+    let equalPageB = try equalDB.cleanupPage(
+        filter: .all, after: equalPageA.nextCursor, limit: 2
+    )
+    let equalPageC = try equalDB.cleanupPage(
+        filter: .all, after: equalPageB.nextCursor, limit: 2
+    )
+    checkEqual(
+        "D10: equal dates order by local identifier",
+        equalPageA.candidates.map(\.assetID),
+        ["synthetic-equal-a", "synthetic-equal-b"]
+    )
+    checkEqual(
+        "D10: equal-date pages continue",
+        equalPageB.candidates.map(\.assetID),
+        ["synthetic-equal-c", "synthetic-equal-d"]
+    )
+    checkEqual(
+        "D10: equal-date final page holds the remainder",
+        equalPageC.candidates.map(\.assetID), ["synthetic-equal-e"]
+    )
+    check("D10: equal-date final page reports no more", !equalPageC.hasMore)
+    checkEqual(
+        "D10: equal-date pages never overlap",
+        Set(equalPageA.candidates.map(\.assetID)).intersection(
+            equalPageB.candidates.map(\.assetID)
+        ).count,
+        0
+    )
+    checkEqual(
+        "D10: equal-date pages preserve the count",
+        equalPageA.candidates.count + equalPageB.candidates.count
+            + equalPageC.candidates.count,
+        equalCounts.ready
+    )
+    // A filtered page with no matches is a valid empty page, not a failure.
+    let emptyFilterPage = try equalDB.cleanupPage(
+        filter: .notUseful, after: nil, limit: 2
+    )
+    check("D10: an empty filter page is an empty page, not nil",
+          emptyFilterPage.candidates.isEmpty && !emptyFilterPage.hasMore)
+} catch {
+    check("D10 equal-date scratch database", false)
+}
+
+// D12: exact shipped R1 copy and count grammar.
+checkEqual(
+    "D12: cap notice is exact",
+    CleanupCopy.capNotice,
+    "You can review up to 50 screenshots at a time."
+)
+checkEqual(
+    "D12: skipped-Kept notice is exact",
+    CleanupCopy.keptNotice,
+    "Kept screenshots aren't selected in bulk. Tap one to review it."
+)
+checkEqual(
+    "D12: selected title follows Photos",
+    CleanupCopy.selectedTitle(3), "3 Selected"
+)
+checkEqual(
+    "D12: selected count is lower-case for VoiceOver",
+    CleanupCopy.selectionCount(1), "1 selected"
+)
+checkEqual(
+    "D12: count caption plural grammar",
+    CleanupCopy.countCaption(ready: 1, cards: 1),
+    "1 ready to review · 1 saved card"
+)
+checkEqual(
+    "D12: no-content caption singular",
+    CleanupCopy.noContentCaption(1), "1 has no text to review."
+)
+checkEqual(
+    "D12: no-content caption plural",
+    CleanupCopy.noContentCaption(2), "2 have no text to review."
+)
+checkEqual(
+    "D12: no-content filter caption is exact",
+    CleanupCopy.noContentFilterCaption,
+    "These have no text, so they can't be deleted here."
+)
+checkEqual(
+    "D12: browse footer is exact",
+    CleanupCopy.browseFooterLine,
+    "Nothing is deleted until you confirm."
+)
+checkEqual(
+    "D12: empty state copy",
+    CleanupCopy.emptyBody,
+    "Index your screenshots on the Scan tab. Nothing is deleted automatically."
+)
+checkEqual(
+    "D12: filtered-empty copy",
+    CleanupCopy.emptyFilterBody,
+    "Nothing matches this filter. Nothing was deleted."
+)
+checkEqual(
+    "D12: no-content empty copy",
+    CleanupCopy.emptyNoContentBody,
+    "Your screenshots have no text to review, so none can be deleted here."
+)
+checkEqual(
+    "D12: Kept review line is exact",
+    CleanupCopy.keptStatusLine,
+    "You marked this Keep. Deleting it removes it anyway."
+)
 
 // MARK: v2 re-derivation cost (synthetic; aggregate timing only)
 
