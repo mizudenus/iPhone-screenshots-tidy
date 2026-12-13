@@ -1460,6 +1460,95 @@ do {
     check("rescore cap scratch database", false)
 }
 
+// MARK: v2 retry sweep is a bounded batch (C-REDERIVE-3/5)
+// Five synthetic assets fail their forward write, so all five are queued. A
+// sweep with an injected limit of 2 must attempt at most two ids per
+// invocation, leave the rest queued untouched, and only finish once the list
+// drains. Aggregate counts only; no id or value is printed.
+
+do {
+    let batchURL = tempDirectory.appendingPathComponent("rescore-batch.sqlite")
+    let db = try VaultDatabase(url: batchURL)
+    let batchIDs = (0..<5).map { "synthetic-batch-\($0)" }
+    for (offset, id) in batchIDs.enumerated() {
+        try register(db, id: id, created: offset.isMultiple(of: 2) ? createdA : createdB)
+        _ = try db.saveOCR(
+            assetID: id,
+            lines: [("Dec 25", 0.9, 0.05, 0.04, 0.40, 0.05)],
+            engine: "synthetic",
+            languages: "synthetic"
+        )
+        try db.markIndexed(
+            id, sourceGuess: nil, sourceConfidence: nil,
+            usefulnessScore: nil, usefulnessReason: nil
+        )
+    }
+
+    func forceConstraint(_ input: RescoreInput) -> RescoreUpdate {
+        RescoreUpdate(
+            input: input,
+            entities: [ExtractedEntity(kind: .date, value: "Dec 25", lineID: 999_999)],
+            score: 0.9,
+            reason: "dense text"
+        )
+    }
+
+    let forwardBatch = try EntityRescore.advance(database: db, prepare: forceConstraint)
+    checkEqual("batch forward considers every asset", forwardBatch.selected, 5)
+    checkEqual("batch forward applies nothing", forwardBatch.applied, 0)
+    check("batch forward is not finished", !forwardBatch.finished)
+
+    func queuedRetries() throws -> Int {
+        guard let raw = try db.metaValue(EntityRescore.retryKey),
+              let data = raw.data(using: .utf8),
+              let decoded = try? JSONDecoder().decode([String: Int].self, from: data) else {
+            return -1
+        }
+        return decoded.count
+    }
+
+    let firstSweep = try EntityRescore.advance(
+        database: db, limit: 2, prepare: EntityRescore.rescore
+    )
+    checkEqual("batch first sweep attempts the limit", firstSweep.retries, 2)
+    checkEqual("batch first sweep applies the limit", firstSweep.applied, 2)
+    checkEqual("batch first sweep leaves the rest queued", try queuedRetries(), 3)
+    check("batch first sweep is not finished", !firstSweep.finished)
+
+    let secondSweep = try EntityRescore.advance(
+        database: db, limit: 2, prepare: EntityRescore.rescore
+    )
+    checkEqual("batch second sweep attempts the limit", secondSweep.retries, 2)
+    checkEqual("batch second sweep applies the limit", secondSweep.applied, 2)
+    checkEqual("batch second sweep leaves one queued", try queuedRetries(), 1)
+    check("batch second sweep is not finished", !secondSweep.finished)
+
+    let thirdSweep = try EntityRescore.advance(
+        database: db, limit: 2, prepare: EntityRescore.rescore
+    )
+    checkEqual("batch third sweep attempts the remainder", thirdSweep.retries, 1)
+    checkEqual("batch third sweep applies the remainder", thirdSweep.applied, 1)
+    checkEqual("batch third sweep clears the queue", try queuedRetries(), 0)
+    check("batch third sweep finishes the pass", thirdSweep.finished)
+    checkEqual(
+        "batch records the done marker after the last sweep",
+        try db.metaValue(EntityRescore.doneKey),
+        "1"
+    )
+    checkEqual(
+        "batch sweeps applied every asset",
+        firstSweep.applied + secondSweep.applied + thirdSweep.applied,
+        5
+    )
+    var scoredEveryAsset = 0
+    for id in batchIDs {
+        if try db.reviewRow(assetID: id)?.score != nil { scoredEveryAsset += 1 }
+    }
+    checkEqual("batch sweep scores every asset", scoredEveryAsset, 5)
+} catch {
+    check("rescore batch scratch database", false)
+}
+
 // MARK: v2 re-derivation cost (synthetic; aggregate timing only)
 
 let rescoreTimingLines = [

@@ -120,7 +120,9 @@ enum EntityRescore {
 
     /// The batch driver with an injectable update builder. Production always
     /// goes through `runBatch` (identity `rescore`); the harness uses the seam
-    /// to force a constraint and prove the retry bookkeeping.
+    /// to force a constraint and prove the retry bookkeeping. `limit` bounds
+    /// both halves: the forward selection and the retry sweep, so one
+    /// invocation never writes more than one batch.
     static func advance(
         database: VaultDatabase,
         limit: Int = EntityRescore.batchLimit,
@@ -130,12 +132,16 @@ enum EntityRescore {
         if !ids.isEmpty {
             return try forward(database: database, ids: ids, prepare: prepare)
         }
-        return try sweep(database: database, prepare: prepare)
+        return try sweep(database: database, limit: limit, prepare: prepare)
     }
 
     /// Forward selection: every selected id moves the cursor past itself. The
     /// state-guard skips are healed by the concurrent re-index; constraint
-    /// failures are not, so they go to the retry list.
+    /// failures are not, so they go to the retry list. The retry list is saved
+    /// before the cursor moves: a kill or write error between the two leaves
+    /// the cursor where it was, so the next launch re-runs the batch
+    /// idempotently (a re-attempt is correctly one more attempt) instead of
+    /// losing a failed id behind the cursor.
     private static func forward(
         database: VaultDatabase,
         ids: [String],
@@ -155,14 +161,16 @@ enum EntityRescore {
         }
 
         let result = try database.applyRescore(updates)
-        if let last = ids.last {
-            try database.setMetaValue(cursorKey, last)
-        }
         var retry = try loadRetry(database)
         for id in result.failedIDs {
             retry[id] = (retry[id] ?? 0) + 1
         }
+        // Persist the retry list first. If this throws, the cursor stays put
+        // and the batch is re-run on the next launch (C-REDERIVE-3/5).
         try saveRetry(database, retry)
+        if let last = ids.last {
+            try database.setMetaValue(cursorKey, last)
+        }
         return BatchResult(
             selected: ids.count,
             applied: result.applied,
@@ -173,13 +181,16 @@ enum EntityRescore {
         )
     }
 
-    /// Retry sweep: one bounded attempt per remembered id. Success (or a guard
-    /// drop after a fresh re-index) removes the id; repeated constraint
-    /// failures count up to `maxAttempts`, then the id is dropped and counted
-    /// failed. The done marker is written only once the retry list is empty,
-    /// so a kill mid-sweep resumes with the leftover ids.
+    /// Retry sweep: one bounded attempt per remembered id, at most `limit` ids
+    /// per sweep so the transaction never grows past a normal batch. Success
+    /// (or a guard drop after a fresh re-index) removes the id; repeated
+    /// constraint failures count up to `maxAttempts`, then the id is dropped
+    /// and counted failed. Ids beyond the cap wait in the retry list for the
+    /// next sweep. The done marker is written only once the retry list is
+    /// empty, so a kill mid-sweep resumes with the leftover ids.
     private static func sweep(
         database: VaultDatabase,
+        limit: Int,
         prepare: (RescoreInput) -> RescoreUpdate
     ) throws -> BatchResult {
         var retry = try loadRetry(database)
@@ -191,7 +202,7 @@ enum EntityRescore {
         var attempted: [String] = []
         var updates: [RescoreUpdate] = []
         var skipped = 0
-        for id in retry.keys.sorted() {
+        for id in retry.keys.sorted().prefix(limit) {
             guard let input = try database.rescoreInput(assetID: id) else {
                 // Re-indexed or retried since the failure; healed elsewhere.
                 retry[id] = nil
