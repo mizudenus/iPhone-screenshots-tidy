@@ -1,7 +1,8 @@
 # Screenshot Vault — product plan
 
 What we are building, where it stands, and what happens next. Functional requirements live in
-`docs/plan/REQUIREMENTS.md`; the shipped architecture lives in `docs/tech/TECH_DESIGN.md`; the
+`docs/plan/REQUIREMENTS.md`, non-functional bars in `docs/plan/NFR.md`; the shipped architecture
+lives in `docs/tech/TECH_DESIGN.md` and verification in `docs/tech/TEST_PLAN.md`; the
 binding operating contract is `AGENTS.md`. This file answers "what and when", not "how".
 
 Last updated: 2026-12-14.
@@ -117,7 +118,9 @@ Full rules: `AGENTS.md` (Hard constraints, Data governance) and
 | `AGENTS.md` | Team operating contract, current state, hard constraints, data governance |
 | `docs/plan/PLAN.md` | This file — what and when |
 | `docs/plan/REQUIREMENTS.md` | Functional requirements index, with binding spec links and status |
+| `docs/plan/NFR.md` | Non-functional requirements with measurable bars and current status |
 | `docs/tech/TECH_DESIGN.md` | How the shipped system works (architecture, schema, pipelines, gates) |
+| `docs/tech/TEST_PLAN.md` | How each requirement is verified, what bots may not claim |
 | `docs/specs/*.md` | Binding per-feature specifications |
 | `docs/plan/WORKLOG.md` | Chronological record of merges, gates, decisions (append-only) |
 | `DEV_PLAN.md` | Index + decision log (formerly the combined v2 plan) |

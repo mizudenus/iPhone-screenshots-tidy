@@ -7,7 +7,9 @@ design, a work log, and stale pre-build decisions. On 2026-12-14 it was split by
 |---|---|
 | What are we building, where do we stand, what's next? | `docs/plan/PLAN.md` |
 | What must each feature do? | `docs/plan/REQUIREMENTS.md` (links to binding `docs/specs/*`) |
+| What non-functional bars apply? | `docs/plan/NFR.md` |
 | How does the shipped system work? | `docs/tech/TECH_DESIGN.md` |
+| How is each requirement verified? | `docs/tech/TEST_PLAN.md` |
 | What happened, in order? | `docs/plan/WORKLOG.md` (append-only; includes the old plan's provenance appendices) |
 | Team contract, current state, hard constraints | `AGENTS.md` |
 
@@ -31,7 +33,8 @@ requirements and their exact wording live in the specs and governance reports ci
 | 2026-12-13 | Semantic search parked NO-GO: no code, index, or toggle until an OS model is proven present on a fresh, never-networked supported device with a clean iOS load trace; chunk-256/20 MB pilot budget; paraphrase and label thresholds met. | Sentinel, `reports/governance/csem6-ruling-2026-12-13.md` (`17d28b5`) |
 | 2026-12-14 | C0 latency budget ratified: p50 ≤ 250 ms, p95 ≤ 500 ms on the synthetic 14,979-row vault, realistic profile gates, dense is diagnostic only. Benchmark must keep its plan-derived oracle, iteration floor, realistic-only exit, and db-path safety. | Atlas ratification (`10ff808`); `benchmarks/cleanup_latency/` |
 | 2026-12-14 | R1 (Photos parity): candidate = indexed and reviewable; Keep is explicit-tap-only with a bulk rail; Select All is bounded by the unchanged 50-cap; zero-content is surfaced not hidden; "restore" means Keep/back-out before the single confirm, never an in-app restore. | Sentinel, `reports/governance/phase4-r1-scope-review-2026-12-14.md` (`18c8af7`); Atlas rulings 16/17; `docs/specs/phase4.md` |
-| 2026-12-14 | Documentation split into PLAN / REQUIREMENTS / TECH_DESIGN / WORKLOG; this file becomes the index and decision log. | Atlas |
+| 2026-12-14 | Documentation split into PLAN / REQUIREMENTS / NFR / TECH_DESIGN / TEST_PLAN / WORKLOG; this file becomes the index and decision log. | Atlas |
+| 2026-12-14 | **Governance review cadence:** Sentinel reviews at wave boundaries (new scope, wave integration to main, or changes touching permission/network/PhotoKit/schema/evidence/deletion/governance), not on every commit. Routine fixes, copy, tests, refactors, and docs inside a reviewed scope do not need Sentinel. Substance unchanged; changes outside a reviewed diff void the review. | Product owner direction; `AGENTS.md` |
 
 ## How the loop works
 

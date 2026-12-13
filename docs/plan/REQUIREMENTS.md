@@ -5,6 +5,9 @@ current status. **Precedence:** Sentinel governance rulings > `docs/specs/*` > t
 This file summarizes; it never overrides a spec. Where a summary and a spec disagree, the spec
 wins and this file gets fixed.
 
+Non-functional bars (latency, reliability, privacy, accessibility) are in `docs/plan/NFR.md`;
+how each requirement is verified is in `docs/tech/TEST_PLAN.md`.
+
 Status values: **Shipped** (code on `main`, gated), **Partial**, **Ruled, not implemented**,
 **Parked**, **Not started**.
 

@@ -220,8 +220,9 @@ writer as long as they do not edit the same files.
    evidence required, and dependencies.
 2. **Build.** One writer executes. It reports back in the handoff format below.
 3. **Review.** Echo reviews retrieval/schema changes; Vera reviews correctness, privacy,
-   and test evidence; Nova reviews user-facing flows and copy. Reviewers do not silently
-   rewrite the writer's work.
+   and test evidence; Nova reviews user-facing flows and copy. Sentinel reviews governance at
+   wave boundaries, not on every commit (see **Governance review cadence**). Reviewers do not
+   silently rewrite the writer's work.
 4. **Integrate.** Atlas accepts only with evidence. Failed gates return to the writer with
    the exact failing command and output.
 5. **Record.** Decisions that outlive the task go into `DEV_PLAN.md`, an engine memo, or a
@@ -243,6 +244,27 @@ Evidence: <commands + results, screenshots, report links>
 Risks / open questions:
 Next owner:
 ```
+
+### Governance review cadence (2026-12-14)
+
+Sentinel reviews at **wave boundaries**, not on every change. One review per wave, of the
+wave's HEAD with `main` already merged in, covering the whole branch diff.
+
+**Sentinel review is required when:**
+- a new phase or feature scope is opened (spec before code);
+- a wave is integrated to `main` (the review covers the wave HEAD, not each intermediate
+  commit);
+- any change touches permissions, entitlements, background modes, network APIs, PhotoKit
+  mutation, schema/indexes, gate keys or evidence format, destructive-action semantics, or
+  the governance rules themselves.
+
+**Sentinel review is not required for:** bug fixes and copy inside an already reviewed scope
+(Nova still owns user-facing copy), tests, behaviour-preserving refactors, documentation,
+performance tuning that does not change semantics, or intermediate commits inside a wave.
+
+A change outside the reviewed diff voids that review and needs a new one. The substance is
+unchanged: PII rules, destructive-action guards, and the hard constraints below bind every
+commit, and Sentinel may still block at any point for a defect found outside review scope.
 
 ## Quality gates
 
