@@ -1238,7 +1238,10 @@ do {
         usefulnessScore: 0.42, usefulnessReason: "mixed signals"
     )
     let staleUpdate = staleInput.map { [EntityRescore.rescore($0)] } ?? []
-    checkEqual("rescore drops a write after re-index", try rescore.applyRescore(staleUpdate), 0)
+    let staleResult = try rescore.applyRescore(staleUpdate)
+    checkEqual("rescore drops a write after re-index", staleResult.applied, 0)
+    checkEqual("rescore counts the guard skip", staleResult.skipped, 1)
+    checkEqual("rescore reports no constraint failure", staleResult.failedIDs.isEmpty, true)
     let reindexedRow = try rescore.reviewRow(assetID: reindexed)
     checkClose("rescore keeps the fresh re-index score", reindexedRow?.score ?? -1, 0.42)
     checkEqual("rescore keeps the fresh re-index reason", reindexedRow?.reason, "mixed signals")
@@ -1259,7 +1262,7 @@ do {
     let retriedInput = try rescore.rescoreInput(assetID: retried)
     try rescore.resetForRetry(retried)
     let retriedUpdate = retriedInput.map { [EntityRescore.rescore($0)] } ?? []
-    checkEqual("rescore drops a write after retry", try rescore.applyRescore(retriedUpdate), 0)
+    checkEqual("rescore drops a write after retry", try rescore.applyRescore(retriedUpdate).applied, 0)
     checkEqual(
         "rescore keeps the retried state",
         try rescore.asset(id: retried)?.state,
@@ -1269,6 +1272,192 @@ do {
     check("rescore leaves the retried asset unscored", retriedRow?.score == nil)
 } catch {
     check("rescore scratch database", false)
+}
+
+// MARK: v2 constraint retry (C-REDERIVE-3)
+// Synthetic fixtures only. Forces a foreign-key constraint with an entity that
+// references a missing ocr_line id, then proves the asset is retried in a
+// bounded sweep instead of being hidden behind the cursor.
+
+do {
+    let retryURL = tempDirectory.appendingPathComponent("rescore-retry.sqlite")
+    let db = try VaultDatabase(url: retryURL)
+    let healthy = "synthetic-retry-a"
+    let broken = "synthetic-retry-b"
+    try register(db, id: healthy, created: createdA)
+    try register(db, id: broken, created: createdB)
+
+    _ = try db.saveOCR(
+        assetID: healthy,
+        lines: [("Dec 25", 0.9, 0.05, 0.04, 0.40, 0.05)],
+        engine: "synthetic",
+        languages: "synthetic"
+    )
+    try db.markIndexed(
+        healthy, sourceGuess: nil, sourceConfidence: nil,
+        usefulnessScore: nil, usefulnessReason: nil
+    )
+    let brokenLines = try db.saveOCR(
+        assetID: broken,
+        lines: [("Jan 5 2026", 0.9, 0.05, 0.04, 0.40, 0.05)],
+        engine: "synthetic",
+        languages: "synthetic"
+    )
+    let brokenLineID = brokenLines[0].lineID
+    try db.markIndexed(
+        broken,
+        entities: [ExtractedEntity(kind: .date, value: "Jan 5 2026", lineID: brokenLineID)],
+        sourceGuess: nil,
+        sourceConfidence: nil,
+        usefulnessScore: 0.42,
+        usefulnessReason: "mixed signals"
+    )
+    let snapshotBefore = rescoreSnapshot(retryURL, assetID: broken)
+    check("retry snapshot reads the asset", snapshotBefore != nil)
+    checkEqual("retry seeds one entity row", snapshotBefore?.entityKinds["date"], 1)
+    checkClose(
+        "retry seeds the stored score",
+        try db.reviewRow(assetID: broken)?.score ?? -1,
+        0.42
+    )
+
+    // A direct write whose entity references a nonexistent ocr_line row.
+    let directInput = try db.rescoreInput(assetID: broken)
+    check("retry reads stored lines", directInput != nil)
+    let directUpdates = directInput.map { input in
+        [RescoreUpdate(
+            input: input,
+            entities: [ExtractedEntity(kind: .date, value: "Jan 5 2026", lineID: 999_999)],
+            score: 0.9,
+            reason: "dense text"
+        )]
+    } ?? []
+    let directResult = try db.applyRescore(directUpdates)
+    checkEqual("retry reports the constraint failure", directResult.failedIDs, [broken])
+    checkEqual("retry applies nothing on a constraint", directResult.applied, 0)
+    let snapshotAfterDirect = rescoreSnapshot(retryURL, assetID: broken)
+    checkEqual(
+        "retry keeps entities after a constraint",
+        snapshotAfterDirect?.entityKinds,
+        snapshotBefore?.entityKinds
+    )
+    checkClose(
+        "retry keeps the score after a constraint",
+        try db.reviewRow(assetID: broken)?.score ?? -1,
+        0.42
+    )
+
+    func brokenPrepare(_ input: RescoreInput) -> RescoreUpdate {
+        if input.assetID == broken {
+            return RescoreUpdate(
+                input: input,
+                entities: [ExtractedEntity(kind: .date, value: "Jan 5 2026", lineID: 999_999)],
+                score: 0.9,
+                reason: "dense text"
+            )
+        }
+        return EntityRescore.rescore(input)
+    }
+
+    let forward = try EntityRescore.advance(database: db, prepare: brokenPrepare)
+    checkEqual("retry forward considers both assets", forward.selected, 2)
+    checkEqual("retry forward applies the healthy asset", forward.applied, 1)
+    check("retry forward is not finished", !forward.finished)
+    let retryListStored = try db.metaValue(EntityRescore.retryKey)
+    check("retry remembers the constraint failure", retryListStored != nil)
+    checkEqual(
+        "retry cursor advances past the failed asset",
+        try db.entityRescoreCandidates(limit: 10),
+        []
+    )
+    checkClose(
+        "retry leaves the failed asset unchanged until swept",
+        try db.reviewRow(assetID: broken)?.score ?? -1,
+        0.42
+    )
+
+    // A relaunch with the leftover retry list sweeps it again.
+    let relaunched = try VaultDatabase(url: retryURL)
+    let swept = try EntityRescore.runBatch(database: relaunched)
+    checkEqual("retry sweep applies the failed asset", swept.applied, 1)
+    checkEqual("retry sweep attempts one id", swept.retries, 1)
+    check("retry sweep finishes the pass", swept.finished)
+    checkEqual("retry sweep clears the retry list", try relaunched.metaValue(EntityRescore.retryKey), "{}")
+    checkEqual("retry sweep records the done marker", try relaunched.metaValue(EntityRescore.doneKey), "1")
+    let healedRow = try relaunched.reviewRow(assetID: broken)
+    check("retry sweep writes a score", healedRow?.score != nil)
+    checkEqual(
+        "retry sweep writes the entity",
+        rescoreSnapshot(retryURL, assetID: broken)?.entityKinds["date"],
+        1
+    )
+    checkEqual(
+        "retry pass is idempotent",
+        try EntityRescore.runBatch(database: relaunched).applied,
+        0
+    )
+} catch {
+    check("rescore retry scratch database", false)
+}
+
+// MARK: v2 constraint attempt cap (C-REDERIVE-3)
+// An asset that fails every write is dropped after the attempt cap, counted
+// once, and the pass terminates.
+
+do {
+    let capURL = tempDirectory.appendingPathComponent("rescore-cap.sqlite")
+    let db = try VaultDatabase(url: capURL)
+    let stuck = "synthetic-cap-a"
+    try register(db, id: stuck, created: createdA)
+    _ = try db.saveOCR(
+        assetID: stuck,
+        lines: [("Dec 25", 0.9, 0.05, 0.04, 0.40, 0.05)],
+        engine: "synthetic",
+        languages: "synthetic"
+    )
+    try db.markIndexed(
+        stuck, sourceGuess: nil, sourceConfidence: nil,
+        usefulnessScore: nil, usefulnessReason: nil
+    )
+
+    func neverApplies(_ input: RescoreInput) -> RescoreUpdate {
+        RescoreUpdate(
+            input: input,
+            entities: [ExtractedEntity(kind: .date, value: "Dec 25", lineID: 999_999)],
+            score: 0.9,
+            reason: "dense text"
+        )
+    }
+
+    let first = try EntityRescore.advance(database: db, prepare: neverApplies)
+    checkEqual("cap forward attempts the asset", first.selected, 1)
+    checkEqual("cap forward applies nothing", first.applied, 0)
+    check("cap after one failure is not finished", !first.finished)
+
+    let second = try EntityRescore.advance(database: db, prepare: neverApplies)
+    checkEqual("cap sweep retries the asset", second.retries, 1)
+    checkEqual("cap second attempt applies nothing", second.applied, 0)
+    checkEqual("cap second attempt counts no final failure", second.failed, 0)
+    check("cap after two failures is not finished", !second.finished)
+
+    let third = try EntityRescore.advance(database: db, prepare: neverApplies)
+    checkEqual("cap third attempt applies nothing", third.applied, 0)
+    checkEqual("cap records the final failure", third.failed, 1)
+    check("cap stops after the attempt cap", third.finished)
+    checkEqual("cap clears the retry list", try db.metaValue(EntityRescore.retryKey), "{}")
+    checkEqual("cap records the done marker", try db.metaValue(EntityRescore.doneKey), "1")
+    let stuckRow = try db.reviewRow(assetID: stuck)
+    check("cap leaves the asset unscored", stuckRow?.score == nil)
+    check(
+        "cap leaves the entities untouched",
+        rescoreSnapshot(capURL, assetID: stuck)?.entityKinds.isEmpty == true
+    )
+
+    let fourth = try EntityRescore.advance(database: db, prepare: neverApplies)
+    checkEqual("cap pass stays idempotent", fourth.applied, 0)
+    check("cap pass stays finished", fourth.finished)
+} catch {
+    check("rescore cap scratch database", false)
 }
 
 // MARK: v2 re-derivation cost (synthetic; aggregate timing only)

@@ -74,10 +74,15 @@ final class AppModel: ObservableObject {
     /// Set by the one-tap continue on the low-disk warning. Re-armed whenever
     /// free space recovers past the threshold so a new low disk warns again.
     @Published private(set) var diskWarningAcknowledged = false
+    /// Aggregate-only progress of the one-time v2 re-derivation (C-REDERIVE-5):
+    /// considered / applied / skipped / failed / retries. Counts only; never an
+    /// asset id, text, or per-asset output, and never a gate key.
+    @Published private(set) var entityRescoreStats = EntityRescore.Stats()
 
     /// Below this much free space, PhotoKit's iCloud-original fetches fail with
     /// CloudPhotoLibraryErrorDomain:1005 (observed on device at under 1 GB).
-    static let minimumFreeDiskGB = 2
+    /// `nonisolated` so the off-main re-derivation can share the predicate.
+    nonisolated static let minimumFreeDiskGB = 2
 
     private let database: VaultDatabase?
     private let photoLibrary = PhotoLibrary()
@@ -194,7 +199,7 @@ final class AppModel: ObservableObject {
     }
     #endif
 
-    private static func intArgument(after flag: String) -> Int? {
+    private nonisolated static func intArgument(after flag: String) -> Int? {
         let args = ProcessInfo.processInfo.arguments
         guard let index = args.firstIndex(of: flag), index + 1 < args.count else {
             return nil
@@ -253,7 +258,8 @@ final class AppModel: ObservableObject {
 
     /// Free space in whole GB, from the volume's important-usage capacity.
     /// DEBUG `-disk-free-gb <n>` overrides it for UI screenshots only.
-    static func currentFreeDiskGB() -> Int {
+    /// `nonisolated` so the off-main re-derivation can read it (C-REDERIVE-5).
+    nonisolated static func currentFreeDiskGB() -> Int {
         #if DEBUG
         if let override = intArgument(after: "-disk-free-gb"), override >= 0 {
             return override
@@ -281,6 +287,13 @@ final class AppModel: ObservableObject {
         freeDiskGB < Self.minimumFreeDiskGB
     }
 
+    /// Capacity predicate for off-main callers (the re-derivation), which may
+    /// not read the main-actor `freeDiskGB` mirror. Mirrors `isDiskTight` and
+    /// honours the DEBUG `-disk-free-gb` override.
+    nonisolated static func diskIsTight() -> Bool {
+        currentFreeDiskGB() < minimumFreeDiskGB
+    }
+
     /// Drives ScanView's blocking preflight warning.
     var showsDiskWarning: Bool {
         isDiskTight && !diskWarningAcknowledged
@@ -306,15 +319,29 @@ final class AppModel: ObservableObject {
 
     /// Kicks the one-time v2 entity/score re-derivation (EntityRescore) after
     /// the vault opens. Detached at utility priority; it pauses while a scan
-    /// runs, so indexing and search keep the database queue. A kill mid-pass
-    /// resumes from the stored cursor on the next launch and the pass is
-    /// idempotent, so this is started unconditionally at launch.
+    /// runs and while free space is tight (C-REDERIVE-5), so indexing and
+    /// search keep the database queue. Aggregate counts are published as each
+    /// batch lands. A kill mid-pass resumes from the stored cursor and retry
+    /// list on the next launch and the pass is idempotent, so this is started
+    /// unconditionally at launch.
     private func startEntityRescore() {
         guard let database else { return }
         let scanActivity = self.scanActivity
-        entityRescoreTask = Task.detached(priority: .utility) {
-            _ = await EntityRescore.runAll(database: database) {
-                scanActivity.isActive
+        entityRescoreTask = Task.detached(priority: .utility) { [weak self] in
+            guard let self else { return }
+            let publish: @Sendable (EntityRescore.Stats) -> Void = { stats in
+                Task { @MainActor in
+                    self.entityRescoreStats = stats
+                }
+            }
+            let stats = await EntityRescore.runAll(
+                database: database,
+                shouldPause: { scanActivity.isActive },
+                isDiskTight: { AppModel.diskIsTight() },
+                onProgress: publish
+            )
+            await MainActor.run {
+                self.entityRescoreStats = stats
             }
         }
     }

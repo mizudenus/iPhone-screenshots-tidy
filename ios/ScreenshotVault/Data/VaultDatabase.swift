@@ -5,6 +5,18 @@ private let sqliteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self
 
 struct DatabaseError: LocalizedError {
     let message: String
+    /// Primary SQLite result code captured when the failing call ran; nil when
+    /// the error did not come from SQLite. Statement cleanup between the
+    /// failure and the caller's catch resets `sqlite3_errcode`, so callers that
+    /// classify a failure (the re-derivation's per-asset constraint rollback)
+    /// read this instead.
+    let code: Int32?
+
+    init(message: String, code: Int32? = nil) {
+        self.message = message
+        self.code = code
+    }
+
     var errorDescription: String? { message }
 }
 
@@ -503,17 +515,18 @@ final class VaultDatabase: @unchecked Sendable {
     /// asset is guarded by `state = 'indexed'` and the `ocr_at` its lines were
     /// read under, so a concurrent re-index wins and the stale write is
     /// dropped; a foreign-key failure (lines replaced under the same
-    /// `ocr_at`) rolls that asset back alone and keeps the batch.
+    /// `ocr_at`) rolls that asset back alone and keeps the batch, reporting it
+    /// in `failedIDs` so the caller can retry it instead of hiding it behind
+    /// the cursor (C-REDERIVE-3).
     ///
     /// Never touches `state`, `ocr_at`, `updated_at`, `source_guess`,
     /// `source_confidence`, `source_override`, `source_override_at`, the FTS
     /// rows, or the review label. Callers pass at most 200 updates.
-    @discardableResult
-    func applyRescore(_ updates: [RescoreUpdate]) throws -> Int {
-        guard !updates.isEmpty else { return 0 }
+    func applyRescore(_ updates: [RescoreUpdate]) throws -> RescoreApplyResult {
+        guard !updates.isEmpty else { return RescoreApplyResult() }
         return try queue.sync {
             try exec("BEGIN IMMEDIATE")
-            var applied = 0
+            var result = RescoreApplyResult()
             do {
                 for update in updates {
                     try exec("SAVEPOINT rescore_asset")
@@ -540,22 +553,28 @@ final class VaultDatabase: @unchecked Sendable {
                             // entities and score are already correct.
                             try exec("ROLLBACK TO rescore_asset")
                             try exec("RELEASE rescore_asset")
+                            result.skipped += 1
                             continue
                         }
                         try replaceEntities(
                             assetID: update.input.assetID, entities: update.entities
                         )
                         try exec("RELEASE rescore_asset")
-                        applied += 1
+                        result.applied += 1
                     } catch {
-                        let isConstraint = sqlite3_errcode(handle) == SQLITE_CONSTRAINT
+                        // Statement cleanup between the failure and this catch
+                        // resets the connection error code, so classify from the
+                        // code the throw captured (low byte = primary code).
+                        let code = (error as? DatabaseError)?.code ?? sqlite3_errcode(handle)
+                        let isConstraint = (code & 0xFF) == SQLITE_CONSTRAINT
                         try? exec("ROLLBACK TO rescore_asset")
                         try? exec("RELEASE rescore_asset")
                         guard isConstraint else { throw error }
+                        result.failedIDs.append(update.input.assetID)
                     }
                 }
                 try exec("COMMIT")
-                return applied
+                return result
             } catch {
                 try? exec("ROLLBACK")
                 throw error
@@ -1578,7 +1597,7 @@ final class VaultDatabase: @unchecked Sendable {
         guard sqlite3_exec(handle, sql, nil, nil, &errorMessage) == SQLITE_OK else {
             let message = errorMessage.map { String(cString: $0) } ?? "SQLite error"
             sqlite3_free(errorMessage)
-            throw DatabaseError(message: message)
+            throw DatabaseError(message: message, code: sqlite3_errcode(handle))
         }
     }
 
@@ -1653,7 +1672,10 @@ final class VaultDatabase: @unchecked Sendable {
     }
 
     private func lastError() -> DatabaseError {
-        DatabaseError(message: String(cString: sqlite3_errmsg(handle)))
+        DatabaseError(
+            message: String(cString: sqlite3_errmsg(handle)),
+            code: sqlite3_errcode(handle)
+        )
     }
 
     static func normalize(_ text: String) -> String {

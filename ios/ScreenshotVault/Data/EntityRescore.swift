@@ -27,6 +27,20 @@ struct RescoreUpdate {
     let reason: String?
 }
 
+/// Per-asset outcomes of one re-derivation write transaction. Asset ids stay
+/// inside the vault and the caller that retries them; they are never printed,
+/// logged, or shown.
+struct RescoreApplyResult: Equatable {
+    /// Assets whose entities and score were written.
+    var applied = 0
+    /// Assets dropped by the `state`/`ocr_at` guard because a concurrent
+    /// re-index already wrote fresh data.
+    var skipped = 0
+    /// Assets rolled back alone on a constraint failure. The caller retries
+    /// these in a bounded sweep instead of leaving them behind the cursor.
+    var failedIDs: [String] = []
+}
+
 /// One-time v2 re-derivation of stored entities and usefulness scores.
 ///
 /// The Phase 2 Stage A extractor stored times of day as dates and bare digit
@@ -39,52 +53,208 @@ struct RescoreUpdate {
 /// Pure with respect to the outside world: it reads only `ocr_line` rows in the
 /// vault, never an image, the network, or the clock (the score has no clock
 /// input). Values never leave the device and never reach a log. Batches are
-/// small so search and scanning keep the database queue, and a kill mid-pass is
-/// safe: the cursor in `meta` resumes on the next launch and every write is
+/// small so search and scanning keep the database queue, writes pause while the
+/// volume is nearly full, and a kill mid-pass is safe: the cursor and the
+/// bounded retry list in `meta` resume on the next launch and every write is
 /// guarded, so re-running a batch is a no-op. No screenshot is deleted or
 /// changed by a score; the band is only a queue position.
 enum EntityRescore {
-    /// Set once every indexed asset has been re-derived.
+    /// Set once every indexed asset has been re-derived and every bounded
+    /// retry has been settled.
     static let doneKey = "entities_rescored_v2"
     /// Last asset id written, so a killed pass resumes instead of restarting.
     static let cursorKey = "entities_rescored_v2_cursor"
+    /// Constraint-failed assets wait here (id → failed write attempts) until a
+    /// sweep retries them. Local ids only; never shown, logged, or reported.
+    static let retryKey = "entities_rescored_v2_retry"
     /// Assets per write transaction. Well under the 200-asset ceiling.
     static let batchLimit = 50
+    /// A constraint-failed asset gets at most this many write attempts; the
+    /// sweep then drops it and counts it failed for the pass.
+    static let maxAttempts = 3
 
     struct BatchResult: Equatable {
+        /// Indexed assets the forward selection considered this batch.
         var selected = 0
         var applied = 0
-        /// True when no candidate remains and the done marker is recorded.
+        /// Assets left alone because a re-index already healed them.
+        var skipped = 0
+        /// Assets that used up `maxAttempts` without a successful write.
+        var failed = 0
+        /// Retry-sweep write attempts made this batch.
+        var retries = 0
+        /// True when no candidate or retry remains and the done marker is set.
         var finished = false
+    }
+
+    /// Aggregate outcome of one `runAll` pass. Integers only: no asset ids, no
+    /// entity values, no per-asset data.
+    struct Stats: Equatable {
+        var considered = 0
+        var applied = 0
+        var skipped = 0
+        var failed = 0
+        var retries = 0
+
+        mutating func add(_ batch: BatchResult) {
+            considered += batch.selected
+            applied += batch.applied
+            skipped += batch.skipped
+            failed += batch.failed
+            retries += batch.retries
+        }
     }
 
     /// One batch: pick up to `limit` indexed assets, rebuild entities and the
     /// usefulness score from their stored lines, and write both in one
-    /// transaction. Records the done marker when the selection is empty.
+    /// transaction. Records the done marker once the forward selection drains
+    /// and the bounded retry sweep is settled. Constraint-failed assets are
+    /// remembered in `retryKey` and swept once the selection drains, so the
+    /// cursor never hides one permanently.
     static func runBatch(
         database: VaultDatabase,
         limit: Int = EntityRescore.batchLimit
     ) throws -> BatchResult {
-        let ids = try database.entityRescoreCandidates(limit: limit)
-        guard !ids.isEmpty else {
-            try database.setMetaValue(doneKey, "1")
-            return BatchResult(selected: 0, applied: 0, finished: true)
-        }
+        try advance(database: database, limit: limit, prepare: rescore)
+    }
 
+    /// The batch driver with an injectable update builder. Production always
+    /// goes through `runBatch` (identity `rescore`); the harness uses the seam
+    /// to force a constraint and prove the retry bookkeeping.
+    static func advance(
+        database: VaultDatabase,
+        limit: Int = EntityRescore.batchLimit,
+        prepare: (RescoreInput) -> RescoreUpdate
+    ) throws -> BatchResult {
+        let ids = try database.entityRescoreCandidates(limit: limit)
+        if !ids.isEmpty {
+            return try forward(database: database, ids: ids, prepare: prepare)
+        }
+        return try sweep(database: database, prepare: prepare)
+    }
+
+    /// Forward selection: every selected id moves the cursor past itself. The
+    /// state-guard skips are healed by the concurrent re-index; constraint
+    /// failures are not, so they go to the retry list.
+    private static func forward(
+        database: VaultDatabase,
+        ids: [String],
+        prepare: (RescoreInput) -> RescoreUpdate
+    ) throws -> BatchResult {
         var updates: [RescoreUpdate] = []
         updates.reserveCapacity(ids.count)
+        var skipped = 0
         for id in ids {
             // Nil when the asset left `indexed` between selection and read; its
-            // next index writes correct data, so it is skipped silently here.
-            guard let input = try database.rescoreInput(assetID: id) else { continue }
-            updates.append(rescore(input))
+            // next index writes correct data, so it is skipped as healed.
+            guard let input = try database.rescoreInput(assetID: id) else {
+                skipped += 1
+                continue
+            }
+            updates.append(prepare(input))
         }
 
-        let applied = try database.applyRescore(updates)
+        let result = try database.applyRescore(updates)
         if let last = ids.last {
             try database.setMetaValue(cursorKey, last)
         }
-        return BatchResult(selected: ids.count, applied: applied, finished: false)
+        var retry = try loadRetry(database)
+        for id in result.failedIDs {
+            retry[id] = (retry[id] ?? 0) + 1
+        }
+        try saveRetry(database, retry)
+        return BatchResult(
+            selected: ids.count,
+            applied: result.applied,
+            skipped: skipped + result.skipped,
+            failed: 0,
+            retries: 0,
+            finished: false
+        )
+    }
+
+    /// Retry sweep: one bounded attempt per remembered id. Success (or a guard
+    /// drop after a fresh re-index) removes the id; repeated constraint
+    /// failures count up to `maxAttempts`, then the id is dropped and counted
+    /// failed. The done marker is written only once the retry list is empty,
+    /// so a kill mid-sweep resumes with the leftover ids.
+    private static func sweep(
+        database: VaultDatabase,
+        prepare: (RescoreInput) -> RescoreUpdate
+    ) throws -> BatchResult {
+        var retry = try loadRetry(database)
+        guard !retry.isEmpty else {
+            try database.setMetaValue(doneKey, "1")
+            return BatchResult(finished: true)
+        }
+
+        var attempted: [String] = []
+        var updates: [RescoreUpdate] = []
+        var skipped = 0
+        for id in retry.keys.sorted() {
+            guard let input = try database.rescoreInput(assetID: id) else {
+                // Re-indexed or retried since the failure; healed elsewhere.
+                retry[id] = nil
+                skipped += 1
+                continue
+            }
+            attempted.append(id)
+            updates.append(prepare(input))
+        }
+
+        let result = try database.applyRescore(updates)
+        skipped += result.skipped
+        let failedIDs = Set(result.failedIDs)
+        var failed = 0
+        for id in attempted {
+            if failedIDs.contains(id) {
+                let attempts = (retry[id] ?? 0) + 1
+                if attempts >= maxAttempts {
+                    retry[id] = nil
+                    failed += 1
+                } else {
+                    retry[id] = attempts
+                }
+            } else {
+                // Applied, or guard-dropped after a fresh re-index.
+                retry[id] = nil
+            }
+        }
+
+        try saveRetry(database, retry)
+        let finished = retry.isEmpty
+        if finished {
+            try database.setMetaValue(doneKey, "1")
+        }
+        return BatchResult(
+            selected: 0,
+            applied: result.applied,
+            skipped: skipped,
+            failed: failed,
+            retries: attempted.count,
+            finished: finished
+        )
+    }
+
+    /// The retry list is internal JSON; a malformed value is an error rather
+    /// than a silent skip so a broken pass cannot mark itself done.
+    private static func loadRetry(_ database: VaultDatabase) throws -> [String: Int] {
+        guard let raw = try database.metaValue(retryKey) else { return [:] }
+        guard let data = raw.data(using: .utf8),
+              let decoded = try? JSONDecoder().decode([String: Int].self, from: data) else {
+            throw DatabaseError(message: "The re-derivation retry list is unreadable.")
+        }
+        return decoded
+    }
+
+    private static func saveRetry(_ database: VaultDatabase, _ retry: [String: Int]) throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        guard let data = try? encoder.encode(retry),
+              let raw = String(data: data, encoding: .utf8) else {
+            throw DatabaseError(message: "The re-derivation retry list could not be stored.")
+        }
+        try database.setMetaValue(retryKey, raw)
     }
 
     /// Rebuilds entities and the score for one stored asset. The pairing is the
@@ -108,30 +278,44 @@ enum EntityRescore {
     }
 
     /// Runs batches until the pass is recorded. Pauses between batches while
-    /// `shouldPause` is true (a scan owns the database queue) and stops on
-    /// cancellation with the cursor left for the next launch. Returns the number
-    /// of assets rescored in this run. Any database error ends the run quietly;
-    /// the next launch resumes from the cursor.
+    /// `shouldPause` is true (a scan owns the database queue) and while
+    /// `isDiskTight` is true (C-REDERIVE-5: never write into a nearly full
+    /// volume; resume when space recovers instead of aborting), and stops on
+    /// cancellation with the cursor and retry list left for the next launch.
+    /// `onProgress` receives aggregate-only counts after every batch. A
+    /// database error ends this run but is counted in `failed`; the next launch
+    /// resumes from the stored cursor. Nothing per-asset is ever logged.
     static func runAll(
         database: VaultDatabase,
-        shouldPause: @escaping @Sendable () async -> Bool = { false }
-    ) async -> Int {
-        var total = 0
+        shouldPause: @escaping @Sendable () async -> Bool = { false },
+        isDiskTight: @escaping @Sendable () async -> Bool = { false },
+        onProgress: @escaping @Sendable (Stats) -> Void = { _ in }
+    ) async -> Stats {
+        var stats = Stats()
         while !Task.isCancelled {
             while await shouldPause() {
-                if Task.isCancelled { return total }
+                if Task.isCancelled { return stats }
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+            }
+            while await isDiskTight() {
+                if Task.isCancelled { return stats }
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
             }
             let batch: BatchResult
             do {
                 batch = try runBatch(database: database)
             } catch {
-                return total
+                // Count the failed batch (aggregate only) and let the stored
+                // cursor resume on the next launch. No error text is logged.
+                stats.failed += 1
+                onProgress(stats)
+                return stats
             }
-            total += batch.applied
-            if batch.finished { return total }
+            stats.add(batch)
+            onProgress(stats)
+            if batch.finished { return stats }
             await Task.yield()
         }
-        return total
+        return stats
     }
 }

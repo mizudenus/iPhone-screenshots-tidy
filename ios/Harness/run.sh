@@ -3,7 +3,8 @@
 # (no PhotoKit, Vision, or SwiftUI) and asserts schema, correction persistence,
 # per-app precedence, card snapshots, review ordering, card CRUD, usefulness parity
 # with the Python reference, the X0 Markdown/JSON export formatter, the corrected
-# date/phone validators, and the v2 entity/score re-derivation.
+# date/phone validators, and the v2 entity/score re-derivation including the
+# bounded constraint retry and its attempt cap.
 # Synthetic fixtures only; output is aggregate pass/fail plus closed-vocabulary
 # reason names and scores. No card value is printed; export checks inspect keys,
 # sizes, escaping, and parsed structure (C-EXPORT-7).
