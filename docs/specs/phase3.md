@@ -1,16 +1,15 @@
 # Phase 3 scoping — multi-card export and local semantic search
 
-Owner: Nova · Status: accepted for Phase 3 wave 1 (X1); semantic search still draft pending Sentinel · Date: 2026-12-13
+Owner: Nova · Status: X1 approved with conditions C-EXPORT-17…20; semantic search approved in scope with C-SEM-6…10 pending the offline proof · Date: 2026-12-13
 Scope: two Phase 3 workstreams only. Deletion, sync, and organizing have their own specs.
 
 ## 1. Purpose and evidence base
 
-Phase 2 is signed at `f710a6c`: Sentinel APPROVED, Vera PASS. Aggregate device evidence:
-14,979/14,979 screenshots indexed, 0 failed, 547,855 OCR lines, post-scan search p95 4.8 ms;
-the forced-failure retry recovered 3 injected failures with the index intact. Phase 1 safety
-and Phase 2 egress rules are the baseline. Phase 3 asks: can multi-card export stay one
-user-initiated action, and can on-device meaning search help at 14,979 screenshots without
-regressing exact search, latency, or privacy? This draft proposes contracts, not shipped code.
+Phase 2 is signed at `f710a6c` (Sentinel APPROVED, Vera PASS): 14,979/14,979 indexed, 0 failed,
+547,855 OCR lines, post-scan p95 4.8 ms; forced-failure retry recovered 3 injected failures with
+the index intact. Phase 1 safety and Phase 2 egress rules are the baseline. Phase 3 asks: can
+multi-card export stay one user-initiated action, and can on-device meaning search help at 14,979
+screenshots without regressing exact search, latency, or privacy? This draft proposes contracts.
 
 ## 2. Non-goals
 
@@ -60,11 +59,15 @@ regressing exact search, latency, or privacy? This draft proposes contracts, not
   backup-excluded, deleted on completion, cancel, error, and launch; no stale
   `screenshot-vault-card-*` files.
 
-### 3.5 Required C-EXPORT extension (Sentinel review, not approved here)
+### 3.5 C-EXPORT extension (Sentinel: 10…16 accepted; 17…20 conditions)
 
 Amend C-EXPORT-1: "One card, one file, one item" applies to single-card export. Batch mode is
 governed by C-EXPORT-10…16 and still permits exactly one share action per batch. C-EXPORT-4
 (allowlist) and -5 (no egress) remain in force per file; -6 and -7 need batch wording (15–16).
+C-EXPORT-10…16 are accepted as written; 17…20 are added by title only (canonical text in
+`reports/governance/phase3-scope-review-2026-12-13.md`): **17** Preflight, cap, and serializer
+reuse; **18** Batch temp set integrity and content-free names; **19** Batch lifecycle and egress;
+**20** Batch evidence.
 
 - **C-EXPORT-10 — Batch scope and cap.** 1–50 cards selected explicitly; no select-all,
   export-all, background, or timed export; Share disabled when empty or a card is empty.
@@ -121,9 +124,8 @@ Asset-level vector, one per screenshot, N = 14,979. Size = N × dimension × byt
 | 512 (assumed English) | 30.7 MB | 15.3 MB | 7.7 MB |
 | 300 | 18.0 MB | 9.0 MB | 4.5 MB |
 
-Decision (accepted): Float16 asset-level, **≤ 20 MB** including metadata; Int8 fallback if the
-measured dimension exceeds it. The table is a projection until Echo measures. Chunk-level
-embeddings (2–3×) are deferred and need a new budget.
+Decision (accepted): Float16 asset-level, **≤ 20 MB** incl. metadata; Int8 fallback if measured
+dimension exceeds it. Table is a projection until Echo measures; chunk-level (2–3×) needs a new budget.
 
 ### 4.4 Index lifecycle
 
@@ -148,11 +150,10 @@ on this iPhone.** When FTS finds nothing but related results exist, S4 becomes *
 matches** above that section. A partial index adds **Covers N of M screenshots.** Toggle off
 means Phase 2 behavior exactly.
 
-### 4.6 Privacy and governance questions for Sentinel
+### 4.6 Privacy and governance (Sentinel)
 
-- **C-SEM-1 — OS model only.** Vectors are derived from OCR text, so treat them as sensitive
-  derived data. NLEmbedding/NLContextualEmbedding as shipped with iOS; no downloaded weights,
-  network call, third-party model, or SDK.
+- **C-SEM-1 — OS model only.** Vectors derive from OCR text: sensitive derived data. OS-shipped
+  NLEmbedding/NLContextualEmbedding only; no weights, network, third-party model, or SDK.
 - **C-SEM-2 — No egress, no evidence.** Vectors are never exported, logged, printed, or
   included in reports or gate JSON; evidence is aggregate counts only.
 - **C-SEM-3 — Parity with the vault.** Same file protection and backup exclusion as the vault;
@@ -160,9 +161,9 @@ means Phase 2 behavior exactly.
 - **C-SEM-4 — Ranking only.** Never delete, hide, triage, or capture; never displace an exact hit.
 - **C-SEM-5 — Fallback honesty.** Unsupported languages show no section; no cross-language embedding.
 
-Questions: does loading an OS language model count as a network surface to verify? Should
-vectors be excluded from iCloud backup explicitly, as the vault is? Is Int8 quantization of
-derived text acceptable? Sentinel answers before code.
+C-SEM-1…5 are accepted as written; 6…10 are added by title only (the review is canonical):
+**6** Network-surface proof before integration; **7** Vector storage parity and lifecycle; **8**
+Query and vector confidentiality; **9** Quantization acceptance; **10** Ranking and scope guard.
 
 ### 4.7 Acceptance criteria (QA-testable)
 
@@ -177,17 +178,16 @@ derived text acceptable? Sentinel answers before code.
 
 ## 5. Not in scope
 
-- CloudKit/sync, accounts, any network call, analytics, crash reporting, third-party SDK.
+- CloudKit/sync, accounts, any network call, analytics, crash reporting, third-party SDK; zip
+  archives, mixed-format export, PDF/print, destination memory, export history; no tags,
+  collections, duplicate grouping, or card-text search (separate Phase 3 draft).
 - Automatic deletion, cleanup, batch deletion, or any trash affordance — never in this product;
   also no image/thumbnail embedding, CLIP, visual search, or OCR re-runs for semantics.
-- Zip archives, mixed-format export, PDF/print, destination memory, export history; and no
-  tags, collections, duplicate grouping, or card-text search (separate Phase 3 draft).
 
 ## 6. Open questions for Atlas and Sentinel
 
-1. **Sentinel:** does one share action carrying N URLs satisfy "no transfer the user did not
-   explicitly start"? We argue yes; C-EXPORT-10…16 make it explicit. Confirm vector backup
-   exclusion, delete-on-toggle-off, and whether loading an OS model needs a network check.
+1. **Sentinel (answered):** one share action with N URLs is accepted under C-EXPORT-10…20; model
+   loading is a network surface to prove offline (C-SEM-6). Full text in the review.
 2. **Atlas (decided 2026-12-13):** 50-card cap; Cards screen in the Library toolbar, not a
    fifth tab; Related results default off; N files over zip; Float16 asset-level ≤ 20 MB with
    Int8 fallback. Numbers remain projections until Echo measures.
