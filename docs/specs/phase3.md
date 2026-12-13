@@ -129,8 +129,9 @@ path, or evidence; those keep every line exactly as OCR produced it.
    characters.
 7. **R7** — if nothing survives: no vector, no semantic hit.
 
-Known false drops recorded for R4 — a line that is only a clock, or only `83%` — are status-bar
-chrome already matched by R2, so they cost no content; both cases stay in the filter self-test.
+The filter's known false drops are R2 chrome, not R4: a line that is only a clock, or only
+`83%`, carries content but matches the status-bar pattern and is dropped; both cases stay in the
+filter self-test.
 No stemming, lowercasing, or language detection: extra normalization is not reproducible across
 model revisions.
 
