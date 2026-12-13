@@ -1049,25 +1049,73 @@ final class VaultDatabase: @unchecked Sendable {
 
     /// Cards captured from one screenshot, newest first.
     func cards(assetID: String) throws -> [CaptureCard] {
-        try queue.sync {
-            let statement = try prepare(
-                """
-                SELECT id, asset_id, kind, title, body, fields_json, source_date,
-                  created_at, updated_at, source_app_label, source_app_band,
-                  source_app_corrected, source_app_scope
-                FROM card
-                WHERE asset_id = ?
-                ORDER BY created_at DESC, rowid DESC
-                """
-            )
-            defer { sqlite3_finalize(statement) }
-            bind(statement, 1, assetID)
-            var cards: [CaptureCard] = []
-            while sqlite3_step(statement) == SQLITE_ROW {
-                cards.append(try captureCard(from: statement))
-            }
-            return cards
+        try queue.sync { try cardsLocked(assetID: assetID) }
+    }
+
+    /// The same read as `cards(assetID:)`, on the open connection, so callers
+    /// already inside `queue.sync` (the candidate query) never re-enter it.
+    private func cardsLocked(assetID: String) throws -> [CaptureCard] {
+        let statement = try prepare(
+            """
+            SELECT id, asset_id, kind, title, body, fields_json, source_date,
+              created_at, updated_at, source_app_label, source_app_band,
+              source_app_corrected, source_app_scope
+            FROM card
+            WHERE asset_id = ?
+            ORDER BY created_at DESC, rowid DESC
+            """
+        )
+        defer { sqlite3_finalize(statement) }
+        bind(statement, 1, assetID)
+        var cards: [CaptureCard] = []
+        while sqlite3_step(statement) == SQLITE_ROW {
+            cards.append(try captureCard(from: statement))
         }
+        return cards
+    }
+
+    /// Cleanup's per-screenshot card read: only cards that decode (C4-9).
+    ///
+    /// A card row that cannot be decoded — an unknown kind, an unreadable
+    /// timestamp, or a malformed `fields_json` — is skipped here instead of
+    /// throwing. One damaged row must never abort the whole candidate read: it
+    /// carries no reviewable content, so skipping it can only leave the
+    /// screenshot judged on its OCR lines, never make it eligible through card
+    /// content. The strict `cards(assetID:)` read keeps failing loudly for the
+    /// card screens, where a damaged row is a visible error, not a list outage.
+    func readableCards(assetID: String) throws -> [CaptureCard] {
+        try queue.sync { try readableCardsLocked(assetID: assetID) }
+    }
+
+    /// The same read as `readableCards(assetID:)`, on the open connection, so
+    /// callers already inside `queue.sync` (the candidate query) never re-enter
+    /// it. Only a statement failure throws; a decode failure skips one row.
+    private func readableCardsLocked(assetID: String) throws -> [CaptureCard] {
+        let statement = try prepare(
+            """
+            SELECT id, asset_id, kind, title, body, fields_json, source_date,
+              created_at, updated_at, source_app_label, source_app_band,
+              source_app_corrected, source_app_scope
+            FROM card
+            WHERE asset_id = ?
+            ORDER BY created_at DESC, rowid DESC
+            """
+        )
+        defer { sqlite3_finalize(statement) }
+        bind(statement, 1, assetID)
+        var cards: [CaptureCard] = []
+        while sqlite3_step(statement) == SQLITE_ROW {
+            if let card = try? captureCard(from: statement) { cards.append(card) }
+        }
+        return cards
+    }
+
+    /// How many of one screenshot's readable cards carry saved content, using
+    /// the same decoding and the same rule as the review snapshot (C4-6).
+    /// Damaged rows are dropped before the rule runs (C4-9), so this can never
+    /// count a card the reviewer could not see.
+    private func contentCardCountLocked(assetID: String) throws -> Int {
+        try readableCardsLocked(assetID: assetID).filter(Cleanup.cardHasContent).count
     }
 
     /// Most recently captured cards across the vault.
@@ -1140,6 +1188,175 @@ final class VaultDatabase: @unchecked Sendable {
             createdAt: createdAt,
             updatedAt: updatedAt
         )
+    }
+
+    // MARK: - Cleanup (Phase 4, C-DEL-1/7)
+
+    /// Eligible cleanup candidates for C0. The query narrows to indexed assets
+    /// with no decision or a discard decision; `CleanupEligibility` decides the
+    /// two classes from the counts, so the rules stay testable and identical to
+    /// the harness. Read-only: nothing here deletes or labels anything.
+    ///
+    /// C4-6: SQL only tests that a card row exists; whether that card carries
+    /// content is decided by `Cleanup.cardHasContent` on the decoded row, the
+    /// same call the review snapshot uses. A legacy card whose field object
+    /// holds an empty value, or a whitespace-only body, is therefore never
+    /// counted here and never mismatches the snapshot. No JSON1 dependency.
+    /// C4-9: an undecodable card row is dropped by `contentCardCountLocked`
+    /// instead of failing this read, so one damaged row cannot take the whole
+    /// cleanup list down; a dropped card contributes no content and can never
+    /// make its screenshot eligible.
+    /// Because the content decision happens after decoding, the `limit` is
+    /// applied in Swift to the eligible rows, not in SQL: a limited SQL scan
+    /// could otherwise spend its budget on content-free rows and return short.
+    func cleanupCandidates(limit: Int = Cleanup.candidateLimit) throws -> [CleanupCandidate] {
+        guard limit > 0 else { return [] }
+        return try queue.sync {
+            let statement = try prepare(
+                """
+                SELECT a.id, a.created_at, a.usefulness_score, d.decision,
+                  (SELECT COUNT(*) FROM ocr_line l WHERE l.asset_id = a.id),
+                  (SELECT COUNT(*) FROM card c WHERE c.asset_id = a.id)
+                FROM asset a
+                LEFT JOIN asset_decision d ON d.asset_id = a.id
+                WHERE a.state = 'indexed'
+                  AND (d.decision IS NULL OR d.decision = 'discard')
+                  AND (
+                    (d.decision = 'discard' AND (
+                      EXISTS (SELECT 1 FROM ocr_line l WHERE l.asset_id = a.id)
+                      OR EXISTS (SELECT 1 FROM card c WHERE c.asset_id = a.id)
+                    ))
+                    OR (
+                      d.decision IS NULL
+                      AND a.usefulness_score IS NOT NULL
+                      AND EXISTS (SELECT 1 FROM card c WHERE c.asset_id = a.id)
+                    )
+                  )
+                ORDER BY a.created_at DESC, a.id
+                """
+            )
+            defer { sqlite3_finalize(statement) }
+
+            var candidates: [CleanupCandidate] = []
+            while sqlite3_step(statement) == SQLITE_ROW {
+                let decision = optionalText(statement, 3)
+                    .flatMap { ReviewDecision(rawValue: $0) }
+                let assetID = text(statement, 0)
+                let cardRowCount = Int(sqlite3_column_int(statement, 5))
+                let input = CleanupEligibility.Input(
+                    indexed: true,
+                    decision: decision,
+                    lineCount: Int(sqlite3_column_int(statement, 4)),
+                    nonEmptyCardCount: cardRowCount > 0
+                        ? try contentCardCountLocked(assetID: assetID)
+                        : 0,
+                    score: optionalDouble(statement, 2)
+                )
+                let reasons = CleanupEligibility.reasons(input)
+                guard !reasons.isEmpty else { continue }
+
+                let snippet = input.lineCount > 0
+                    ? try cleanupSnippetLocked(assetID: assetID)
+                    : nil
+                candidates.append(
+                    CleanupCandidate(
+                        assetID: assetID,
+                        createdAt: date(statement, 1),
+                        score: input.score,
+                        decision: decision,
+                        lineCount: input.lineCount,
+                        cardCount: input.nonEmptyCardCount,
+                        reasons: reasons,
+                        snippet: snippet
+                    )
+                )
+            }
+            return Array(candidates.prefix(limit))
+        }
+    }
+
+    private func cleanupSnippetLocked(assetID: String, limit: Int = 2) throws -> String? {
+        let statement = try prepare(
+            """
+            SELECT text FROM ocr_line
+            WHERE asset_id = ?
+            ORDER BY line_index
+            LIMIT ?
+            """
+        )
+        defer { sqlite3_finalize(statement) }
+        bind(statement, 1, assetID)
+        sqlite3_bind_int64(statement, 2, Int64(limit))
+        var lines: [String] = []
+        while sqlite3_step(statement) == SQLITE_ROW {
+            let line = text(statement, 0)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !line.isEmpty { lines.append(line) }
+        }
+        guard !lines.isEmpty else { return nil }
+        return lines.joined(separator: " ")
+    }
+
+    /// Removes only these screenshots' own rows: their `search_fts` and
+    /// `search_trigram` rows, then the `asset` row (cascading `ocr_line`,
+    /// `asset_entity`, and `asset_decision`). Cards and every other vault row
+    /// are untouched; a dangling `card.asset_id` is expected (C-DEL-7).
+    ///
+    /// One savepoint per asset so one failure cannot hide behind the rest; a
+    /// non-throwing result lets the caller keep the pending-batch marker and
+    /// offer an index-only retry.
+    func removeDeletedAssets(_ assetIDs: [String]) -> CleanupRowRemoval {
+        guard !assetIDs.isEmpty else { return CleanupRowRemoval() }
+        var result = CleanupRowRemoval()
+        queue.sync {
+            do {
+                try exec("BEGIN IMMEDIATE")
+            } catch {
+                result.failedIDs = assetIDs
+                return
+            }
+
+            for assetID in assetIDs {
+                do {
+                    try exec("SAVEPOINT cleanup_asset")
+                    for table in ["search_fts", "search_trigram"] {
+                        let statement = try prepare(
+                            "DELETE FROM \(table) WHERE asset_id = ?"
+                        )
+                        bind(statement, 1, assetID)
+                        guard sqlite3_step(statement) == SQLITE_DONE else {
+                            sqlite3_finalize(statement)
+                            throw lastError()
+                        }
+                        sqlite3_finalize(statement)
+                    }
+
+                    let statement = try prepare("DELETE FROM asset WHERE id = ?")
+                    bind(statement, 1, assetID)
+                    guard sqlite3_step(statement) == SQLITE_DONE else {
+                        sqlite3_finalize(statement)
+                        throw lastError()
+                    }
+                    let changed = sqlite3_changes(handle)
+                    sqlite3_finalize(statement)
+                    try exec("RELEASE cleanup_asset")
+                    if changed > 0 { result.removed += 1 }
+                } catch {
+                    try? exec("ROLLBACK TO cleanup_asset")
+                    try? exec("RELEASE cleanup_asset")
+                    result.failedIDs.append(assetID)
+                }
+            }
+
+            do {
+                try exec("COMMIT")
+            } catch {
+                try? exec("ROLLBACK")
+                result.removed = 0
+                result.failedIDs = assetIDs
+            }
+        }
+        return result
     }
 
     // MARK: - Reading

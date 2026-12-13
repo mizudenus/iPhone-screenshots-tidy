@@ -39,8 +39,9 @@ struct OriginalResourceError: Error, LocalizedError {
 final class PhotoLibrary {
     static let imageManager = PHCachingImageManager()
 
-    // PhotoKit's only read-capable level is .readWrite; the app never calls
-    // performChanges and declares no add-usage string, so it cannot modify the library.
+    // PhotoKit's only read-capable level is .readWrite. The app declares no
+    // add-usage string; its single library mutation is the reviewed
+    // `deleteAssets` batch in CleanupPhotoLibrary.swift (Phase 4, C-DEL-1/5).
     static func requestAuthorization() async -> PHAuthorizationStatus {
         await withCheckedContinuation { continuation in
             PHPhotoLibrary.requestAuthorization(for: .readWrite) { status in

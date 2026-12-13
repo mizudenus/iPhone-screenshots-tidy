@@ -112,6 +112,7 @@ struct ReviewView: View {
                         footer
                     }
                 }
+                cleanupSection
             }
             .listStyle(.plain)
             .accessibilityIdentifier("review.list")
@@ -239,6 +240,21 @@ struct ReviewView: View {
         .foregroundStyle(.secondary)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("review.footer")
+    }
+
+    /// Phase 4 entry (spec §3.1): the Cleanup flow lives in the Review footer
+    /// area, not in a tab and not in the Library toolbar. It only pushes C0;
+    /// nothing is deleted from this screen.
+    private var cleanupSection: some View {
+        Section {
+            NavigationLink {
+                CleanupView()
+            } label: {
+                Label("Cleanup", systemImage: "trash")
+                    .frame(minHeight: 44)
+            }
+            .accessibilityIdentifier("review.cleanup")
+        }
     }
 
     private var emptyQueueSection: some View {

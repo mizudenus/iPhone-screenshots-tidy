@@ -11,6 +11,10 @@ struct RootView: View {
     /// `-cards-select-preview`, `-cards-single-export-preview`,
     /// `-batch-export-preview`, `-cards-cap-preview`).
     @State private var previewCards = false
+    /// UI-evidence helper for the Phase 4 cleanup screens
+    /// (`-cleanup-preview` and its per-state variants). Synthetic fixtures
+    /// only: no PhotoKit read, no vault row, no real OCR text.
+    @State private var previewCleanup: CleanupPreview?
     #endif
 
     var body: some View {
@@ -38,6 +42,7 @@ struct RootView: View {
         .task { await runGateIfRequested() }
         .task { await presentExportPreviewIfRequested() }
         .task { await presentCardsPreviewIfRequested() }
+        .task { presentCleanupPreviewIfRequested() }
         .fullScreenCover(item: $previewCard) { item in
             NavigationStack {
                 CardScreenView(cardID: item.id)
@@ -46,6 +51,11 @@ struct RootView: View {
         .fullScreenCover(isPresented: $previewCards) {
             NavigationStack {
                 CardsListView()
+            }
+        }
+        .fullScreenCover(item: $previewCleanup) { item in
+            NavigationStack {
+                CleanupView(preview: item)
             }
         }
         #endif
@@ -162,6 +172,32 @@ struct RootView: View {
             )
         }
         previewCards = true
+    }
+
+    /// `simctl launch ... -cleanup-preview|-cleanup-review-preview|
+    /// -cleanup-confirm-preview|-cleanup-progress-preview|-cleanup-result-preview|
+    /// -cleanup-index-failed-preview|-cleanup-empty-preview|-cleanup-error-preview|
+    /// -cleanup-blocked-access-preview|-cleanup-blocked-scan-preview`
+    /// opens the matching cleanup state on synthetic fixtures. No PhotoKit
+    /// read, no vault row, no real OCR or card content, and no deletion.
+    private func presentCleanupPreviewIfRequested() {
+        let arguments = ProcessInfo.processInfo.arguments
+        let routes: [(argument: String, screen: CleanupPreview.Screen)] = [
+            ("-cleanup-preview", .list),
+            ("-cleanup-review-preview", .review),
+            ("-cleanup-confirm-preview", .confirm),
+            ("-cleanup-progress-preview", .progress),
+            ("-cleanup-result-preview", .result),
+            ("-cleanup-index-failed-preview", .indexFailed),
+            ("-cleanup-empty-preview", .empty),
+            ("-cleanup-error-preview", .error),
+            ("-cleanup-blocked-access-preview", .blockedAccess),
+            ("-cleanup-blocked-scan-preview", .blockedScan),
+        ]
+        guard let route = routes.first(where: { arguments.contains($0.argument) }) else {
+            return
+        }
+        previewCleanup = CleanupPreview(screen: route.screen)
     }
     #endif
 
