@@ -282,6 +282,23 @@ A change outside the reviewed diff voids that review and needs a new one. The su
 unchanged: PII rules, destructive-action guards, and the hard constraints below bind every
 commit, and Sentinel may still block at any point for a defect found outside review scope.
 
+### Activation: dormant until triggered (2026-12-14)
+
+The roster is not always-on. Atlas and Iris are the standing loop; everyone else is summoned
+only when their trigger fires and goes dormant again once it is answered.
+
+| Role | Summon when | Dormant otherwise |
+|---|---|---|
+| Nova | any new or changed user-facing screen, flow, or copy; spec/UX questions | yes |
+| Echo | OCR, FTS/search, schema/index, entities, usefulness, or benchmark changes | yes |
+| Vera | every wave gate and any evidence/privacy verification | between waves |
+| Sentinel | wave boundaries only (see the cadence above) | yes |
+
+A routine bug fix, copy edit, test, refactor, or doc change does not summon Nova, Echo, or
+Sentinel unless it falls under a trigger in the tables above. Vera verifies the wave's
+evidence, not every intermediate commit. Summoning a dormant role outside its trigger needs
+the reason stated in the brief. Do not schedule "just in case" reviews or designs.
+
 ## Quality gates
 
 - **iOS:** `swiftc -typecheck` against the iOS SDK on every change; `xcodebuild` and a
