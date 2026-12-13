@@ -215,6 +215,27 @@ Duolingo case), so this app owns its OCR and its own full-text index.
   VoiceOver, Dynamic Type, `.limited` as a real permission state, device C0/frame
   pacing. Device deletion on a synthetic library remains the only device evidence left
   and still needs explicit user approval; no deletion has been run.
+- Phase 4 R2 integrated (2026-12-14): product-owner ask — tags on top as groups, per-chip
+  multi-select/Select All, Cleanup as a selection action instead of a footer entry.
+  Nova folded the rulings into the binding spec (§3.3/§3.4/§3.7, §9). Iris's paged
+  chip-grid Review surface merged `8866bbc` (harness 1203/0, sim 23/23): chips
+  All · Unreviewed · Keep · Needs a look · Not useful with exact counts summing to All,
+  default Unreviewed, zero-content behind its own not-a-chip entry, 200-tile keyset
+  paging, toolbar tag menu, 3-slot select bar (Keep · Select All · **Review N…**), browse
+  tap seeds T1 with that one item; footer Cleanup entry removed. Echo re-pointed the
+  gated C0 benchmark to the real R2 first-page pair and Select-All walk at `aea2085`
+  (merged `d7a923e`; 13/13 oracle, teeth checks). Vera's full C0 gate at `d7a923e` is
+  **PASS** (own first paint p50/p95/p99 48.78/56.60/62.90 ms and Select-All walk 73.92/80.84/87.25 ms; bars
+  250/500). O-1 (tile VoiceOver strings not yet §3.7 wording) fixed at `5881426`
+  (merged `9e6c582`); Vera's delta gate there is **PASS** (harness 1227/0, sim 23/23,
+  939 lines, 23 hits, exactly 20 gate keys, `backupExcluded` true, p95 0.223 ms).
+  Dispositions: O-2 (unreachable `.inCard` filter row, harness-asserted) documented
+  residual; O-3 (non-newest sort Select All fills the rendered/loaded tiles under keyset
+  paging) accepted as the rendered-scope reading of §3.3; O-4 (overlay labels
+  "Screenshot"/"Checked"/"Not checked", §3.7 silent) non-blocking, Nova to confirm.
+  NOT INSPECTABLE: every tap path, real PhotoKit deletion and Recently Deleted,
+  VoiceOver, Dynamic Type, `.limited` as a real state, device C0/frame pacing. The R2
+  device build is installed; the six-fixture tap pass remains with the product owner.
 
 ## Team roster
 

@@ -13,8 +13,8 @@ Owner for measurement: Vera, with Echo for retrieval/benchmark numbers.
 | ID | Requirement | Bar | Status |
 |---|---|---|---|
 | NFR-1.1 | Search latency at 1,000 assets | p95 < 30 ms | **Met** — 6.54 ms p95 over 40,181 lines on device; synthetic 12.7 ms |
-| NFR-1.2 | Cleanup first page + counts on the synthetic 14,979-row vault | p50 ≤ 250 ms, p95 ≤ 500 ms (realistic profile; dense is diagnostic only) | **Met on host** — measured at `6045d3b`: p50 44.9 / p95 46.7 ms (realistic), dense 85.2/87.5; device not measured |
-| NFR-1.3 | No UI-thread blocking on long reads | Vault reads that can touch the whole library run off the main actor or are paged | **Met** — cleanup counts/pages/row removal run detached/off-main; scan off-main; R1 paging gated at `6045d3b` |
+| NFR-1.2 | Cleanup first page + counts on the synthetic 14,979-row vault | p50 ≤ 250 ms, p95 ≤ 500 ms (realistic profile; dense is diagnostic only) | **Met on host** — R2 pair at `d7a923e` (Vera, own run, 40 iters): first paint p50/p95/p99 48.78/56.60/62.90 ms, Select-All walk 73.92/80.84/87.25 ms. Device not measured |
+| NFR-1.3 | No UI-thread blocking on long reads | Vault reads that can touch the whole library run off the main actor or are paged | **Met** — cleanup counts/pages/row removal run detached/off-main; scan off-main; R2 paging (200-tile keyset) gated at `9e6c582` |
 | NFR-1.4 | One heavy run at a time | One simulator gate and one device run at a time (`.locks/`) | Enforced by scripts |
 
 ## NFR-2 — Reliability and data safety

@@ -41,9 +41,10 @@ Last updated: 2026-12-14.
 | F5 export X0/X1 | harness serializers; launch sweep runtime | Harness + sim | File cleanup verifiable; share/tap NOT INSPECTABLE |
 | F6 cleanup C-DEL-1…7 | harness C4/D9–D13; sim static states | Harness + sim | Selection model verifiable; taps NOT INSPECTABLE |
 | F6.8–F6.11 R1 grid/Select All/Keep | harness (model), sim screenshots (static) | Harness | Gated at `6045d3b` (harness 1040, 7 synthetic screens); checkmarks/notices tap-dependent; device p95 unmeasured |
+| F6.12–F6.15 R2 chips/per-chip Select All/**Review N…** | harness (chip order/counts/identifiers, tile VoiceOver, action titles), sim static screens | Harness | Gated at `9e6c582` (harness 1227, sim 23/23, 20 keys); taps/VoiceOver speech/Dynamic Type NOT INSPECTABLE; O-2 residual, O-3 accepted limitation, O-4 wording open |
 | F7 semantic search | none | — | Parked; must prove offline model first |
 | F8 governance/evidence | `gate.json` key check, privacy sweeps in each gate | Gate + audit | Verifiable |
-| NFR-1.2 C0 budget | `benchmarks/cleanup_latency/` | Benchmark | **Met on host at `6045d3b`**: p50 44.9 / p95 46.7 ms realistic; dense diagnostic; device unmeasured |
+| NFR-1.2 C0 budget | `benchmarks/cleanup_latency/` | Benchmark | **Met on host at `d7a923e`**: R2 first paint p50/p95/p99 48.78/56.60/62.90 ms, Select-All walk 73.92/80.84/87.25 ms; device unmeasured |
 | NFR-4 accessibility | `scripts/a11y_shots.sh` + human pass | Sim + human | Dynamic Type truncation verifiable; VoiceOver human |
 | NFR-7 build quality | typecheck + Debug/Release builds + harness | Build | Verifiable |
 

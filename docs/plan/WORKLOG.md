@@ -832,6 +832,42 @@ snapshots — current truth lives in `docs/plan/PLAN.md` and `AGENTS.md`.
   Recently Deleted, VoiceOver, Dynamic Type, `.limited` state, device C0 are
   NOT INSPECTABLE. No device deletion was run.
 
+### 2026-12-14 — Phase 4 R2 (tag groups, selection action) merged and gated
+
+- Product-owner ask: a screenshot's tag stays editable, tags sit on top and group the
+  list, multi-select/Select All work with and without a chip, and Cleanup is an action on
+  the selection instead of a footer entry. Nova folded this into the binding spec
+  (§3.3 grid + chips, §3.4 badge vocabulary, §3.7 identifiers/VoiceOver, §9 R2 row).
+- Iris rebuilt Review as a paged chip-grid (`8866bbc`, harness 1203/0, typecheck 0
+  errors against iPhoneOS 27.2 SDK, sim gate 23/23): chips All · Unreviewed · Keep ·
+  Needs a look · Not useful with exact counts summing to All, default Unreviewed;
+  zero-content reachable only via the "N have no text to review." entry (not a chip,
+  never selectable); 200-tile keyset paging; toolbar tag menu for batch tag changes;
+  3-slot select bar (Keep back-out · Select All · **Review N…**, disabled at 0); footer
+  Cleanup entry removed; browse tap enters select mode and seeds T1 with that one item.
+  `cleanup.filter.*` identifiers replace `review.chip.*`.
+- Echo re-pointed the gated C0 benchmark to the real R2 first-page pair
+  (`reviewSelectionCounts` + `reviewChipPage(.unreviewed, nil, 200)`) and the Select-All
+  walk at `aea2085` (merged `d7a923e`): 13/13 oracle, teeth checks (wrong chip page,
+  cap-room 49) exit 1, safety negatives exit 2.
+- Vera's full gate at `d7a923e` is **PASS**: own C0 first paint p50/p95/p99 48.78/56.60/62.90 ms and
+  Select-All walk 73.92/80.84/87.25 ms (bars 250/500), sim gate green, guardrails intact.
+- O-1 (tile VoiceOver strings not the §3.7 wording) fixed by Iris at `5881426` (merged
+  `9e6c582`), +24 harness checks. Vera's delta gate at `9e6c582` is **PASS**: harness
+  1227/0, sim 23/23, 939 lines, 23 hits, exactly 20 gate keys, `backupExcluded` true,
+  worst p95 0.223 ms.
+- Dispositions: O-2 (unreachable `.inCard` filter row, harness-asserted) documented
+  residual; O-3 (Select All under a non-newest sort fills the rendered/loaded tiles
+  rather than every matching row) accepted as the rendered-scope reading, keyset paging
+  retained; O-4 (overlay labels "Screenshot"/"Checked"/"Not checked", §3.7 silent)
+  non-blocking, Nova to confirm wording.
+- NOT INSPECTABLE: every tap path, real PhotoKit deletion and Recently Deleted,
+  VoiceOver speech/focus, Dynamic Type runtime, `.limited` as a real permission state,
+  device C0/frame pacing. The R2 device build is installed on the connected iPhone; the
+  six-fixture tap pass (unlock → Review → chips → Select All → Review N… → per-item
+  reviewed → Delete → iOS confirm → Recently Deleted) remains with the product owner.
+  No deletion has been run.
+
 ---
 
 ## Appendix A — Reference implementations from initial research
