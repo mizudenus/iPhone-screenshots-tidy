@@ -128,6 +128,33 @@ final class VaultDatabase: @unchecked Sendable {
         }
     }
 
+    /// Returns the n newest indexed assets to pending. Used only by the
+    /// DEBUG `-mark-pending` evidence hook to re-run a few assets without
+    /// resetting the whole index.
+    @discardableResult
+    func markPendingNewest(limit: Int) throws -> Int {
+        guard limit > 0 else { return 0 }
+        return try queue.sync {
+            let statement = try prepare(
+                """
+                UPDATE asset SET state = 'pending', error = NULL
+                WHERE id IN (
+                  SELECT id FROM asset
+                  WHERE state = 'indexed'
+                  ORDER BY created_at DESC
+                  LIMIT ?
+                )
+                """
+            )
+            defer { sqlite3_finalize(statement) }
+            sqlite3_bind_int64(statement, 1, Int64(limit))
+            guard sqlite3_step(statement) == SQLITE_DONE else {
+                throw DatabaseError(message: "Could not mark assets for retry.")
+            }
+            return Int(sqlite3_changes(handle))
+        }
+    }
+
     func markIndexing(_ assetID: String) throws {
         try queue.sync {
             let statement = try prepare(
