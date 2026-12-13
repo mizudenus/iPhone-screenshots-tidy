@@ -118,7 +118,7 @@ If phone lands above the bar, a digit-length bucket in `calibrate.classify_value
 has no entity dependency; residuals reach the user only through reason copy and band
 placement. Follow-up fix.
 
-Changing the validators makes 14,979 stored rows stale, so the one-time pass must be
+Changing candidate generation makes 14,979 stored rows stale, so the one-time pass must be
 re-armed (done marker in `meta`, bounded retry list, C-REDERIVE-1…6, 512 MB write
 floor). That is a vault mutation on single-instance hardware: give it its own device
 window, not the X1 checks; re-arming is Sentinel-scoped.
