@@ -67,12 +67,12 @@ Aggregate samples from this machine; absolute numbers move with host load.
 
 | Profile | iterations | first call | p50 | p95 | p99 | max | verdict |
 |---|---|---|---|---|---|---|---|
-| `realistic` | 40 | 36.8 ms | 34.5 ms | 39.8 ms | 44.3 ms | 44.3 ms | PASS (gate) |
-| `dense` (diagnostic) | 30 | 239.3 ms | 221.6 ms | 235.1 ms | 239.1 ms | 239.1 ms | PASS (not gated) |
+| `realistic` | 40 | 38.6 ms | 34.0 ms | 37.3 ms | 38.0 ms | 38.0 ms | PASS (gate) |
+| `dense` (diagnostic) | 30 | 227.9 ms | 225.4 ms | 235.1 ms | 281.1 ms | 281.1 ms | PASS (not gated) |
 
-Earlier runs on the same host landed within a few ms per percentile (for example
-`realistic` p95 38.2–39.9 ms and `dense` p95 233.7–285.7 ms), so treat the table as a
-representative run, not a fixed fingerprint.
+Repeat runs on the same host stayed in these bands (`realistic` p95 37.3–39.9 ms,
+`dense` p95 235.1–285.7 ms), so treat the table as a representative run, not a fixed
+fingerprint.
 
 ## Build
 
