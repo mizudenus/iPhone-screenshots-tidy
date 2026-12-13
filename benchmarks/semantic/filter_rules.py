@@ -68,6 +68,7 @@ def select_lines(lines):
             continue
         if is_status_bar(norm):                                 # R2
             continue
+        # R4 is semantic-index only (Sentinel sign-off 2026-12-13): never applied to FTS, OCR storage, deletion, review, or evidence.
         if len(norm) < MIN_NORMALIZED_LENGTH:                    # R4
             continue
         if norm in seen:                                        # R5
@@ -92,6 +93,15 @@ if __name__ == "__main__":
         (("9:41", 0.99), ("83%", 0.98), ("", 0.99), ("Wi-Fi", 0.9)),
         (("Repeat me", 0.9), ("Repeat me", 0.9), ("different", 0.9)),
         (("x" * 600, 0.9), ("y" * 600, 0.9)),
+        # R2 chrome, known false drop: a percentage-only line carries content but
+        # matches the battery/signal pattern, so it is dropped (Sentinel, 2026-12-13).
+        (("83%", 0.98),),
+        # R2 chrome: a clock-only line is status-bar chrome.
+        (("10:30", 0.99),),
+        # R4: one normalized character of non-chrome content is dropped by length.
+        (("q", 0.99),),
+        # R4 boundary: two normalized characters of non-chrome content survive.
+        (("Go", 0.9),),
     ]
     expected = [
         "Duolingo Your daily streak is 12 days Continue",
@@ -99,8 +109,18 @@ if __name__ == "__main__":
         "",
         "Repeat me different",
         "x" * 600,
+        "",
+        "",
+        "",
+        "Go",
     ]
     for (fx, exp) in zip(fixtures, expected):
         got = select_lines(fx)
         assert got == exp, (got[:60], exp[:60])
+    # Rule attribution: the chrome fixtures are dropped by R2 itself, and the
+    # length fixtures are decided by R4 alone (R2 matches neither string).
+    assert is_status_bar(normalize("83%"))
+    assert is_status_bar(normalize("10:30"))
+    assert normalize("q") == "q" and not is_status_bar("q")
+    assert len(normalize("Go")) == 2 and not is_status_bar("Go")
     print("filter self-test OK (%d fixtures)" % len(fixtures))
