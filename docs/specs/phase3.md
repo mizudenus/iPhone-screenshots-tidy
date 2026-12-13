@@ -1,6 +1,6 @@
 # Phase 3 scoping — multi-card export and local semantic search
 
-Owner: Nova · Status: draft for Atlas; Sentinel review required before implementation · Date: 2026-12-13
+Owner: Nova · Status: accepted for Phase 3 wave 1 (X1); semantic search still draft pending Sentinel · Date: 2026-12-13
 Scope: two Phase 3 workstreams only. Deletion, sync, and organizing have their own specs.
 
 ## 1. Purpose and evidence base
@@ -36,7 +36,7 @@ regressing exact search, latency, or privacy? This draft proposes contracts, not
 
 ### 3.2 Format decision — N files, not an archive
 
-- **N files (chosen):** no compression dependency, each file is independently previewable, and
+- **N files (chosen, accepted):** no compression dependency, each file is independently previewable, and
   `UIActivityViewController` already accepts multiple URL items.
 - **Zip (deferred):** one item is destination-friendly but hides contents and adds a codec.
   **Folder bundle (rejected):** directory URLs are unreliable across share destinations.
@@ -63,7 +63,8 @@ regressing exact search, latency, or privacy? This draft proposes contracts, not
 ### 3.5 Required C-EXPORT extension (Sentinel review, not approved here)
 
 Amend C-EXPORT-1: "One card, one file, one item" applies to single-card export. Batch mode is
-governed by C-EXPORT-10…16 and still permits exactly one share action per batch.
+governed by C-EXPORT-10…16 and still permits exactly one share action per batch. C-EXPORT-4
+(allowlist) and -5 (no egress) remain in force per file; -6 and -7 need batch wording (15–16).
 
 - **C-EXPORT-10 — Batch scope and cap.** 1–50 cards selected explicitly; no select-all,
   export-all, background, or timed export; Share disabled when empty or a card is empty.
@@ -120,9 +121,9 @@ Asset-level vector, one per screenshot, N = 14,979. Size = N × dimension × byt
 | 512 (assumed English) | 30.7 MB | 15.3 MB | 7.7 MB |
 | 300 | 18.0 MB | 9.0 MB | 4.5 MB |
 
-Decision: Float16 asset-level, with a hard budget of **≤ 20 MB** including metadata, and Int8
-as the fallback if the measured dimension pushes past it. Chunk-level embeddings (better
-phrase locality) would cost roughly 2–3× and are deferred; adopting them needs a new budget.
+Decision (accepted): Float16 asset-level, **≤ 20 MB** including metadata; Int8 fallback if the
+measured dimension exceeds it. The table is a projection until Echo measures. Chunk-level
+embeddings (2–3×) are deferred and need a new budget.
 
 ### 4.4 Index lifecycle
 
@@ -156,10 +157,8 @@ means Phase 2 behavior exactly.
   included in reports or gate JSON; evidence is aggregate counts only.
 - **C-SEM-3 — Parity with the vault.** Same file protection and backup exclusion as the vault;
   vectors cascade-delete with the asset; toggling off deletes them.
-- **C-SEM-4 — Ranking only.** Semantic scores never delete, hide, triage, or capture, and
-  never displace an exact hit.
-- **C-SEM-5 — Fallback honesty.** Unsupported languages show no section and no silent
-  cross-language embedding.
+- **C-SEM-4 — Ranking only.** Never delete, hide, triage, or capture; never displace an exact hit.
+- **C-SEM-5 — Fallback honesty.** Unsupported languages show no section; no cross-language embedding.
 
 Questions: does loading an OS language model count as a network surface to verify? Should
 vectors be excluded from iCloud backup explicitly, as the vault is? Is Int8 quantization of
@@ -189,8 +188,9 @@ derived text acceptable? Sentinel answers before code.
 1. **Sentinel:** does one share action carrying N URLs satisfy "no transfer the user did not
    explicitly start"? We argue yes; C-EXPORT-10…16 make it explicit. Confirm vector backup
    exclusion, delete-on-toggle-off, and whether loading an OS model needs a network check.
-2. **Atlas:** confirm the 50-card cap, the Cards screen in the Library toolbar, and whether
-   **Related results** defaults off for the pilot (this draft assumes off).
+2. **Atlas (decided 2026-12-13):** 50-card cap; Cards screen in the Library toolbar, not a
+   fifth tab; Related results default off; N files over zip; Float16 asset-level ≤ 20 MB with
+   Int8 fallback. Numbers remain projections until Echo measures.
 3. **Echo:** confirm language coverage and dimension on iOS 18, freeze the content-line filter,
    and own the paraphrase eval set before any threshold is promised.
 4. **Iris:** verify multi-item share behavior across Files and AirDrop on iOS 18.
