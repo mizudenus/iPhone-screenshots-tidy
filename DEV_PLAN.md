@@ -1203,8 +1203,9 @@ locally; it outputs a report without uploading anything.
   unsupported; filter R1–R7 signed off including R4 as a **semantic-only** precision
   filter — amend §4.1 to include R4, add its known chrome false-drops to the self-test,
   never apply R4 to FTS/OCR/deletion/evidence; §4.3 amendment is a precondition (reject
-  row-per-asset, require chunk-256 fixed stride, define the 20 MB budget as per-language
-  or total — en 15.63 + zh 19.47 exceeds a global cap, hard fail/feature-off over budget,
-  Float16 baseline, Int8 only after C-SEM-9); S3-3 stays 11/20 and the threshold is not
-  lowered. Workstream B resumes only under a new scoped brief; otherwise it stays
-  unshipped. Phase 3 delivery is therefore X1 + entity v3.
+  row-per-asset, require chunk-256 fixed stride; Atlas ruled the 20 MB ceiling is a pilot
+  TOTAL, so at most one language index is enabled at a time and en 15.63 + zh 19.47 cannot
+  coexist; hard fail/feature-off over budget, never truncation; Float16 baseline, Int8 only
+  after C-SEM-9); S3-3 stays 11/20 and the threshold is not lowered. Workstream B resumes
+  only under a new scoped brief; otherwise it stays unshipped. Phase 3 delivery is
+  therefore X1 + entity v3.

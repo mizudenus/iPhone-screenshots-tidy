@@ -137,8 +137,9 @@ Duolingo case), so this app owns its OCR and its own full-text index.
   never-networked supported device with a clean iOS load trace; no device probe is
   authorized and ja-JP stays unsupported; filter R1–R7 signed off (including R4) as a
   semantic-only precision filter with §4.1 amended and its chrome false-drops in the
-  self-test; §4.3 must move to chunk-256 fixed stride with a per-language budget before
-  any implementation. B stays parked with no device mutation. Human usefulness labels and
+  self-test; §4.3 must move to chunk-256 fixed stride with the 20 MB budget defined as a
+  pilot total (one language index at a time) before any implementation. B stays parked
+  with no device mutation. Human usefulness labels and
   VoiceOver remain human tasks; thresholds stay frozen until then.
 
 ## Team roster
