@@ -129,7 +129,7 @@ enum ReviewCopy {
     static let headerLine =
         "Sorted by how useful it looks. Nothing is deleted or moved automatically."
     static let footerLine =
-        "Nothing here deletes a screenshot. Cleanup comes later, with your review."
+        "Nothing here deletes a screenshot by itself. Cleanup lets you choose, with review first."
     static let footerPrivacy = "Usefulness is scored on this iPhone. Nothing is uploaded."
     static let labelOnly = "Only a label. Nothing is deleted."
     static let whyTitle = "Why this?"
