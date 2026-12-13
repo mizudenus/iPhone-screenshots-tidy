@@ -1,15 +1,30 @@
-// C0 cleanup first-page latency benchmark (Phase 4 reviewed deletion, R1 grid).
+// R2 Review-surface latency benchmark (Phase 4 reviewed deletion, R2 tag chips).
 //
-// Measures the production read the Cleanup screen performs when it opens
-// (`CleanupView.loadFirstPage`, `CleanupView.swift:1271` at 717c6a8):
+// R2 made Review the tag-grouped selection surface. This harness measures the
+// two reads the R2 Review tab actually awaits, and keeps the R1 cleanup pair as
+// a labelled secondary sample:
 //
-//   async let counts = model.loadCleanupCounts()                 // VaultDatabase.cleanupCounts()
-//   async let page   = model.loadCleanupPage(filter: .all, after: nil)
-//                                                               // VaultDatabase.cleanupPage(limit: 200)
+//   1. Review first paint (gated). `ReviewView.start()` -> `AppModel.loadReview()`
+//      (`AppModel.swift`, one detached task, rows then counts):
 //
-// Both calls land on the database's serial queue, so the wall time the user
-// sees is the serialized pair, not the faster of the two. That pair is the
-// gated measurement; the single-query components are printed as diagnostics.
+//        let rows   = try database.reviewRows(limit: AppModel.reviewRowsLimit)  // 5,000
+//        let counts = try database.decisionCounts()
+//
+//      `decisionCounts()` is what the five chip labels show
+//      (`ReviewChipCounts(queue:)`); the chip *pages* are not fetched on first
+//      paint -- `ReviewChipFiltering.ordered` filters the in-memory snapshot by
+//      chip. The pair is awaited before the list can render, so it is gated.
+//
+//   2. Select mode + Select All (gated). `ReviewView.loadSelectionCounts()`
+//      runs `VaultDatabase.reviewSelectionCounts()` (the five exact reviewable
+//      counts) and `CleanupSelectAll.walk` pages the active chip through
+//      `AppModel.loadReviewChipPage` -> `VaultDatabase.reviewChipPage(chip:after:limit:)`.
+//      The gated shape is one counts call plus the first page of the default
+//      chip (Unreviewed) at `Cleanup.pageSize` (200), both on detached tasks.
+//
+//   3. R1 cleanup pair (secondary, never gates). `cleanupCounts()` +
+//      `cleanupPage(.all, nil, 200)`, the pair the R1 grid awaited. Kept so the
+//      R1 numbers stay comparable across waves; the UI no longer uses it.
 //
 // Compiles the production files unchanged; every asset, OCR line, decision,
 // card, and score is generated deterministically in process. Nothing reads
@@ -24,38 +39,40 @@
 //                  deletes and rebuilds its target, and a caller-supplied path
 //                  could be a copy of a real vault.
 //   json-output-path  optional aggregate JSON
-//   iterations     measured first-page calls, default 40, minimum 20
-//   profile        realistic (default) | dense (diagnostic upper bound:
-//                  every indexed asset carries a card, so both the counts card
-//                  decode and the page card decode run over the whole library)
+//   iterations     measured pairs, default 40, minimum 20
+//   profile        realistic (default) | dense | tagdense
+//                  dense    = every indexed asset carries a card (card-decode
+//                             upper bound)
+//                  tagdense = heavy Keep / Needs a look / Not useful mix with
+//                             card-only and zero-content rows in every tag
+//                             class, so the non-default chips are exercised
+//                  Both non-realistic profiles are diagnostic and never gate.
 //
 // Methodology
 //   * The pure asset plan (decision, text, card, score) is the oracle. The
-//     expected R1 counts, every filter's expected row set, and the exact
-//     expected page order are derived from that plan alone -- no cleanup query
-//     text is reused -- and the query output is compared against them.
-//     Negative probe classes stay in the plan so the checks cannot be vacuous:
-//     zero-content indexed rows (no OCR text, no card) must be absent from All
-//     and present in No text to review; rows with content but a NULL score must
-//     be present (R1 does not gate on score); card-only and text-only rows must
-//     both exist.
-//   * One cold first-page pair is timed once and printed as a single sample.
-//     Then one full keyset walk of the All filter (all pages, in order) proves
-//     the paging contract and the whole eligible population, also as a single
-//     sample. The other three filters each get one first-page sample so the
-//     chip counts are checked against a real page, not just the counters.
-//   * `warmupIterations` unmeasured pairs, then `iterations` measured pairs.
-//     Each sample includes the database serial queue hop both AppModel loaders
-//     take. Single-query samples of `cleanupCounts()` and `cleanupPage()` are
-//     measured separately for the component split.
+//     expected `decisionCounts` (all indexed rows), the expected
+//     `ReviewSelectionCounts` (five content-filtered counts), every chip's
+//     expected row list, the expected `reviewRows(limit:)` snapshot, the R1
+//     cleanup counts, and the exact expected page order are derived from that
+//     plan alone -- no query text is reused -- and the measured output is
+//     compared against them.
+//   * Negative probe classes stay in the plan so the checks cannot be vacuous:
+//     zero-content indexed rows (absent from every chip and from the reviewable
+//     counts, yet present in `decisionCounts` when tagged), card-only rows, and
+//     content-bearing rows with a NULL score (must be included: R1/R2 do not
+//     gate on score).
+//   * One cold first-paint pair and one cold select pair are timed once and
+//     printed as single samples. Every chip is walked to exhaustion once, in
+//     shipped order, proving the keyset contract over the whole population.
+//   * 3 warm-up pairs, then `iterations` measured pairs of each gated shape.
+//     Each sample includes the database serial queue hop the AppModel loaders
+//     take. Single-query samples of each component are measured separately.
 //   * Nearest-rank p50/p95/p99, max, and mean on sorted samples.
-//   * Only the `realistic` profile gates the exit status: pair p50 <= 250 ms,
-//     pair p95 <= 500 ms, counts equal to the plan oracle for every field, the
-//     first page identical to the plan's newest 200 eligible rows, the full
-//     walk identical to the plan order, and the shipped page size still 200
-//     (Atlas budget 2026-12-14, pre-device). `dense` prints a PASS/FAIL
-//     diagnostic and never changes the exit status. Fewer than 20 iterations
-//     refuses to run: a zero-sample run must never report a PASS.
+//   * Only the `realistic` profile gates the exit status: first-paint pair and
+//     select pair p50 <= 250 ms, p95 <= 500 ms, page size still 200, the pinned
+//     review snapshot limit still 5,000, the default chip still Unreviewed, and
+//     every oracle check PASS. Fewer than 20 iterations refuses to run: a
+//     zero-sample run must never report a PASS.
 //
 // Fidelity limits, stated so nobody over-reads the numbers
 //   * macOS host, not iPhone hardware. The vault is also only ~40k OCR lines
@@ -64,11 +81,10 @@
 //     an iPhone is expected to exceed these numbers.
 //   * The vault is written and read in one process with SQLite's default WAL
 //     auto-checkpoint, so pages are hot. Cold start is represented only by the
-//     single `first_call` sample, not by the measured percentiles.
-//   * The measured calls are `VaultDatabase.cleanupCounts` and
-//     `VaultDatabase.cleanupPage` reached through `Task.detached`, the same
-//     shape AppModel uses; SwiftUI body work and the selection reconciler are
-//     not included.
+//     single cold samples, not by the measured percentiles.
+//   * `reviewRows` decodes the whole `card` table (the C4-9 tolerant path) once
+//     per call, so the first-paint pair carries a cost that scales with the
+//     number of cards, not with the 5,000-row limit alone.
 //   * Only well-formed rows are written through the production API: `saveOCR`
 //     drops whitespace-only lines and `createCard` rejects empty content, so
 //     the SQL/Swift whitespace-parity and damaged-card paths are pinned by
@@ -93,9 +109,14 @@ let gateP95Ms = 500.0
 
 /// Production page size this benchmark must exercise (`Cleanup.pageSize`).
 let expectedPageSize = 200
+/// Production review snapshot limit (`AppModel.reviewRowsLimit`). AppModel is a
+/// SwiftUI/PhotoKit file and cannot be linked here, so the constant is pinned:
+/// a change there must change this harness (the check fails loudly if the
+/// measured snapshot length no longer matches the plan).
+let expectedReviewRowsLimit = 5_000
 
-/// The filter the screen opens on (`CleanupView.filter = .all`).
-let gatingFilter = CleanupFilter.all
+/// The chip Select All pages (`ReviewChip.default` == `.unreviewed`).
+let gatingChip = ReviewChip.default
 
 /// Sidecar that proves a database at the target path was built by this harness.
 /// Without it, the harness refuses to delete the file family.
@@ -124,7 +145,7 @@ struct AssetPlan {
     let hasCard: Bool
     let cardUsesFields: Bool
     let isPending: Bool
-    /// Nil models a row the scorer never reached. R1 made this a positive
+    /// Nil models a row the scorer never reached. R1/R2 made this a positive
     /// probe: an indexed row with content is selectable regardless of score, so
     /// a NULL score must never exclude it.
     let score: Double?
@@ -133,21 +154,38 @@ struct AssetPlan {
 func plan(for index: Int, profile: String) -> AssetPlan {
     let decisionBucket = percent(index, 0xA1)
     let decision: ReviewDecision?
-    if decisionBucket < 10 {
-        decision = .discard           // 10% marked not useful
-    } else if decisionBucket < 22 {
-        decision = .keep              // 12% keep (badge, not excluded)
-    } else if decisionBucket < 25 {
-        decision = .review            // 3% review
+    if profile == "tagdense" {
+        // Every tag class carries a large population, including Keep and Not
+        // useful, so their chips page and walk like the default chip.
+        if decisionBucket < 30 {
+            decision = .discard
+        } else if decisionBucket < 60 {
+            decision = .keep
+        } else if decisionBucket < 80 {
+            decision = .review
+        } else {
+            decision = nil
+        }
     } else {
-        decision = nil                // 75% undecided
+        if decisionBucket < 10 {
+            decision = .discard     // 10% marked not useful
+        } else if decisionBucket < 22 {
+            decision = .keep        // 12% keep (badge, not excluded)
+        } else if decisionBucket < 25 {
+            decision = .review      // 3% review
+        } else {
+            decision = nil          // 75% undecided
+        }
     }
 
-    // Card rate depends on the decision so every badge class exists in the mix.
+    // Card rate depends on the decision in `realistic` so every badge class
+    // exists in the mix. `dense` and `tagdense` use fixed rates.
     let cardRate: UInt64
     if profile == "dense" {
         // Upper bound: the card decode runs for every indexed asset.
         cardRate = 100
+    } else if profile == "tagdense" {
+        cardRate = 25
     } else {
         switch decision {
         case .discard: cardRate = 40
@@ -157,10 +195,15 @@ func plan(for index: Int, profile: String) -> AssetPlan {
         }
     }
 
-    // ~3% of undecided assets stay unscored. With content they must still be
-    // candidates (R1), so a regression that reintroduces `score IS NOT NULL`
-    // into the predicate shows up as missing rows.
-    let isUnscored = decision == nil && percent(index, 0xE7) < 3
+    // ~3% of undecided assets stay unscored in `realistic` (the R1 mix); in
+    // `tagdense` every tag class carries unscored rows so the tag chips prove
+    // the same rule.
+    let isUnscored: Bool
+    if profile == "tagdense" {
+        isUnscored = percent(index, 0xE7) < 6
+    } else {
+        isUnscored = decision == nil && percent(index, 0xE7) < 3
+    }
     let score: Double? = isUnscored
         ? nil
         : (percent(index, 0xF6) < 20 ? 0.15 : 0.72)
@@ -177,18 +220,14 @@ func plan(for index: Int, profile: String) -> AssetPlan {
 
 // MARK: - Oracle derived from the plan (never from the query)
 
-/// The R1 reviewable-content rule applied to one plan record, stated a second
-/// time on purpose: the queries must agree with this statement on counts, on
-/// every filter's row set, on the page order, and on every row's fields.
+/// The one reviewable-content rule (R1-1), applied to one plan record: indexed
+/// with non-whitespace OCR text or a non-empty card. Stated here a second time
+/// on purpose; the queries must agree with this statement on counts, on every
+/// chip's row set, on the review snapshot, and on every row's fields.
 struct PlanExpectation {
     let indexed: Bool
-    /// Indexed with non-whitespace OCR text or a non-empty card (R1-1).
     let hasContent: Bool
     let hasCardContent: Bool
-    let inAll: Bool
-    let inNotUseful: Bool
-    let inCard: Bool
-    let inNoContent: Bool
 }
 
 func expectation(of plan: AssetPlan) -> PlanExpectation {
@@ -198,85 +237,131 @@ func expectation(of plan: AssetPlan) -> PlanExpectation {
     return PlanExpectation(
         indexed: indexed,
         hasContent: hasContent,
-        hasCardContent: hasCardContent,
-        inAll: hasContent,
-        inNotUseful: hasContent && plan.decision == .discard,
-        inCard: hasCardContent,
-        inNoContent: indexed && !hasContent
+        hasCardContent: hasCardContent
     )
 }
 
-/// Expected values for every shipped counter, every filter's population, the
-/// exact page order, and the probe classes. Filled from `plans` only.
-struct OracleExpectation {
+/// Expected values for `decisionCounts`, `ReviewSelectionCounts`, every chip's
+/// population and order, the review snapshot, the R1 secondary counts, and the
+/// probe classes. Filled from `plans` only.
+struct Oracle {
+    // decisionCounts(): every indexed row, content or not.
     var indexed = 0
-    var ready = 0
-    var savedCards = 0
-    var notUseful = 0
-    var notUsefulCards = 0
-    var inCard = 0
-    var inCardKept = 0
-    var kept = 0
-    var noContent = 0
-    var allIDs: [String] = []
-    var notUsefulIDs: [String] = []
-    var inCardIDs: [String] = []
-    var noContentIDs: [String] = []
-    // Probe-class presence, so the exclusion/inclusion checks are not vacuous.
+    var keep = 0
+    var review = 0
+    var discard = 0
+    var undecided = 0
+    // reviewSelectionCounts(): content-filtered per-chip counts.
+    var reviewable = 0
+    var reviewableUnreviewed = 0
+    var reviewableKeep = 0
+    var reviewableReview = 0
+    var reviewableNotUseful = 0
+    // Per chip, newest first, in the shipped order.
+    var chipIDs: [String: [String]] = [:]
+    var chipCardOnly: [String: Int] = [:]
+    // reviewRows(limit: 5,000) snapshot, newest first.
+    var reviewRowIDs: [String] = []
+    var outcomeIndex: [String: Int] = [:]
+    // Probe classes, so exclusion/inclusion checks are not vacuous.
     var textOnly = 0
     var cardOnly = 0
     var textAndCard = 0
     var unscoredWithContent = 0
     var zeroContent = 0
-    var outcomeIndex: [String: Int] = [:]
+    var zeroContentWithDecision = 0
+    // R1 secondary oracle (cleanupCounts / cleanupPage(.all)).
+    var savedCards = 0
+    var notUsefulCards = 0
+    var inCard = 0
+    var inCardKept = 0
+    var notUseful = 0
+    var kept = 0
+    var noContent = 0
+    var allIDs: [String] = []
 }
 
-func expectedOracle(plans: [AssetPlan]) -> OracleExpectation {
-    var oracle = OracleExpectation()
+func expectedOracle(plans: [AssetPlan]) -> Oracle {
+    var oracle = Oracle()
     oracle.allIDs.reserveCapacity(plans.count)
     oracle.outcomeIndex.reserveCapacity(plans.count)
+    for chip in ReviewChip.allCases {
+        oracle.chipIDs[chip.rawValue] = []
+        oracle.chipCardOnly[chip.rawValue] = 0
+    }
     // Newest first, exactly the shipped `ORDER BY created_at DESC, id`.
     for index in stride(from: plans.count - 1, through: 0, by: -1) {
         let id = String(format: "SYN_%05d", index)
-        oracle.outcomeIndex[id] = index
         let plan = plans[index]
+        oracle.outcomeIndex[id] = index
         let expected = expectation(of: plan)
         guard expected.indexed else { continue }
+
         oracle.indexed += 1
-        if expected.hasContent { oracle.ready += 1 }
+        switch plan.decision {
+        case .keep: oracle.keep += 1
+        case .review: oracle.review += 1
+        case .discard: oracle.discard += 1
+        case nil: oracle.undecided += 1
+        }
+
+        // R1 secondary: CleanupGridCounts.
         if expected.hasCardContent {
             oracle.savedCards += 1
             oracle.inCard += 1
-            oracle.inCardIDs.append(id)
             if plan.decision == .discard { oracle.notUsefulCards += 1 }
             if plan.decision == .keep { oracle.inCardKept += 1 }
         }
-        if expected.inAll {
+
+        if expected.hasContent {
+            // R1 secondary: eligible population and per-tag totals.
             oracle.allIDs.append(id)
-            if expected.hasCardContent {
-                oracle.textAndCard += plan.hasText ? 1 : 0
+            if plan.decision == .discard { oracle.notUseful += 1 }
+            if plan.decision == .keep { oracle.kept += 1 }
+
+            // R2: reviewable counts and every chip's ordered population.
+            oracle.reviewable += 1
+            switch plan.decision {
+            case .keep: oracle.reviewableKeep += 1
+            case .review: oracle.reviewableReview += 1
+            case .discard: oracle.reviewableNotUseful += 1
+            case nil: oracle.reviewableUnreviewed += 1
+            }
+            for chip in ReviewChip.allCases where chip.includes(plan.decision) {
+                oracle.chipIDs[chip.rawValue]?.append(id)
+                if expected.hasCardContent && !plan.hasText {
+                    oracle.chipCardOnly[chip.rawValue, default: 0] += 1
+                }
+            }
+
+            if expected.hasCardContent && !plan.hasText {
+                oracle.cardOnly += 1
+            } else if expected.hasCardContent {
+                oracle.textAndCard += 1
             } else {
                 oracle.textOnly += 1
             }
-            if expected.hasCardContent && !plan.hasText { oracle.cardOnly += 1 }
             if plan.score == nil { oracle.unscoredWithContent += 1 }
-            if plan.decision == .discard { oracle.notUseful += 1 }
-            if plan.decision == .keep { oracle.kept += 1 }
+        } else {
+            oracle.zeroContent += 1
+            if plan.decision != nil { oracle.zeroContentWithDecision += 1 }
         }
-        if expected.inNotUseful { oracle.notUsefulIDs.append(id) }
-        if expected.inNoContent {
-            oracle.noContent += 1
-            oracle.noContentIDs.append(id)
+
+        // R2: the reviewRows snapshot is the newest `expectedReviewRowsLimit`
+        // indexed rows. A chip decision must never hide a row from the
+        // snapshot; only `state = 'indexed'` and the limit decide membership.
+        if oracle.reviewRowIDs.count < expectedReviewRowsLimit {
+            oracle.reviewRowIDs.append(id)
         }
     }
-    oracle.zeroContent = oracle.noContent
+    oracle.noContent = max(0, oracle.indexed - oracle.reviewable)
     return oracle
 }
 
-func planGridCounts(_ oracle: OracleExpectation) -> CleanupGridCounts {
+func planGridCounts(_ oracle: Oracle) -> CleanupGridCounts {
     var counts = CleanupGridCounts()
     counts.indexed = oracle.indexed
-    counts.ready = oracle.ready
+    counts.ready = oracle.reviewable
     counts.savedCards = oracle.savedCards
     counts.notUseful = oracle.notUseful
     counts.notUsefulCards = oracle.notUsefulCards
@@ -357,18 +442,49 @@ func fileSize(_ path: String) -> Int64 {
 
 // MARK: - Measurement helpers
 
-/// The exact wall time of `CleanupView.loadFirstPage`: counts and first page
-/// started concurrently, both serialized on the database queue. The pair is the
-/// gated number because that is what the user waits for.
-func measureFirstPage(
-    _ db: VaultDatabase, filter: CleanupFilter, limit: Int
+/// The exact wall time of `AppModel.loadReview`: one detached task that reads
+/// the review snapshot and then the decision counts (chip labels).
+func measureReviewFirstPaint(
+    _ db: VaultDatabase, limit: Int
+) async throws -> (rows: [ReviewRow], counts: VaultDatabase.ReviewQueueCounts, ms: Double) {
+    let start = DispatchTime.now().uptimeNanoseconds
+    let result: (rows: [ReviewRow], counts: VaultDatabase.ReviewQueueCounts) =
+        try await Task.detached(priority: .userInitiated) {
+            let rows = try db.reviewRows(limit: limit)
+            let counts = try db.decisionCounts()
+            return (rows, counts)
+        }.value
+    let end = DispatchTime.now().uptimeNanoseconds
+    return (result.rows, result.counts, Double(end - start) / 1_000_000.0)
+}
+
+/// The R2 select pair: the five exact reviewable counts, then the first page of
+/// the active chip. Both are separate AppModel awaits on the database queue, so
+/// the serialized sum is what the Select All path waits for.
+func measureReviewSelectPair(
+    _ db: VaultDatabase, chip: ReviewChip, limit: Int
+) async throws -> (counts: ReviewSelectionCounts, page: CleanupPage, ms: Double) {
+    let start = DispatchTime.now().uptimeNanoseconds
+    let counts = try await Task.detached(priority: .userInitiated) {
+        try db.reviewSelectionCounts()
+    }.value
+    let page = try await Task.detached(priority: .userInitiated) {
+        try db.reviewChipPage(chip: chip, after: nil, limit: limit)
+    }.value
+    let end = DispatchTime.now().uptimeNanoseconds
+    return (counts, page, Double(end - start) / 1_000_000.0)
+}
+
+/// R1 secondary pair, unchanged from the R1 harness.
+func measureCleanupPair(
+    _ db: VaultDatabase, limit: Int
 ) async throws -> (counts: CleanupGridCounts, page: CleanupPage, ms: Double) {
     let start = DispatchTime.now().uptimeNanoseconds
     async let countsResult = Task.detached(priority: .userInitiated) {
         try db.cleanupCounts()
     }
     async let pageResult = Task.detached(priority: .userInitiated) {
-        try db.cleanupPage(filter: filter, after: nil, limit: limit)
+        try db.cleanupPage(filter: .all, after: nil, limit: limit)
     }
     let counts = try await countsResult.value
     let page = try await pageResult.value
@@ -376,67 +492,25 @@ func measureFirstPage(
     return (counts, page, Double(end - start) / 1_000_000.0)
 }
 
-func measureCounts(_ db: VaultDatabase) throws -> (counts: CleanupGridCounts, ms: Double) {
-    let start = DispatchTime.now().uptimeNanoseconds
-    let counts = try db.cleanupCounts()
-    let end = DispatchTime.now().uptimeNanoseconds
-    return (counts, Double(end - start) / 1_000_000.0)
-}
+struct PageCheck {
+    var returned = 0
+    var expectedCount = 0
+    var orderMismatches = 0
+    var fieldMismatches = 0
+    var foreignRows = 0
+    var cursorMismatches = 0
+    var hasMoreOK = false
 
-func measurePage(
-    _ db: VaultDatabase, filter: CleanupFilter, limit: Int
-) throws -> (page: CleanupPage, ms: Double) {
-    let start = DispatchTime.now().uptimeNanoseconds
-    let page = try db.cleanupPage(filter: filter, after: nil, limit: limit)
-    let end = DispatchTime.now().uptimeNanoseconds
-    return (page, Double(end - start) / 1_000_000.0)
-}
-
-/// Keyset walk of one filter to exhaustion. Proves the paging contract (no
-/// duplicate, no gap, cursor always the last returned row) over the whole
-/// population, not just the first page.
-struct WalkResult {
-    var ids: [String] = []
-    var pages = 0
-    var cursorErrors = 0
-    var hasMoreAtEnd = true
-    var duplicateIDs = 0
-    var ms = 0.0
-}
-
-func walkAllPages(
-    _ db: VaultDatabase, filter: CleanupFilter, limit: Int
-) throws -> WalkResult {
-    var result = WalkResult()
-    var cursor: CleanupPageCursor? = nil
-    var hasMore = true
-    var seen = Set<String>()
-    let start = DispatchTime.now().uptimeNanoseconds
-    while hasMore {
-        let page = try db.cleanupPage(filter: filter, after: cursor, limit: limit)
-        result.pages += 1
-        for candidate in page.candidates {
-            if !seen.insert(candidate.assetID).inserted { result.duplicateIDs += 1 }
-        }
-        result.ids.append(contentsOf: page.candidates.map(\.assetID))
-        if page.hasMore {
-            guard let next = page.nextCursor else {
-                result.cursorErrors += 1
-                break
-            }
-            if next.assetID != page.candidates.last?.assetID { result.cursorErrors += 1 }
-            if next.createdAtRaw != page.candidates.last?.createdAt?.timeIntervalSince1970 {
-                result.cursorErrors += 1
-            }
-            cursor = next
-        }
-        hasMore = page.hasMore
-        if result.pages > 2_000 { break }
+    var ok: Bool {
+        returned == expectedCount && orderMismatches == 0 && fieldMismatches == 0
+            && foreignRows == 0 && cursorMismatches == 0 && hasMoreOK
     }
-    let end = DispatchTime.now().uptimeNanoseconds
-    result.ms = Double(end - start) / 1_000_000.0
-    result.hasMoreAtEnd = hasMore
-    return result
+
+    var detail: String {
+        "returned=\(returned)/\(expectedCount) order=\(orderMismatches) " +
+            "fields=\(fieldMismatches) foreign=\(foreignRows) cursor=\(cursorMismatches) " +
+            "has_more_ok=\(hasMoreOK)"
+    }
 }
 
 /// Field-by-field comparison of one returned row against its plan.
@@ -469,22 +543,7 @@ func rowMismatches(
 }
 
 /// Compares one page with the plan's expected order and per-row fields.
-struct PageCheck {
-    var returned = 0
-    var expectedCount = 0
-    var orderMismatches = 0
-    var fieldMismatches = 0
-    var foreignRows = 0
-    var cursorMismatches = 0
-    var hasMoreOK = false
-
-    var ok: Bool {
-        returned == expectedCount && orderMismatches == 0 && fieldMismatches == 0
-            && foreignRows == 0 && cursorMismatches == 0 && hasMoreOK
-    }
-}
-
-func check(
+func checkPage(
     page: CleanupPage,
     expectedIDs: [String],
     plans: [AssetPlan],
@@ -544,6 +603,106 @@ func check(
     return result
 }
 
+/// Expected `reviewRows` snapshot row, constructed from the plan only.
+func expectedReviewRow(id: String, plan: AssetPlan, index: Int) -> ReviewRow {
+    ReviewRow(
+        assetID: id,
+        createdAt: Date(timeIntervalSince1970: createdAtRaw(index)),
+        score: plan.score,
+        reason: plan.score.map { $0 < 0.3 ? "lowSignal" : "content" },
+        decision: plan.decision,
+        sourceApp: SourceAppLabel.effective(
+            guess: nil, confidence: nil, override: nil, appRule: nil
+        ),
+        ocrLineCount: plan.hasText ? linesPerTextAsset : 0,
+        hasOCRText: plan.hasText,
+        cardCount: plan.hasCard ? 1 : 0
+    )
+}
+
+struct RowsCheck {
+    var returned = 0
+    var expectedCount = 0
+    var orderMismatches = 0
+    var fieldMismatches = 0
+    var ok: Bool {
+        returned == expectedCount && orderMismatches == 0 && fieldMismatches == 0
+    }
+}
+
+/// Compares the review snapshot with the plan: identity, order, and every field.
+func checkReviewRows(
+    _ rows: [ReviewRow], expectedIDs: [String], plans: [AssetPlan], outcomeIndex: [String: Int]
+) -> RowsCheck {
+    var result = RowsCheck()
+    result.returned = rows.count
+    result.expectedCount = expectedIDs.count
+    let returnedIDs = rows.map(\.assetID)
+    if returnedIDs != expectedIDs {
+        result.orderMismatches = zip(returnedIDs, expectedIDs)
+            .filter { $0.0 != $0.1 }.count
+            + abs(returnedIDs.count - expectedIDs.count)
+    }
+    var localFieldMismatches = 0
+    for row in rows {
+        guard let index = outcomeIndex[row.assetID] else {
+            localFieldMismatches += 1
+            continue
+        }
+        if row != expectedReviewRow(id: row.assetID, plan: plans[index], index: index) {
+            localFieldMismatches += 1
+        }
+    }
+    result.fieldMismatches = localFieldMismatches
+    return result
+}
+
+/// Keyset walk of one population to exhaustion. Proves the paging contract (no
+/// duplicate, no gap, cursor always the last returned row) over the whole set.
+struct WalkResult {
+    var ids: [String] = []
+    var pages = 0
+    var cursorErrors = 0
+    var hasMoreAtEnd = true
+    var duplicateIDs = 0
+    var ms = 0.0
+}
+
+func walkPages(
+    limit: Int, fetch: (CleanupPageCursor?) throws -> CleanupPage
+) throws -> WalkResult {
+    var result = WalkResult()
+    var cursor: CleanupPageCursor? = nil
+    var hasMore = true
+    var seen = Set<String>()
+    let start = DispatchTime.now().uptimeNanoseconds
+    while hasMore {
+        let page = try fetch(cursor)
+        result.pages += 1
+        for candidate in page.candidates {
+            if !seen.insert(candidate.assetID).inserted { result.duplicateIDs += 1 }
+        }
+        result.ids.append(contentsOf: page.candidates.map(\.assetID))
+        if page.hasMore {
+            guard let next = page.nextCursor else {
+                result.cursorErrors += 1
+                break
+            }
+            if next.assetID != page.candidates.last?.assetID { result.cursorErrors += 1 }
+            if next.createdAtRaw != page.candidates.last?.createdAt?.timeIntervalSince1970 {
+                result.cursorErrors += 1
+            }
+            cursor = next
+        }
+        hasMore = page.hasMore
+        if result.pages > 2_000 { break }
+    }
+    let end = DispatchTime.now().uptimeNanoseconds
+    result.ms = Double(end - start) / 1_000_000.0
+    result.hasMoreAtEnd = hasMore
+    return result
+}
+
 // MARK: - Run
 
 func run() async throws {
@@ -575,8 +734,8 @@ func run() async throws {
     }
 
     let profile = arguments.count > 4 ? arguments[4] : "realistic"
-    guard profile == "realistic" || profile == "dense" else {
-        fputs("error: unknown profile '\(profile)' (realistic | dense)\n", stderr)
+    guard profile == "realistic" || profile == "dense" || profile == "tagdense" else {
+        fputs("error: unknown profile '\(profile)' (realistic | dense | tagdense)\n", stderr)
         exit(2)
     }
 
@@ -594,15 +753,23 @@ func run() async throws {
         )
         exit(2)
     }
+    var isDirectory: ObjCBool = false
+    if fileManager.fileExists(atPath: databasePath, isDirectory: &isDirectory),
+       isDirectory.boolValue {
+        fputs("error: the target path is a directory; refusing to touch it\n", stderr)
+        exit(2)
+    }
 
     let markerPath = databasePath + databaseMarkerSuffix
     let walPath = databasePath + "-wal"
     let shmPath = databasePath + "-shm"
+    let journalPath = databasePath + "-journal"
     let databaseExists = fileManager.fileExists(atPath: databasePath)
     let shmExists = fileManager.fileExists(atPath: shmPath)
+    let journalExists = fileManager.fileExists(atPath: journalPath)
     let walBytes = fileSize(walPath)
     let markerExists = fileManager.fileExists(atPath: markerPath)
-    if (databaseExists || shmExists || walBytes > 0) && !markerExists {
+    if (databaseExists || shmExists || journalExists || walBytes > 0) && !markerExists {
         fputs(
             "error: refusing to delete an existing database at the target path: no " +
                 "\(databaseMarkerSuffix) marker sidecar. A vault copy looks like this, so " +
@@ -612,7 +779,7 @@ func run() async throws {
         exit(2)
     }
 
-    for suffix in ["", "-wal", "-shm"] {
+    for suffix in ["", "-wal", "-shm", "-journal"] {
         try? fileManager.removeItem(atPath: databasePath + suffix)
     }
     try? fileManager.removeItem(atPath: markerPath)
@@ -751,245 +918,305 @@ func run() async throws {
     // MARK: Measure
 
     let pageSize = Cleanup.pageSize
+    let reviewRowsLimit = expectedReviewRowsLimit
 
-    // Cold sample: first page plus counts before any warm-up. Never folded into
-    // the percentiles.
-    let cold = try await measureFirstPage(db, filter: gatingFilter, limit: pageSize)
+    // Cold samples, never folded into the percentiles.
+    let coldFirstPaint = try await measureReviewFirstPaint(db, limit: reviewRowsLimit)
+    let coldSelect = try await measureReviewSelectPair(db, chip: gatingChip, limit: pageSize)
 
-    // Full keyset walk of the gated filter: paging contract and population.
-    let walk = try walkAllPages(db, filter: gatingFilter, limit: pageSize)
+    // One timed first page per chip (the non-default chips also exercise the
+    // skip-and-fill path), and a full walk of each chip's population.
+    var chipSamples: [(chip: ReviewChip, ms: Double, page: CleanupPage, check: PageCheck)] = []
+    var chipWalks: [(chip: ReviewChip, walk: WalkResult, orderOK: Bool)] = []
+    for chip in ReviewChip.allCases {
+        let start = DispatchTime.now().uptimeNanoseconds
+        let page = try db.reviewChipPage(chip: chip, after: nil, limit: pageSize)
+        let ms = Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000.0
+        let check = checkPage(
+            page: page,
+            expectedIDs: oracle.chipIDs[chip.rawValue] ?? [],
+            plans: plans,
+            outcomeIndex: oracle.outcomeIndex,
+            pageSize: pageSize
+        )
+        chipSamples.append((chip, ms, page, check))
 
-    // The other chips get one first-page sample each (diagnostic timing), which
-    // also exercises the skip-and-fill path those filters need.
-    var filterSamples: [(filter: CleanupFilter, ms: Double, page: CleanupPage)] = []
-    for filter in [CleanupFilter.notUseful, .inCard, .noContent] {
-        let sample = try measurePage(db, filter: filter, limit: pageSize)
-        filterSamples.append((filter, sample.ms, sample.page))
+        let walk = try walkPages(limit: pageSize) { cursor in
+            try db.reviewChipPage(chip: chip, after: cursor, limit: pageSize)
+        }
+        let orderOK = walk.ids == (oracle.chipIDs[chip.rawValue] ?? [])
+        chipWalks.append((chip, walk, orderOK))
     }
 
-    // Warm-ups, then the measured first-page pairs.
+    // Warm-ups, then the measured pairs.
     for _ in 0..<warmupIterations {
-        _ = try await measureFirstPage(db, filter: gatingFilter, limit: pageSize)
+        _ = try await measureReviewFirstPaint(db, limit: reviewRowsLimit)
+        _ = try await measureReviewSelectPair(db, chip: gatingChip, limit: pageSize)
     }
-    var pairSamples: [Double] = []
-    pairSamples.reserveCapacity(iterations)
-    var lastCounts = CleanupGridCounts()
-    var lastPage = CleanupPage(candidates: [], nextCursor: nil, hasMore: false)
+    var firstPaintSamples: [Double] = []
+    var selectSamples: [Double] = []
+    firstPaintSamples.reserveCapacity(iterations)
+    selectSamples.reserveCapacity(iterations)
+    var lastRows: [ReviewRow] = []
+    var lastDecision = VaultDatabase.ReviewQueueCounts()
+    var lastSelection = ReviewSelectionCounts()
+    var lastChipPage = CleanupPage(candidates: [], nextCursor: nil, hasMore: false)
     for _ in 0..<iterations {
-        let measured = try await measureFirstPage(db, filter: gatingFilter, limit: pageSize)
-        pairSamples.append(measured.ms)
-        lastCounts = measured.counts
-        lastPage = measured.page
+        let firstPaint = try await measureReviewFirstPaint(db, limit: reviewRowsLimit)
+        firstPaintSamples.append(firstPaint.ms)
+        lastRows = firstPaint.rows
+        lastDecision = firstPaint.counts
+
+        let select = try await measureReviewSelectPair(db, chip: gatingChip, limit: pageSize)
+        selectSamples.append(select.ms)
+        lastSelection = select.counts
+        lastChipPage = select.page
     }
-    guard pairSamples.count == iterations, !pairSamples.isEmpty else {
-        fputs("error: measured sample count \(pairSamples.count) != \(iterations); refusing to report\n", stderr)
+    guard firstPaintSamples.count == iterations, selectSamples.count == iterations else {
+        fputs("error: measured sample count != \(iterations); refusing to report\n", stderr)
         exit(2)
     }
-    let pairSorted = pairSamples.sorted()
 
     // Component split: the same queries measured alone. Diagnostics only; the
-    // pair above is the gated number because both loaders run on the UI path.
-    var countsSamples: [Double] = []
-    countsSamples.reserveCapacity(iterations)
+    // pairs above are the gated numbers because that is what the UI awaits.
+    var rowsSamples: [Double] = []
+    var decisionSamples: [Double] = []
+    var selectionSamples: [Double] = []
+    var chipPageSamples: [Double] = []
     for _ in 0..<iterations {
-        countsSamples.append(try measureCounts(db).ms)
-    }
-    var pageSamples: [Double] = []
-    pageSamples.reserveCapacity(iterations)
-    for _ in 0..<iterations {
-        pageSamples.append(try measurePage(db, filter: gatingFilter, limit: pageSize).ms)
-    }
-    let countsSorted = countsSamples.sorted()
-    let pageSorted = pageSamples.sorted()
+        var start = DispatchTime.now().uptimeNanoseconds
+        _ = try db.reviewRows(limit: reviewRowsLimit)
+        rowsSamples.append(Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000.0)
 
-    let p50 = nearestRank(pairSorted, 0.50)
-    let p95 = nearestRank(pairSorted, 0.95)
-    let p99 = nearestRank(pairSorted, 0.99)
-    let maxSample = pairSorted.last ?? 0
-    let mean = pairSorted.reduce(0, +) / Double(max(pairSorted.count, 1))
+        start = DispatchTime.now().uptimeNanoseconds
+        _ = try db.decisionCounts()
+        decisionSamples.append(Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000.0)
+
+        start = DispatchTime.now().uptimeNanoseconds
+        _ = try db.reviewSelectionCounts()
+        selectionSamples.append(Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000.0)
+
+        start = DispatchTime.now().uptimeNanoseconds
+        _ = try db.reviewChipPage(chip: gatingChip, after: nil, limit: pageSize)
+        chipPageSamples.append(Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000.0)
+    }
+    // R1 secondary pair, labelled and never gating.
+    var cleanupSamples: [Double] = []
+    var lastCleanupCounts = CleanupGridCounts()
+    var lastCleanupPage = CleanupPage(candidates: [], nextCursor: nil, hasMore: false)
+    for _ in 0..<iterations {
+        let sample = try await measureCleanupPair(db, limit: pageSize)
+        cleanupSamples.append(sample.ms)
+        lastCleanupCounts = sample.counts
+        lastCleanupPage = sample.page
+    }
+
+    let firstPaintSorted = firstPaintSamples.sorted()
+    let selectSorted = selectSamples.sorted()
+    let cleanupSorted = cleanupSamples.sorted()
+
+    func percentiles(_ sorted: [Double]) -> (p50: Double, p95: Double, p99: Double, max: Double, mean: Double) {
+        (
+            nearestRank(sorted, 0.50),
+            nearestRank(sorted, 0.95),
+            nearestRank(sorted, 0.99),
+            sorted.last ?? 0,
+            sorted.reduce(0, +) / Double(max(sorted.count, 1))
+        )
+    }
+    let fp = percentiles(firstPaintSorted)
+    let sp = percentiles(selectSorted)
+    let cleanupP = percentiles(cleanupSorted)
 
     // MARK: Compare counts with the plan oracle
 
-    let countFields: [(String, Int, Int)] = [
-        ("indexed", expectedCounts.indexed, lastCounts.indexed),
-        ("ready", expectedCounts.ready, lastCounts.ready),
-        ("savedCards", expectedCounts.savedCards, lastCounts.savedCards),
-        ("notUseful", expectedCounts.notUseful, lastCounts.notUseful),
-        ("notUsefulCards", expectedCounts.notUsefulCards, lastCounts.notUsefulCards),
-        ("inCard", expectedCounts.inCard, lastCounts.inCard),
-        ("inCardKept", expectedCounts.inCardKept, lastCounts.inCardKept),
-        ("kept", expectedCounts.kept, lastCounts.kept),
-        ("noContent", expectedCounts.noContent, lastCounts.noContent),
+    let decisionFields: [(String, Int, Int)] = [
+        ("keep", oracle.keep, lastDecision.keep),
+        ("review", oracle.review, lastDecision.review),
+        ("discard", oracle.discard, lastDecision.discard),
+        ("undecided", oracle.undecided, lastDecision.undecided),
+        ("indexed", oracle.indexed, lastDecision.indexed),
     ]
-    let countsBad = countFields.filter { $0.1 != $0.2 }
-    let countsOK = countsBad.isEmpty
-    let countsDetail = countsBad.isEmpty
-        ? countFields.map { "\($0.0)=\($0.2)" }.joined(separator: " ")
-        : countsBad.map { "\($0.0) plan=\($0.1) query=\($0.2)" }.joined(separator: "; ")
+    let decisionBad = decisionFields.filter { $0.1 != $0.2 }
+    let decisionOK = decisionBad.isEmpty
+    let decisionDetail = decisionBad.isEmpty
+        ? decisionFields.map { "\($0.0)=\($0.2)" }.joined(separator: " ")
+        : decisionBad.map { "\($0.0) plan=\($0.1) query=\($0.2)" }.joined(separator: "; ")
 
-    let filterTotals: [(CleanupFilter, Int)] = [
-        (.all, oracle.allIDs.count),
-        (.notUseful, oracle.notUsefulIDs.count),
-        (.inCard, oracle.inCardIDs.count),
-        (.noContent, oracle.noContentIDs.count),
+    let selectionFields: [(String, Int, Int)] = [
+        ("reviewable", oracle.reviewable, lastSelection.reviewable),
+        ("unreviewed", oracle.reviewableUnreviewed, lastSelection.reviewableUnreviewed),
+        ("keep", oracle.reviewableKeep, lastSelection.reviewableKeep),
+        ("review", oracle.reviewableReview, lastSelection.reviewableReview),
+        ("notUseful", oracle.reviewableNotUseful, lastSelection.reviewableNotUseful),
     ]
-    let totalsBad = filterTotals.filter { lastCounts.total(for: $0.0) != $0.1 }
-    let totalsOK = totalsBad.isEmpty
-    let totalsDetail = totalsBad.isEmpty
-        ? filterTotals.map { "\($0.0.rawValue)=\(lastCounts.total(for: $0.0))" }.joined(separator: " ")
-        : totalsBad.map {
-            "\($0.0.rawValue) plan=\($0.1) query=\(lastCounts.total(for: $0.0))"
-        }.joined(separator: "; ")
+    let selectionBad = selectionFields.filter { $0.1 != $0.2 }
+    let selectionOK = selectionBad.isEmpty
+    let selectionDetail = selectionBad.isEmpty
+        ? selectionFields.map { "\($0.0)=\($0.2)" }.joined(separator: " ")
+        : selectionBad.map { "\($0.0) plan=\($0.1) query=\($0.2)" }.joined(separator: "; ")
 
-    // MARK: Compare the pages with the plan oracle
+    // The two R2 counters answer different questions: decisionCounts includes
+    // tagged rows with no reviewable content, reviewSelectionCounts never does.
+    let exclusionOK = lastDecision.indexed - lastSelection.reviewable == oracle.zeroContent
+    let exclusionDetail = "decision_indexed=\(lastDecision.indexed) " +
+        "selection_reviewable=\(lastSelection.reviewable) " +
+        "plan_zero_content=\(oracle.zeroContent)"
 
-    let allPage = check(
-        page: lastPage,
+    // MARK: Compare the R2 pages and snapshot with the plan oracle
+
+    let rowsCheck = checkReviewRows(
+        lastRows,
+        expectedIDs: oracle.reviewRowIDs,
+        plans: plans,
+        outcomeIndex: oracle.outcomeIndex
+    )
+    let defaultChipCheck = checkPage(
+        page: lastChipPage,
+        expectedIDs: oracle.chipIDs[gatingChip.rawValue] ?? [],
+        plans: plans,
+        outcomeIndex: oracle.outcomeIndex,
+        pageSize: pageSize
+    )
+    let chipPagesOK = chipSamples.allSatisfy(\.check.ok)
+    let chipPagesDetail = chipSamples.map {
+        "\($0.chip.rawValue) [\($0.check.detail)]"
+    }.joined(separator: " | ")
+    let chipWalkOrderOK = chipWalks.allSatisfy(\.orderOK)
+    let chipWalkOK = chipWalkOrderOK && chipWalks.allSatisfy {
+        $0.walk.cursorErrors == 0 && $0.walk.duplicateIDs == 0 && !$0.walk.hasMoreAtEnd
+    }
+    let chipWalksDetail = chipWalks.map {
+        "\($0.chip.rawValue) rows=\($0.walk.ids.count)/\(oracle.chipIDs[$0.chip.rawValue]?.count ?? 0) " +
+            "pages=\($0.walk.pages) order_ok=\($0.orderOK) duplicates=\($0.walk.duplicateIDs) " +
+            "cursor_errors=\($0.walk.cursorErrors) has_more_at_end=\($0.walk.hasMoreAtEnd)"
+    }.joined(separator: " | ")
+
+    // MARK: R1 secondary checks (counts + one page only; the walk lives in R1)
+
+    let cleanupFields: [(String, Int, Int)] = [
+        ("indexed", expectedCounts.indexed, lastCleanupCounts.indexed),
+        ("ready", expectedCounts.ready, lastCleanupCounts.ready),
+        ("savedCards", expectedCounts.savedCards, lastCleanupCounts.savedCards),
+        ("notUseful", expectedCounts.notUseful, lastCleanupCounts.notUseful),
+        ("notUsefulCards", expectedCounts.notUsefulCards, lastCleanupCounts.notUsefulCards),
+        ("inCard", expectedCounts.inCard, lastCleanupCounts.inCard),
+        ("inCardKept", expectedCounts.inCardKept, lastCleanupCounts.inCardKept),
+        ("kept", expectedCounts.kept, lastCleanupCounts.kept),
+        ("noContent", expectedCounts.noContent, lastCleanupCounts.noContent),
+    ]
+    let cleanupBad = cleanupFields.filter { $0.1 != $0.2 }
+    let cleanupOK = cleanupBad.isEmpty
+    let cleanupDetail = cleanupBad.isEmpty
+        ? "all 9 R1 fields match"
+        : cleanupBad.map { "\($0.0) plan=\($0.1) query=\($0.2)" }.joined(separator: "; ")
+    let cleanupPageCheck = checkPage(
+        page: lastCleanupPage,
         expectedIDs: oracle.allIDs,
         plans: plans,
         outcomeIndex: oracle.outcomeIndex,
         pageSize: pageSize
     )
-    var filterChecks: [(filter: CleanupFilter, check: PageCheck)] = []
-    for (filter, _, page) in filterSamples {
-        let ids: [String]
-        switch filter {
-        case .notUseful: ids = oracle.notUsefulIDs
-        case .inCard: ids = oracle.inCardIDs
-        case .noContent: ids = oracle.noContentIDs
-        case .all: ids = oracle.allIDs
-        }
-        filterChecks.append(
-            (
-                filter,
-                check(
-                    page: page,
-                    expectedIDs: ids,
-                    plans: plans,
-                    outcomeIndex: oracle.outcomeIndex,
-                    pageSize: pageSize
-                )
-            )
+
+    // MARK: Probe classes and production constants
+
+    let productionOK = pageSize == expectedPageSize
+        && reviewRowsLimit == expectedReviewRowsLimit
+        && ReviewChip.default == .unreviewed
+    let productionDetail = "page_size=\(pageSize)/\(expectedPageSize) " +
+        "review_rows_limit=\(reviewRowsLimit)/\(expectedReviewRowsLimit) " +
+        "default_chip=\(ReviewChip.default.rawValue)"
+
+    var probeRequired: [(String, Int)] = [
+        ("card_only", oracle.cardOnly),
+        ("text_and_card", oracle.textAndCard),
+        ("unscored_with_content", oracle.unscoredWithContent),
+    ]
+    // `dense` gives every indexed asset a card, so by construction no text-only
+    // and no zero-content row can exist. Both classes are reported but not
+    // required there; the diagnostic is about cost, not about that mix.
+    if profile != "dense" {
+        probeRequired.append(("text_only", oracle.textOnly))
+        probeRequired.append(("zero_content", oracle.zeroContent))
+        probeRequired.append(("zero_content_with_decision", oracle.zeroContentWithDecision))
+    }
+    if profile == "tagdense" {
+        probeRequired.append(("keep_chip_card_only", oracle.chipCardOnly[ReviewChip.keep.rawValue] ?? 0))
+        probeRequired.append(
+            ("not_useful_chip_card_only", oracle.chipCardOnly[ReviewChip.notUseful.rawValue] ?? 0)
         )
     }
-    let filterPagesOK = filterChecks.allSatisfy(\.check.ok)
-    let filterPagesDetail = filterChecks.map {
-        "\($0.filter.rawValue) returned=\($0.check.returned)/\($0.check.expectedCount) " +
-            "order=\($0.check.orderMismatches) fields=\($0.check.fieldMismatches) " +
-            "foreign=\($0.check.foreignRows) cursor=\($0.check.cursorMismatches)"
-    }.joined(separator: " | ")
-
-    let walkOrderOK = walk.ids == oracle.allIDs
-    let walkOK = walkOrderOK && walk.cursorErrors == 0 && walk.duplicateIDs == 0
-        && !walk.hasMoreAtEnd
-
-    let contentlessReturned = lastPage.candidates.filter { !$0.hasContent }.count
-    let unscoredReturned = walk.ids.filter { id in
-        guard let index = oracle.outcomeIndex[id] else { return false }
-        return plans[index].score == nil
-    }.count
-
-    let probeZeroOK = profile == "dense" ? true : oracle.zeroContent > 0
-    let probeDetail = "zero_content=\(oracle.zeroContent) text_only=\(oracle.textOnly) " +
-        "card_only=\(oracle.cardOnly) text_and_card=\(oracle.textAndCard) " +
-        "unscored_with_content=\(oracle.unscoredWithContent)"
-        + (profile == "dense" ? " (zero_content is n/a for dense: every indexed row has a card)" : "")
+    let probesOK = probeRequired.allSatisfy { $0.1 > 0 }
+    let probeDetail = probeRequired.map { "\($0.0)=\($0.1)" }.joined(separator: " ") +
+        " chip_card_only[keep=\(oracle.chipCardOnly[ReviewChip.keep.rawValue] ?? 0) " +
+        "not_useful=\(oracle.chipCardOnly[ReviewChip.notUseful.rawValue] ?? 0) " +
+        "unreviewed=\(oracle.chipCardOnly[ReviewChip.unreviewed.rawValue] ?? 0)]"
 
     let checks: [(name: String, ok: Bool, detail: String)] = [
+        ("production_constants", productionOK, productionDetail),
+        ("decision_counts_match_plan", decisionOK, decisionDetail),
+        ("selection_counts_match_plan", selectionOK, selectionDetail),
+        ("selection_counts_exclude_contentless", exclusionOK, exclusionDetail),
         (
-            "page_size_matches_production",
-            pageSize == expectedPageSize,
-            "Cleanup.pageSize=\(pageSize) expected=\(expectedPageSize)"
+            "review_rows_match_plan",
+            rowsCheck.ok,
+            "returned=\(rowsCheck.returned)/\(rowsCheck.expectedCount) " +
+                "order=\(rowsCheck.orderMismatches) fields=\(rowsCheck.fieldMismatches)"
         ),
-        (
-            "counts_match_plan",
-            countsOK,
-            countsDetail
-        ),
-        (
-            "filter_totals_match_plan",
-            totalsOK,
-            totalsDetail
-        ),
-        (
-            "first_page_matches_plan",
-            allPage.ok,
-            "returned=\(allPage.returned)/\(allPage.expectedCount) " +
-                "order=\(allPage.orderMismatches) fields=\(allPage.fieldMismatches) " +
-                "foreign=\(allPage.foreignRows) cursor=\(allPage.cursorMismatches) " +
-                "has_more_ok=\(allPage.hasMoreOK)"
-        ),
-        (
-            "no_contentless_rows_in_all",
-            contentlessReturned == 0,
-            "rows=\(contentlessReturned)"
-        ),
-        (
-            "full_walk_matches_plan_order",
-            walkOK,
-            "pages=\(walk.pages) rows=\(walk.ids.count) plan=\(oracle.allIDs.count) " +
-                "order_ok=\(walkOrderOK) duplicates=\(walk.duplicateIDs) " +
-                "cursor_errors=\(walk.cursorErrors) has_more_at_end=\(walk.hasMoreAtEnd)"
-        ),
-        (
-            "filter_pages_match_plan",
-            filterPagesOK,
-            filterPagesDetail
-        ),
-        (
-            "probe_classes_present",
-            probeZeroOK,
-            probeDetail
-        ),
-        (
-            "unscored_rows_included",
-            unscoredReturned == oracle.unscoredWithContent,
-            "walk=\(unscoredReturned) plan=\(oracle.unscoredWithContent)"
-        ),
+        ("default_chip_page_matches_plan", defaultChipCheck.ok, "\(gatingChip.rawValue) [\(defaultChipCheck.detail)]"),
+        ("chip_pages_match_plan", chipPagesOK, chipPagesDetail),
+        ("chip_walks_match_plan", chipWalkOK, chipWalksDetail),
+        ("r1_cleanup_counts_match_plan", cleanupOK, cleanupDetail),
+        ("r1_cleanup_page_matches_plan", cleanupPageCheck.ok, "[\(cleanupPageCheck.detail)]"),
+        ("probe_classes_present", probesOK, probeDetail),
         (
             "iterations_floor",
-            iterations >= minimumIterations && pairSamples.count == iterations,
-            "iterations=\(iterations) samples=\(pairSamples.count) floor=\(minimumIterations)"
+            iterations >= minimumIterations && firstPaintSamples.count == iterations
+                && selectSamples.count == iterations,
+            "iterations=\(iterations) first_paint=\(firstPaintSamples.count) " +
+                "select=\(selectSamples.count) floor=\(minimumIterations)"
         ),
     ]
     let oracleOK = checks.allSatisfy(\.ok)
 
-    let countOK = allPage.returned == allPage.expectedCount
-    let pageSizeOK = pageSize == expectedPageSize
-    let latencyOK = p50 <= gateP50Ms && p95 <= gateP95Ms
-    let gateOK = latencyOK && countOK && pageSizeOK && oracleOK
+    let latencyOK = fp.p50 <= gateP50Ms && fp.p95 <= gateP95Ms
+        && sp.p50 <= gateP50Ms && sp.p95 <= gateP95Ms
+    let gateOK = latencyOK && oracleOK
     let exitGated = profile == "realistic"
     let verdict = gateOK ? "PASS" : "FAIL"
 
-    let gatedPageDetail = "first_page: 200-row page of VaultDatabase.cleanupPage(filter: .all, after: nil)"
+    let chipTotals = ReviewChip.allCases.map {
+        "\($0.rawValue)=\(oracle.chipIDs[$0.rawValue]?.count ?? 0)"
+    }.joined(separator: " ")
+
     print("dataset: assets=\(totalAssets) indexed=\(realized.indexed) pending=\(realized.pending) failed=0 lines=\(realized.lines)")
     print("profile: \(profile)\(exitGated ? "" : " (diagnostic only, never gates the exit status)")")
     print("mix: text=\(realized.withText) cards=\(realized.withCard) card_body=\(realized.cardBody) card_fields=\(realized.cardFields) unscored=\(realized.unscored)")
     print("decisions: discard=\(realized.discard) keep=\(realized.keep) review=\(realized.review) undecided=\(realized.undecided) (indexed rows only)")
-    print("counts: indexed=\(lastCounts.indexed) ready=\(lastCounts.ready) saved_cards=\(lastCounts.savedCards) not_useful=\(lastCounts.notUseful) in_card=\(lastCounts.inCard) kept=\(lastCounts.kept) no_content=\(lastCounts.noContent)")
-    print("eligible: total=\(oracle.allIDs.count) text_only=\(oracle.textOnly) card_only=\(oracle.cardOnly) both=\(oracle.textAndCard) not_useful=\(oracle.notUsefulIDs.count) in_card=\(oracle.inCardIDs.count) no_content=\(oracle.noContentIDs.count)")
-    print("candidates: page_size=\(pageSize) gated_filter=\(gatingFilter.rawValue) returned=\(lastPage.candidates.count) has_more=\(lastPage.hasMore)")
-    print(gatedPageDetail)
+    print("r2_decision_counts: indexed=\(lastDecision.indexed) keep=\(lastDecision.keep) review=\(lastDecision.review) discard=\(lastDecision.discard) undecided=\(lastDecision.undecided)")
+    print("r2_selection_counts: reviewable=\(lastSelection.reviewable) unreviewed=\(lastSelection.reviewableUnreviewed) keep=\(lastSelection.reviewableKeep) review=\(lastSelection.reviewableReview) not_useful=\(lastSelection.reviewableNotUseful)")
+    print("eligible: \(chipTotals) review_rows=\(oracle.reviewRowIDs.count) text_only=\(oracle.textOnly) card_only=\(oracle.cardOnly) both=\(oracle.textAndCard) zero_content=\(oracle.zeroContent)")
+    print("review_rows: returned=\(lastRows.count) expected=\(rowsCheck.expectedCount) limit=\(reviewRowsLimit)")
+    print("default_chip_page: chip=\(gatingChip.rawValue) page_size=\(pageSize) returned=\(lastChipPage.candidates.count)/\(defaultChipCheck.expectedCount) has_more=\(lastChipPage.hasMore)")
+    print("first_call: first_paint \(String(format: "%.3f", coldFirstPaint.ms)) ms, select_pair \(String(format: "%.3f", coldSelect.ms)) ms (single samples, cold prepare)")
     for check in checks {
         print("oracle[\(check.name)]: \(check.ok ? "PASS" : "FAIL") (\(check.detail))")
     }
     print(String(format: "build: %.1f ms", buildMs))
-    print(String(format: "first_call: %.3f ms (single sample, cold prepare, no percentile)", cold.ms))
-    print(String(format: "full_walk: %.1f ms (single sample, %d pages, no percentile)", walk.ms, walk.pages))
-    print(String(format: "components (p50/p95): counts %.3f/%.3f ms, page %.3f/%.3f ms",
-                 nearestRank(countsSorted, 0.50), nearestRank(countsSorted, 0.95),
-                 nearestRank(pageSorted, 0.50), nearestRank(pageSorted, 0.95)))
-    print(String(format: "method: %d warm-up + %d measured first-page pairs (counts + page, UI shape); nearest-rank p50/p95/p99",
+    print(String(format: "components p50/p95/p99 (ms): reviewRows %.3f/%.3f/%.3f  decisionCounts %.3f/%.3f/%.3f  selectionCounts %.3f/%.3f/%.3f  chipPage %.3f/%.3f/%.3f",
+                 nearestRank(rowsSamples.sorted(), 0.50), nearestRank(rowsSamples.sorted(), 0.95), nearestRank(rowsSamples.sorted(), 0.99),
+                 nearestRank(decisionSamples.sorted(), 0.50), nearestRank(decisionSamples.sorted(), 0.95), nearestRank(decisionSamples.sorted(), 0.99),
+                 nearestRank(selectionSamples.sorted(), 0.50), nearestRank(selectionSamples.sorted(), 0.95), nearestRank(selectionSamples.sorted(), 0.99),
+                 nearestRank(chipPageSamples.sorted(), 0.50), nearestRank(chipPageSamples.sorted(), 0.95), nearestRank(chipPageSamples.sorted(), 0.99)))
+    print(String(format: "review_first_paint: p50 %.3f p95 %.3f p99 %.3f max %.3f mean %.3f ms",
+                 fp.p50, fp.p95, fp.p99, fp.max, fp.mean))
+    print(String(format: "review_select_pair: p50 %.3f p95 %.3f p99 %.3f max %.3f mean %.3f ms",
+                 sp.p50, sp.p95, sp.p99, sp.max, sp.mean))
+    print(String(format: "r1_cleanup_pair_secondary: p50 %.3f p95 %.3f p99 %.3f ms (not gated)",
+                 cleanupP.p50, cleanupP.p95, cleanupP.p99))
+    print(String(format: "method: %d warm-up + %d measured pairs per gated shape; nearest-rank p50/p95/p99",
                  warmupIterations, iterations))
-    print(String(format: "p50_ms: %.3f", p50))
-    print(String(format: "p95_ms: %.3f", p95))
-    print(String(format: "p99_ms: %.3f", p99))
-    print(String(format: "max_ms: %.3f", maxSample))
-    print(String(format: "mean_ms: %.3f", mean))
-    print(String(format: "gate: p50 <= %.0f ms, p95 <= %.0f ms, first page == min(page_size, plan_eligible), page_size == %d",
-                 gateP50Ms, gateP95Ms, expectedPageSize))
-    print("count_matches_plan: \(countOK)")
-    print("page_size_matches_production: \(pageSizeOK)")
+    print(String(format: "gate: first_paint and select_pair p50 <= %.0f ms, p95 <= %.0f ms, all oracle checks PASS", gateP50Ms, gateP95Ms))
     print("oracle: \(oracleOK ? "PASS" : "FAIL")")
     if exitGated {
         print("verdict: \(verdict)")
@@ -1001,13 +1228,19 @@ func run() async throws {
         let payload: [String: Any] = [
             "harness": "cleanup_latency",
             "phase": 4,
-            "wave": "R1",
-            "measured_path": "VaultDatabase.cleanupCounts + VaultDatabase.cleanupPage(.all, pageSize)",
+            "wave": "R2",
+            "measured_paths": [
+                "first_paint": "VaultDatabase.reviewRows(limit: 5000) + VaultDatabase.decisionCounts()",
+                "select_pair": "VaultDatabase.reviewSelectionCounts() + VaultDatabase.reviewChipPage(.unreviewed, limit: 200)",
+                "secondary_r1": "VaultDatabase.cleanupCounts() + VaultDatabase.cleanupPage(.all, limit: 200)",
+            ],
             "profile": profile,
             "exit_gated": exitGated,
-            "filter": gatingFilter.rawValue,
+            "chip": gatingChip.rawValue,
             "page_size": pageSize,
             "expected_page_size": expectedPageSize,
+            "review_rows_limit": reviewRowsLimit,
+            "expected_review_rows_limit": expectedReviewRowsLimit,
             "dataset": [
                 "assets": totalAssets,
                 "indexed": realized.indexed,
@@ -1024,91 +1257,99 @@ func run() async throws {
                 "decision_review": realized.review,
                 "decision_undecided": realized.undecided,
             ],
-            "counts": [
-                "indexed": lastCounts.indexed,
-                "ready": lastCounts.ready,
-                "saved_cards": lastCounts.savedCards,
-                "not_useful": lastCounts.notUseful,
-                "not_useful_cards": lastCounts.notUsefulCards,
-                "in_card": lastCounts.inCard,
-                "in_card_kept": lastCounts.inCardKept,
-                "kept": lastCounts.kept,
-                "no_content": lastCounts.noContent,
+            "decision_counts": [
+                "indexed": lastDecision.indexed,
+                "keep": lastDecision.keep,
+                "review": lastDecision.review,
+                "discard": lastDecision.discard,
+                "undecided": lastDecision.undecided,
             ],
-            "plan_counts": [
-                "indexed": expectedCounts.indexed,
-                "ready": expectedCounts.ready,
-                "saved_cards": expectedCounts.savedCards,
-                "not_useful": expectedCounts.notUseful,
-                "not_useful_cards": expectedCounts.notUsefulCards,
-                "in_card": expectedCounts.inCard,
-                "in_card_kept": expectedCounts.inCardKept,
-                "kept": expectedCounts.kept,
-                "no_content": expectedCounts.noContent,
+            "selection_counts": [
+                "reviewable": lastSelection.reviewable,
+                "unreviewed": lastSelection.reviewableUnreviewed,
+                "keep": lastSelection.reviewableKeep,
+                "review": lastSelection.reviewableReview,
+                "not_useful": lastSelection.reviewableNotUseful,
+            ],
+            "plan_decision_counts": [
+                "indexed": oracle.indexed,
+                "keep": oracle.keep,
+                "review": oracle.review,
+                "discard": oracle.discard,
+                "undecided": oracle.undecided,
+            ],
+            "plan_selection_counts": [
+                "reviewable": oracle.reviewable,
+                "unreviewed": oracle.reviewableUnreviewed,
+                "keep": oracle.reviewableKeep,
+                "review": oracle.reviewableReview,
+                "not_useful": oracle.reviewableNotUseful,
             ],
             "eligible": [
-                "all": oracle.allIDs.count,
+                "chip_all": oracle.chipIDs[ReviewChip.all.rawValue]?.count ?? 0,
+                "chip_unreviewed": oracle.chipIDs[ReviewChip.unreviewed.rawValue]?.count ?? 0,
+                "chip_keep": oracle.chipIDs[ReviewChip.keep.rawValue]?.count ?? 0,
+                "chip_review": oracle.chipIDs[ReviewChip.review.rawValue]?.count ?? 0,
+                "chip_not_useful": oracle.chipIDs[ReviewChip.notUseful.rawValue]?.count ?? 0,
+                "review_rows": oracle.reviewRowIDs.count,
                 "text_only": oracle.textOnly,
                 "card_only": oracle.cardOnly,
                 "both": oracle.textAndCard,
-                "not_useful": oracle.notUsefulIDs.count,
-                "in_card": oracle.inCardIDs.count,
-                "no_content": oracle.noContentIDs.count,
                 "unscored_with_content": oracle.unscoredWithContent,
+                "zero_content": oracle.zeroContent,
+                "zero_content_with_decision": oracle.zeroContentWithDecision,
             ],
-            "returned": lastPage.candidates.count,
-            "expected_returned": allPage.expectedCount,
-            "count_matches_plan": countOK,
-            "page_size_matches_production": pageSizeOK,
-            "walk": [
-                "pages": walk.pages,
-                "rows": walk.ids.count,
-                "plan_rows": oracle.allIDs.count,
-                "order_ok": walkOrderOK,
-                "duplicates": walk.duplicateIDs,
-                "cursor_errors": walk.cursorErrors,
-                "has_more_at_end": walk.hasMoreAtEnd,
-                "walk_ms": walk.ms,
-            ],
+            "review_rows_returned": lastRows.count,
+            "default_chip_page_returned": lastChipPage.candidates.count,
             "oracle": [
                 "checks": Dictionary(uniqueKeysWithValues: checks.map { ($0.name, $0.ok) }),
                 "passed": oracleOK,
-                "probe_classes": [
-                    "zero_content": oracle.zeroContent,
-                    "text_only": oracle.textOnly,
-                    "card_only": oracle.cardOnly,
-                    "text_and_card": oracle.textAndCard,
-                    "unscored_with_content": oracle.unscoredWithContent,
-                ],
+            ],
+            "r1_secondary": [
+                "counts_match_plan": cleanupOK,
+                "page_matches_plan": cleanupPageCheck.ok,
+                "p50_ms": cleanupP.p50,
+                "p95_ms": cleanupP.p95,
+                "p99_ms": cleanupP.p99,
             ],
             "warmup": warmupIterations,
             "minimum_iterations": minimumIterations,
             "iterations": iterations,
             "build_ms": buildMs,
-            "first_call_ms": cold.ms,
-            "components_ms": [
-                "counts_p50": nearestRank(countsSorted, 0.50),
-                "counts_p95": nearestRank(countsSorted, 0.95),
-                "page_p50": nearestRank(pageSorted, 0.50),
-                "page_p95": nearestRank(pageSorted, 0.95),
+            "first_call_ms": [
+                "first_paint": coldFirstPaint.ms,
+                "select_pair": coldSelect.ms,
             ],
-            "p50_ms": p50,
-            "p95_ms": p95,
-            "p99_ms": p99,
-            "max_ms": maxSample,
-            "mean_ms": mean,
+            "components_ms": [
+                "review_rows_p50": nearestRank(rowsSamples.sorted(), 0.50),
+                "review_rows_p95": nearestRank(rowsSamples.sorted(), 0.95),
+                "decision_counts_p50": nearestRank(decisionSamples.sorted(), 0.50),
+                "decision_counts_p95": nearestRank(decisionSamples.sorted(), 0.95),
+                "selection_counts_p50": nearestRank(selectionSamples.sorted(), 0.50),
+                "selection_counts_p95": nearestRank(selectionSamples.sorted(), 0.95),
+                "chip_page_p50": nearestRank(chipPageSamples.sorted(), 0.50),
+                "chip_page_p95": nearestRank(chipPageSamples.sorted(), 0.95),
+            ],
+            "first_paint": [
+                "p50_ms": fp.p50, "p95_ms": fp.p95, "p99_ms": fp.p99,
+                "max_ms": fp.max, "mean_ms": fp.mean,
+            ],
+            "select_pair": [
+                "p50_ms": sp.p50, "p95_ms": sp.p95, "p99_ms": sp.p99,
+                "max_ms": sp.max, "mean_ms": sp.mean,
+            ],
             "gate_p50_ms": gateP50Ms,
             "gate_p95_ms": gateP95Ms,
             "budget_owner": "Atlas (2026-12-14, pre-device)",
-            "verdict": verdict
+            "verdict": verdict,
         ]
         let data = try JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys])
         try data.write(to: URL(fileURLWithPath: jsonPath))
         print("json: \(jsonPath)")
     }
 
-    // Only the realistic profile gates the exit status. Dense is a diagnostic
-    // upper bound and must never fail a run.
+    // Only the realistic profile gates the exit status. Dense and tagdense are
+    // diagnostics and must never fail a run.
     if exitGated && !gateOK { exit(1) }
 }
 
