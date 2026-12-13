@@ -34,14 +34,17 @@ struct ExtractedEntity: Equatable {
 ///   with a two- or four-digit year (`2026-12-13`, `12/25/2026`, `25.12.2026`).
 ///   Day-first month names (`25 Dec 2026`), localized month names, and
 ///   free-form phrases ("Christmas Day", "next Friday") are out of scope. The
-///   year is range-checked 1990–2100 and the day 1–31, so `Apr 31` / `Feb 30`
-///   pass: month/day RANGE validation, not full calendar validation
-///   (pre-existing and parity-neutral).
+///   year is range-checked 1990–2100 in both paths. Month-name dates check the
+///   day as a 1–31 range only, so `Apr 31` / `Feb 30` pass there; numeric dates
+///   use full calendar validation in both implementations (pre-existing and
+///   parity-neutral).
 /// - Phones: a `+` international group (7–15 digits) or a 3–4 / 3 / 4 national
 ///   group with separators (10–11 digits). 7–9 digit groups without `+` are
-///   rejected as order numbers or codes, and national-trunk (`0xx …`) and
-///   `1-800-…` shapes are not generated at all: documented tradeoffs inherited
-///   from the reference, which misses those two real shapes as well.
+///   rejected as order numbers or codes. Four real shapes are not generated at
+///   all: the 3-4-4 eleven-digit national-trunk form, `1-800-…`, the 4-3-3
+///   grouping, and bare ten-digit runs without separators. A 4-3-4 group with a
+///   leading `0` still matches. These gaps are inherited from the reference,
+///   which misses the same shapes.
 /// - Links, emails, and amounts: unchanged sources — the detector for links, the
 ///   anchored regexes for emails and amounts.
 ///

@@ -1459,8 +1459,9 @@ checkEqual(
     ["Dec 25"]
 )
 
-// Rejected phone shapes: 7–9 digit order numbers and codes, plus the 10–12 digit
-// shapes the reference never generates (national trunk, toll free, 4-3-3).
+// Rejected phone shapes: 7–9 digit order numbers and codes, plus the shapes the
+// reference never generates (the 3-4-4 national-trunk form, `1-800-…`, 4-3-3,
+// bare ten-digit runs).
 let rejectedPhoneShapes: [(String, String)] = [
     ("seven digit order number", "Order 555-0142"),
     ("seven digit grouped code", "PIN 123-45-67"),
@@ -1518,6 +1519,37 @@ let repeatedMonthLine = EntityExtractor.extract(
     from: [EntityExtractor.Line(text: "Dec 25, 2026 — Dec 25, 2026", lineID: 4_243)]
 )
 checkEqual("overlap yields one distinct month date row", repeatedMonthLine.count, 1)
+
+// A rejected candidate still reserves its span, so an overlapping valid
+// candidate cannot be stored. The synthetic 16-digit `+` group fails
+// `isPhoneCandidate` (the reference's 15-digit cap) and its span covers the
+// numeric date inside it; that date is valid in isolation but is blocked here.
+// Only the independent date after "due" survives, with the line id. With
+// reservation disabled this line would yield two date rows.
+let reservedRejectedSpan = EntityExtractor.extract(
+    from: [EntityExtractor.Line(
+        text: "+123 2026-12-13 12345 and due 2026-12-14", lineID: 4_244
+    )]
+)
+check(
+    "rejected span is over the phone digit cap",
+    EntityExtractor.validatedPhone("+123 2026-12-13 12345") == nil
+)
+check(
+    "overlapped date is valid in isolation",
+    EntityExtractor.isCalendarDate("2026-12-13")
+)
+checkEqual("reserved rejected span yields one row", reservedRejectedSpan.count, 1)
+checkEqual(
+    "reserved span blocks only the overlapped date",
+    reservedRejectedSpan.map(\.value),
+    ["2026-12-14"]
+)
+checkEqual(
+    "reserved span keeps the line id",
+    reservedRejectedSpan.map(\.lineID),
+    [4_244]
+)
 
 // MARK: v2 entity/score re-derivation (v2 generation, scratch database, synthetic lines)
 
