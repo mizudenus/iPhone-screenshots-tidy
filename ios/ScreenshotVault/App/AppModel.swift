@@ -68,6 +68,10 @@ final class AppModel: ObservableObject {
     @Published var reviewRows: [ReviewRow] = []
     @Published var reviewCounts = VaultDatabase.ReviewQueueCounts()
     @Published var reviewLoadState: ReviewLoadState = .idle
+    /// Review's snapshot bound, shared with the R2 selection prune: a snapshot
+    /// shorter than this is complete, so a selected identifier missing from it
+    /// really is gone.
+    nonisolated static let reviewRowsLimit = 5_000
     /// Whole-GB free space on the app volume, refreshed on launch, refresh, and
     /// scan start. Gate evidence reports this integer.
     @Published private(set) var freeDiskGB = 0
@@ -488,7 +492,7 @@ final class AppModel: ObservableObject {
         if reviewLoadState == .idle { reviewLoadState = .loading }
         let snapshot: (rows: [ReviewRow], counts: VaultDatabase.ReviewQueueCounts)? =
             await Task.detached(priority: .userInitiated) {
-                guard let rows = try? database.reviewRows(),
+                guard let rows = try? database.reviewRows(limit: AppModel.reviewRowsLimit),
                       let counts = try? database.decisionCounts() else {
                     return nil
                 }
@@ -506,6 +510,28 @@ final class AppModel: ObservableObject {
     func reviewRow(assetID: String) -> ReviewRow? {
         guard let database else { return nil }
         return try? database.reviewRow(assetID: assetID)
+    }
+
+    /// One keyset page for a Review tag chip (R2 Select All). Nil means the
+    /// vault read failed; the caller keeps the selection it already has.
+    func loadReviewChipPage(
+        chip: ReviewChip,
+        after cursor: CleanupPageCursor? = nil,
+        limit: Int = Cleanup.pageSize
+    ) async -> CleanupPage? {
+        guard let database else { return nil }
+        return await Task.detached(priority: .userInitiated) {
+            try? database.reviewChipPage(chip: chip, after: cursor, limit: limit)
+        }.value
+    }
+
+    /// Exact per-chip reviewable counts for Select All (R2). Nil on a failed
+    /// read, so the view never mistakes zero for "nothing to select".
+    func loadReviewSelectionCounts() async -> ReviewSelectionCounts? {
+        guard let database else { return nil }
+        return await Task.detached(priority: .userInitiated) {
+            try? database.reviewSelectionCounts()
+        }.value
     }
 
     /// Applies one review label. A label only: no PhotoKit change is requested.
@@ -597,7 +623,10 @@ final class AppModel: ObservableObject {
             score: row.score,
             reason: row.reason,
             decision: row.decision,
-            sourceApp: label
+            sourceApp: label,
+            ocrLineCount: row.ocrLineCount,
+            hasOCRText: row.hasOCRText,
+            cardCount: row.cardCount
         )
     }
 

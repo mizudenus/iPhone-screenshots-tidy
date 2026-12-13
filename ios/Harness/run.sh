@@ -31,6 +31,7 @@ swiftc -swift-version 5 -o "$WORK/harness" \
   "$REPO/ios/ScreenshotVault/Data/UsefulnessScorer.swift" \
   "$REPO/ios/ScreenshotVault/Data/Card.swift" \
   "$REPO/ios/ScreenshotVault/Data/Review.swift" \
+  "$REPO/ios/ScreenshotVault/Data/ReviewTags.swift" \
   "$REPO/ios/ScreenshotVault/Data/CardExport.swift" \
   "$REPO/ios/ScreenshotVault/Data/CardExportFile.swift" \
   "$REPO/ios/ScreenshotVault/Data/Cleanup.swift" \

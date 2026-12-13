@@ -48,15 +48,16 @@ Full rules: `AGENTS.md` (Hard constraints, Data governance) and
 | **1. Ingestion + search** | PhotoKit screenshots, Vision OCR, FTS5, search UI | **Done** | Sim gate 2026-12-12; device 1,100/1,100 then full library 14,979/14,979 indexed, 0 failed, 547,855 OCR lines; search p95 6.54 ms at 40,181 lines (gate 30 ms); Duolingo 23/23. |
 | **2. Capture + filter** | Entities, usefulness, source app, cards, single-card export | **Done** | B1/C1 signed `e05b2f0`; entity candidate v3 `68bbc7c`; X0 export `f710a6c`; usefulness v1 upheld on the device corpus (`38af394`). Labels remain provisional. |
 | **3. Organize** | Multi-card export; semantic search | **Partial** | X1 multi-card export merged `0427afc`. Semantic search **parked NO-GO** (`reports/governance/csem6-ruling-2026-12-13.md`): OS model absent on fresh simulators, storage and paraphrase thresholds unmet. |
-| **4. Reviewed deletion** | Text-reviewed batch deletion of originals | **Merged; R1 in progress** | C-DEL-1…7 canonical; code C4-1…C4-10 APPROVED, merged `1c90ee3`; gates PASS on merged main (`1817041`). R1 (Photos-like grid, Select All, Keep rail) ruled `18c8af7`, spec merged `51d194b`; implementation on `agent/iris`, **not merged**. |
+| **4. Reviewed deletion** | Text-reviewed batch deletion of originals | **Merged; R1 integrated** | C-DEL-1…7 canonical; code C4-1…C4-10 APPROVED, merged `1c90ee3`. R1 ruled `18c8af7`; Sentinel wave review APPROVED (`a753eff`); merged `0d98c13`–`6045d3b`; Vera gate **PASS WITH GAPS** at `6045d3b` (harness 1040, sim 23/23, C0 44.9/46.7 ms); device run pending approval. |
 | **5. Editor** | Crop, annotate, redact | **Not started** | Any image/thumbnail storage needs its own privacy review before code. |
 | **6. Release** | TestFlight, App Store, privacy manifest | **Not started** | Signing expires 2026-12-18. |
 
 ## 5. What happens next (ordered)
 
-1. **Close R1.** Finish Iris's build (grid + selection model + D9–D13 harness) → Sentinel code
-   scope review → Vera D1–D13 gate including the re-measured first-page budget → synthetic
-   device run of the new flow → merge. R1 is not shipped until all of that lands.
+1. **Device pass of R1.** Install the `6045d3b` build and run the new grid/selection flow on
+   the approved synthetic fixtures → this is the last missing device evidence for R1. It
+   still needs explicit user approval for the deletion step. R1 is otherwise merged and
+   gated (harness 1040, sim 23/23, C0 44.9/46.7 ms).
 2. **Human device checks** (bots cannot do these): VoiceOver speech/focus, Dynamic Type
    AX-XXXL, Recently Deleted placement, real tap flows, real N>1 share/cancel.
 3. **Signing renewal** before 2026-12-18.
@@ -72,7 +73,7 @@ Full rules: `AGENTS.md` (Hard constraints, Data governance) and
 
 | Item | Owner | State |
 |---|---|---|
-| R1 implementation + review + gates | Iris → Sentinel → Vera | In progress |
+| R1 implementation + review + gates | Iris → Sentinel → Vera | Merged `6045d3b`; gate PASS WITH GAPS; device pass pending approval |
 | Device deletion on a synthetic library | Human user | Approved in principle; not executed |
 | VoiceOver, Dynamic Type, tap paths, Recently Deleted placement | Human user | NOT INSPECTABLE by bots |
 | X1-5 real N>1 share/cancel and airplane-mode identity | Human user | NOT INSPECTABLE; X1-4 is PARTIAL |
@@ -85,7 +86,7 @@ Full rules: `AGENTS.md` (Hard constraints, Data governance) and
 |---|---|---|
 | Search latency | p95 < 30 ms at 1,000 assets | 6.54 ms p95 over 40,181 lines (device); synthetic 12.7 ms |
 | Duolingo recall | All known matches recovered | 23/23 screenshots, 115/115 content tokens |
-| C0 first page + counts (R1) | p50 ≤ 250 ms, p95 ≤ 500 ms on the synthetic 14,979-row vault | Pre-R1 path: p50 35.8 / p95 41.2 ms. **R1 not transferable until re-measured** |
+| C0 first page + counts (R1) | p50 ≤ 250 ms, p95 ≤ 500 ms on the synthetic 14,979-row vault | **Met on host** at `6045d3b`: p50 44.9 / p95 46.7 ms (realistic); dense diagnostic 85.2/87.5 ms. Device C0 not measured. |
 | Gate evidence | Exactly 20 aggregate keys | Enforced by sim/device gates |
 | Cleanup cap | 50 per batch, enforced at selection and execution | Shipped |
 
@@ -96,7 +97,7 @@ Full rules: `AGENTS.md` (Hard constraints, Data governance) and
 | Vision misses stylized UI text | RapidOCR offline fallback; Phase 0 benchmark | Fallback is not embedded; rare misses stay unindexed |
 | App Store review rejects a delete feature | User-initiated, system-confirmed, never automatic | A "mark for deletion" fallback is not implemented |
 | No image copy → visual detail is gone after Recently Deleted expires | Mandatory per-item text review; keep-original default; no purge | Irrecoverable by design; the review screen is the safety net |
-| Large-library performance | Scan caps, paging, off-main reads, budgets | R1 first-page cost is not measured yet |
+| Large-library performance | Scan caps, paging, off-main reads, budgets | R1 host benchmark met (p95 46.7 ms); device first-page cost and later-page walks not measured |
 | Usefulness labels are provisional | Thresholds frozen until calibrated | Mis-banding is possible; it never deletes |
 | Host cannot run XCUITest/VoiceOver | simctl gate + human device tasks | Tap/VoiceOver/Dynamic Type checks stay open |
 

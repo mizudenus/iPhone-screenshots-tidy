@@ -40,10 +40,10 @@ Last updated: 2026-12-14.
 | F4 entities/usefulness/source app/cards | harness parity tests + device entity counts | Harness | Verifiable |
 | F5 export X0/X1 | harness serializers; launch sweep runtime | Harness + sim | File cleanup verifiable; share/tap NOT INSPECTABLE |
 | F6 cleanup C-DEL-1…7 | harness C4/D9–D13; sim static states | Harness + sim | Selection model verifiable; taps NOT INSPECTABLE |
-| F6.8–F6.11 R1 grid/Select All/Keep | harness (model), sim screenshots (static) | Harness | Checkmarks/notices tap-dependent; p95 unmeasured |
+| F6.8–F6.11 R1 grid/Select All/Keep | harness (model), sim screenshots (static) | Harness | Gated at `6045d3b` (harness 1040, 7 synthetic screens); checkmarks/notices tap-dependent; device p95 unmeasured |
 | F7 semantic search | none | — | Parked; must prove offline model first |
 | F8 governance/evidence | `gate.json` key check, privacy sweeps in each gate | Gate + audit | Verifiable |
-| NFR-1.2 C0 budget | `benchmarks/cleanup_latency/` | Benchmark | Pre-R1 met; **R1 unmeasured** |
+| NFR-1.2 C0 budget | `benchmarks/cleanup_latency/` | Benchmark | **Met on host at `6045d3b`**: p50 44.9 / p95 46.7 ms realistic; dense diagnostic; device unmeasured |
 | NFR-4 accessibility | `scripts/a11y_shots.sh` + human pass | Sim + human | Dynamic Type truncation verifiable; VoiceOver human |
 | NFR-7 build quality | typecheck + Debug/Release builds + harness | Build | Verifiable |
 

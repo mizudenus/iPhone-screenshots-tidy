@@ -41,6 +41,9 @@ enum ReviewSort: String, CaseIterable, Identifiable {
     case newest
     case oldest
 
+    /// R2 (F6.12): the tag chips open on newest-first.
+    static let `default`: ReviewSort = .newest
+
     var id: String { rawValue }
 
     var label: String {
@@ -62,12 +65,60 @@ struct ReviewRow: Identifiable, Equatable {
     let reason: String?
     let decision: ReviewDecision?
     let sourceApp: SourceAppLabel
+    /// OCR line count for the shipped cleanup order and the content rule.
+    let ocrLineCount: Int
+    /// SQL saw at least one non-whitespace OCR line (R1 content rule).
+    let hasOCRText: Bool
+    /// Readable cards that carry content (C4-9 tolerant decode).
+    let cardCount: Int
+
+    init(
+        assetID: String,
+        createdAt: Date?,
+        score: Double?,
+        reason: String?,
+        decision: ReviewDecision?,
+        sourceApp: SourceAppLabel,
+        ocrLineCount: Int = 0,
+        hasOCRText: Bool = false,
+        cardCount: Int = 0
+    ) {
+        self.assetID = assetID
+        self.createdAt = createdAt
+        self.score = score
+        self.reason = reason
+        self.decision = decision
+        self.sourceApp = sourceApp
+        self.ocrLineCount = ocrLineCount
+        self.hasOCRText = hasOCRText
+        self.cardCount = cardCount
+    }
 
     var id: String { assetID }
     var band: ReviewBand? { ReviewBand.from(score: score) }
 
     /// True once usefulness scoring has produced a reason for this asset.
     var isScored: Bool { score != nil }
+
+    /// The R1 reviewable rule, unchanged: indexed with non-whitespace OCR text
+    /// or a non-empty card. A zero-content row is listed, never selectable.
+    var hasContent: Bool { hasOCRText || ocrLineCount > 0 || cardCount > 0 }
+    var isReviewable: Bool { hasContent }
+
+    /// The same row as an R1 cleanup candidate, so Review reuses the R1
+    /// selection, cap, and Select All machinery without a second rule.
+    var cleanupCandidate: CleanupCandidate {
+        CleanupCandidate(
+            assetID: assetID,
+            createdAt: createdAt,
+            score: score,
+            decision: decision,
+            lineCount: ocrLineCount,
+            cardCount: cardCount,
+            hasOCRText: hasOCRText || ocrLineCount > 0,
+            hasCardContent: cardCount > 0
+        )
+    }
 
     func with(decision: ReviewDecision?) -> ReviewRow {
         ReviewRow(
@@ -76,7 +127,10 @@ struct ReviewRow: Identifiable, Equatable {
             score: score,
             reason: reason,
             decision: decision,
-            sourceApp: sourceApp
+            sourceApp: sourceApp,
+            ocrLineCount: ocrLineCount,
+            hasOCRText: hasOCRText,
+            cardCount: cardCount
         )
     }
 }
@@ -135,6 +189,32 @@ enum ReviewCopy {
     static let whyTitle = "Why this?"
     static let whyScored = "Scored with rules on this iPhone."
     static let whyOverride = "Your choices override the score."
+
+    // MARK: R2 tag chips (F6.12/F6.14/F6.15)
+
+    // Binding copy from Nova's R2 spec §8 ruling 23. A tag *is* the stored
+    // decision.
+    static let chipAll = "All"
+    static let chipUnreviewed = "Unreviewed"
+    static let chipKeep = "Keep"
+    static let chipNeedsLook = "Needs a look"
+    static let chipNotUseful = "Not useful"
+
+    /// Chip label with its exact count, e.g. "Unreviewed 12".
+    static func chipLabel(_ title: String, count: Int) -> String {
+        "\(title) \(count)"
+    }
+
+    /// The select-mode Cleanup action, e.g. "Review 3…" (N = 0 stays visible
+    /// and disabled). Never labeled "Delete".
+    static func cleanupAction(_ count: Int) -> String {
+        "Review \(count)…"
+    }
+
+    /// VoiceOver hints for one row: unchanged outside select mode; in select
+    /// mode the same tap now toggles the in-memory selection.
+    static let openHint = "Double-tap to open."
+    static let selectHint = "Double-tap to select."
 
     /// Maps the closed reason vocabulary to one plain sentence. Unknown values
     /// degrade to a neutral sentence rather than leaking raw text.

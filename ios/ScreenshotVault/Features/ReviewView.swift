@@ -1,23 +1,24 @@
 import SwiftUI
 
-/// R0 — the review queue (spec §6). A decision is a label only; this screen
-/// never deletes, moves, archives, or hides a screenshot.
+/// R0/R2 — the review queue (spec §6, F6.12–F6.15). A decision is a label
+/// only; this screen never deletes, moves, archives, or hides a screenshot.
+///
+/// R2: the tag chips on top group by the stored decision (Keep / Needs a look /
+/// Not useful / Unreviewed) with exact counts. Select mode reuses the R1
+/// in-memory selection (50-cap, exact counts, no silent growth) and the R1
+/// bounded Select All walk per chip. Cleanup is an action on that selection and
+/// opens the existing text-review flow with exactly those items; the deletion
+/// guardrails (C-DEL-1…7) are unchanged.
 struct ReviewView: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private enum Segment: String {
-        case needsReview
-        case all
-
-        var label: String {
-            switch self {
-            case .needsReview: "Needs review"
-            case .all: "All screenshots"
-            }
-        }
-    }
+    #if DEBUG
+    /// UI-evidence fixture: synthetic rows only, no PhotoKit read, no real OCR
+    /// text, no user card. Inert in Release.
+    private var preview: ReviewPreview?
+    #endif
 
     private struct BatchUndo {
         let decision: ReviewDecision
@@ -25,18 +26,40 @@ struct ReviewView: View {
         let previous: [(assetID: String, decision: ReviewDecision?)]
     }
 
-    @State private var segment: Segment = .needsReview
-    @State private var sort: ReviewSort = .suggested
+    @State private var chip: ReviewChip = .default
+    @State private var sort: ReviewSort = .default
     @State private var selectMode = false
-    @State private var selection: Set<String> = []
+    @State private var selection = CleanupSelection()
+    @State private var selectionCounts: ReviewSelectionCounts?
+    @State private var selectingAll = false
+    @State private var selectAllGeneration = 0
     @State private var pendingBatch: ReviewDecision?
     @State private var batchUndo: BatchUndo?
     @State private var undoTask: Task<Void, Never>?
+    @State private var notice: String?
+    @State private var noticeTask: Task<Void, Never>?
+    @State private var showsCleanup = false
+    @State private var cleanupSeedIDs: [String] = []
+    @State private var previewApplied = false
+
+    init() {
+        #if DEBUG
+        preview = nil
+        #endif
+    }
+
+    #if DEBUG
+    init(preview: ReviewPreview) {
+        self.preview = preview
+    }
+    #endif
 
     var body: some View {
         NavigationStack {
             Group {
-                if model.reviewLoadState == .failed {
+                if isPreview {
+                    queueContent
+                } else if model.reviewLoadState == .failed {
                     failedState
                 } else if model.reviewLoadState != .ready && model.reviewRows.isEmpty {
                     loadingState
@@ -53,46 +76,58 @@ struct ReviewView: View {
             .toolbar {
                 if canSelect {
                     ToolbarItem(placement: .topBarTrailing) {
-                        Button(selectMode ? "Done" : "Select") {
+                        Button(selectMode ? "Done" : CleanupCopy.select) {
                             setSelectMode(!selectMode)
                         }
                         .accessibilityIdentifier("review.select")
                     }
                 }
             }
-            .task {
-                if model.reviewLoadState == .idle { await model.loadReview() }
+            .navigationDestination(isPresented: $showsCleanup) {
+                CleanupView(seededIDs: cleanupSeedIDs)
             }
+            .task { await start() }
             .onChange(of: model.stats.indexed) { _, _ in
+                guard !isPreview else { return }
                 Task { await model.loadReview() }
             }
-            .onChange(of: segment) { _, _ in
-                selection.removeAll()
+            .onChange(of: model.reviewRows) { _, rows in
+                guard !isPreview else { return }
+                handleRowsChanged(rows)
+            }
+            .onChange(of: model.reviewCounts) { _, _ in
+                refreshSelectionCountsAfterChange()
             }
             .onChange(of: model.selectedTab) { _, tab in
-                if tab != 3 {
-                    setSelectMode(false)
-                    selection.removeAll()
-                }
+                if tab != 3 { setSelectMode(false) }
             }
         }
     }
 
     private var canSelect: Bool {
-        model.reviewLoadState == .ready
-            && !filtered.isEmpty
-            && model.reviewRows.contains(where: { $0.isScored })
+        guard !filtered.isEmpty else { return false }
+        if isPreview { return true }
+        return model.reviewLoadState == .ready && rows.contains(where: { $0.isScored })
+    }
+
+    private var rows: [ReviewRow] { previewRows ?? model.reviewRows }
+
+    private var chipCounts: ReviewChipCounts {
+        if let previewChipCounts { return previewChipCounts }
+        return ReviewChipCounts(queue: model.reviewCounts)
     }
 
     private var filtered: [ReviewRow] {
-        let base = segment == .needsReview
-            ? model.reviewRows.filter { $0.decision == nil }
-            : model.reviewRows
-        return ReviewSorting.sorted(base, by: sort)
+        ReviewChipFiltering.ordered(rows, chip: chip, sort: sort)
     }
 
     private var scoredCount: Int {
-        model.reviewRows.filter { $0.isScored }.count
+        rows.filter { $0.isScored }.count
+    }
+
+    private var effectiveSelectionCounts: ReviewSelectionCounts? {
+        if let previewSelectionCounts { return previewSelectionCounts }
+        return selectionCounts
     }
 
     // MARK: Queue
@@ -112,13 +147,12 @@ struct ReviewView: View {
                         footer
                     }
                 }
-                cleanupSection
             }
             .listStyle(.plain)
             .accessibilityIdentifier("review.list")
         }
         .safeAreaInset(edge: .bottom) {
-            if selectMode || pendingBatch != nil || batchUndo != nil {
+            if selectMode || pendingBatch != nil || batchUndo != nil || notice != nil {
                 bottomBar
             }
         }
@@ -127,30 +161,50 @@ struct ReviewView: View {
     @ViewBuilder
     private func rowLink(_ row: ReviewRow) -> some View {
         if selectMode {
+            let reviewable = row.isReviewable
             Button {
-                toggleSelection(row.assetID)
+                toggleSelection(row)
             } label: {
                 HStack(spacing: 10) {
-                    selectionMark(row.assetID)
-                    ReviewRowView(row: row, selecting: true)
+                    selectionMark(row, enabled: reviewable)
+                    ReviewRowView(
+                        row: row,
+                        selecting: true,
+                        reviewable: reviewable,
+                        showsThumbnail: !isPreview
+                    )
                 }
             }
             .buttonStyle(.plain)
+            .disabled(!reviewable)
+            .accessibilityIdentifier("review.row")
+        } else if isPreview {
+            ReviewRowView(
+                row: row, reviewable: row.isReviewable, showsThumbnail: false
+            )
             .accessibilityIdentifier("review.row")
         } else {
             NavigationLink {
                 ReviewItemView(assetID: row.assetID)
             } label: {
-                ReviewRowView(row: row, selecting: false)
+                ReviewRowView(row: row, selecting: false, reviewable: row.isReviewable)
             }
             .accessibilityIdentifier("review.row")
         }
     }
 
-    private func selectionMark(_ id: String) -> some View {
-        Image(systemName: selection.contains(id) ? "checkmark.circle.fill" : "circle")
+    private func selectionMark(_ row: ReviewRow, enabled: Bool) -> some View {
+        let symbol: String
+        if !enabled {
+            symbol = "circle.dashed"
+        } else {
+            symbol = selection.contains(row.assetID) ? "checkmark.circle.fill" : "circle"
+        }
+        return Image(systemName: symbol)
             .font(.title3)
-            .foregroundStyle(selection.contains(id) ? Color.accentColor : Color.secondary)
+            .foregroundStyle(
+                enabled && selection.contains(row.assetID) ? Color.accentColor : Color.secondary
+            )
             .frame(width: 44, height: 44)
             .accessibilityHidden(true)
     }
@@ -167,7 +221,7 @@ struct ReviewView: View {
                 .foregroundStyle(.secondary)
                 .accessibilityIdentifier("review.counts")
 
-            segmentControl
+            chipsRow
 
             HStack {
                 Spacer()
@@ -196,38 +250,44 @@ struct ReviewView: View {
     }
 
     private var countCaption: String {
-        "\(model.reviewCounts.undecided) to review · \(model.reviewCounts.indexed) total"
+        "\(chipCounts.unreviewed) to review · \(chipCounts.indexed) total"
     }
 
-    private var segmentControl: some View {
-        HStack(spacing: 0) {
-            segmentButton(.needsReview, id: "review.segment.review")
-            segmentButton(.all, id: "review.segment.all")
-        }
-        .padding(2)
-        .background(Color(.secondarySystemBackground), in: Capsule())
-        .overlay(Capsule().strokeBorder(Color(.separator), lineWidth: 0.5))
-    }
-
-    private func segmentButton(_ value: Segment, id: String) -> some View {
-        let selected = segment == value
-        return Button {
-            withAnimation(reduceMotion ? nil : .default) { segment = value }
-        } label: {
-            Text(value.label)
-                .font(.subheadline.weight(selected ? .semibold : .regular))
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 7)
-                .background {
-                    if selected {
-                        Capsule().fill(Color(.systemBackground))
-                            .shadow(color: .black.opacity(0.08), radius: 2, y: 1)
-                    }
+    /// F6.12: five chips, each with its exact stored-decision count.
+    private var chipsRow: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 8) {
+                ForEach(ReviewChip.allCases) { item in
+                    chipButton(item)
                 }
+            }
+            .padding(.vertical, 2)
+        }
+        .scrollIndicators(.hidden)
+        .accessibilityIdentifier("review.chips")
+    }
+
+    private func chipButton(_ item: ReviewChip) -> some View {
+        let selected = chip == item
+        let count = chipCounts.count(for: item)
+        return Button {
+            changeChip(item)
+        } label: {
+            Text(ReviewCopy.chipLabel(item.title, count: count))
+                .font(.subheadline.weight(selected ? .semibold : .regular))
+                .lineLimit(1)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .frame(minHeight: 44)
+                .foregroundStyle(selected ? Color.white : Color.primary)
+                .background(
+                    selected ? Color.accentColor : Color(.secondarySystemFill),
+                    in: Capsule()
+                )
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .accessibilityIdentifier(id)
+        .accessibilityIdentifier(item.identifier)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
@@ -242,38 +302,25 @@ struct ReviewView: View {
         .accessibilityIdentifier("review.footer")
     }
 
-    /// Phase 4 entry (spec §3.1): the Cleanup flow lives in the Review footer
-    /// area, not in a tab and not in the Library toolbar. It only pushes C0;
-    /// nothing is deleted from this screen.
-    private var cleanupSection: some View {
-        Section {
-            NavigationLink {
-                CleanupView()
-            } label: {
-                Label("Cleanup", systemImage: "trash")
-                    .frame(minHeight: 44)
-            }
-            .accessibilityIdentifier("review.cleanup")
-        }
-    }
-
     private var emptyQueueSection: some View {
         Section {
             VStack(spacing: 10) {
-                Image(systemName: "checkmark.seal")
+                Image(systemName: chip == .unreviewed ? "checkmark.seal" : "line.3.horizontal.decrease.circle")
                     .font(.largeTitle)
                     .foregroundStyle(.secondary)
-                Text("Nothing to review.")
+                Text(chip == .unreviewed ? "Nothing to review." : CleanupCopy.emptyFilterTitle)
                     .font(.headline)
                 Text(
-                    "Decisions are saved on this iPhone. You can revisit any screenshot under All screenshots."
+                    chip == .unreviewed
+                        ? "Decisions are saved on this iPhone. You can revisit any screenshot under All screenshots."
+                        : CleanupCopy.emptyFilterBody
                 )
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
-                if segment == .needsReview {
-                    Button("Show all screenshots") {
-                        withAnimation(reduceMotion ? nil : .default) { segment = .all }
+                if chip != .all {
+                    Button(ReviewCopy.chipAll) {
+                        changeChip(.all)
                     }
                     .buttonStyle(.bordered)
                     .frame(minHeight: 44)
@@ -307,7 +354,7 @@ struct ReviewView: View {
             Text("Working out what's useful — on this iPhone.")
                 .font(.headline)
                 .multilineTextAlignment(.center)
-            Text("Scoring \(scoredCount) of \(model.reviewCounts.indexed)")
+            Text("Scoring \(scoredCount) of \(chipCounts.indexed)")
                 .font(.caption)
                 .foregroundStyle(.secondary)
             Text(ReviewCopy.footerPrivacy)
@@ -351,23 +398,154 @@ struct ReviewView: View {
         .accessibilityIdentifier("review.state.error")
     }
 
-    // MARK: Selection and batch
+    // MARK: Chips
 
-    private func setSelectMode(_ enabled: Bool) {
-        selectMode = enabled
-        if !enabled { selection.removeAll() }
-    }
-
-    private func toggleSelection(_ id: String) {
-        if selection.contains(id) {
-            selection.remove(id)
-        } else {
-            selection.insert(id)
+    /// A chip change is a new group. In select mode the current selection and
+    /// acks no longer apply, so they are cleared and the existing list-changed
+    /// notice says so; outside select mode the change is silent.
+    private func changeChip(_ newChip: ReviewChip) {
+        guard newChip != chip else { return }
+        let wasSelecting = selectMode
+        withAnimation(reduceMotion ? nil : .default) { chip = newChip }
+        clearSelection()
+        if let text = ReviewChipChange.notice(wasSelecting: wasSelecting) {
+            showNotice(text)
         }
     }
 
+    // MARK: Selection and batch
+
+    private func setSelectMode(_ enabled: Bool) {
+        if !enabled {
+            clearSelection()
+        }
+        selectMode = enabled
+        if enabled, !isPreview, selectionCounts == nil {
+            Task { await loadSelectionCounts() }
+        }
+    }
+
+    private func clearSelection() {
+        selection.clear()
+        selectAllGeneration += 1
+        selectingAll = false
+        pendingBatch = nil
+    }
+
+    private func toggleSelection(_ row: ReviewRow) {
+        guard row.isReviewable else { return }
+        let change = selection.toggle(row.cleanupCandidate)
+        if change.refused { showNotice(CleanupCopy.capNotice) }
+    }
+
+    /// R1-5: a refreshed row whose label or content changed is unselected, and
+    /// a selected screenshot that is gone from a complete snapshot is dropped.
+    /// Neither can leave an invisible stale item in a Cleanup batch.
+    private func handleRowsChanged(_ rows: [ReviewRow]) {
+        var changed = selection.reconcile(loaded: rows.map(\.cleanupCandidate)).changed
+        if model.reviewLoadState == .ready, rows.count < AppModel.reviewRowsLimit {
+            let live = Set(rows.map(\.assetID))
+            for id in selection.identifiers where !live.contains(id) {
+                _ = selection.remove(id)
+                changed = true
+            }
+        }
+        if changed { showNotice(CleanupCopy.listChangedNotice) }
+    }
+
+    private func loadSelectionCounts() async {
+        guard !isPreview else { return }
+        selectionCounts = await model.loadReviewSelectionCounts()
+    }
+
+    /// Exact per-chip counts change with every label change; reload them only
+    /// while the counts are visible in the action bar.
+    private func refreshSelectionCountsAfterChange() {
+        guard !isPreview, selectMode else { return }
+        selectionCounts = nil
+        Task { await loadSelectionCounts() }
+    }
+
+    private func runSelectAll() {
+        guard let counts = effectiveSelectionCounts else { return }
+        let activeChip = chip
+        if selection.isComplete(
+            filterCount: counts.reviewable(for: activeChip),
+            filterKeptCount: counts.kept(for: activeChip)
+        ) {
+            _ = selection.deselectAll()
+            return
+        }
+        if isPreview {
+            let plan = CleanupSelectAll.Plan(
+                candidates: filtered.filter(\.isReviewable).map(\.cleanupCandidate),
+                stop: .exhausted,
+                pagesRead: 1
+            )
+            handleSelectionChange(
+                ReviewChipSelectAll.apply(
+                    plan: plan, chip: activeChip, counts: counts, selection: &selection
+                )
+            )
+            return
+        }
+        guard !selectingAll else { return }
+        selectingAll = true
+        selectAllGeneration += 1
+        let generation = selectAllGeneration
+        Task { @MainActor in
+            let plan = await CleanupSelectAll.walk(
+                exactFilterCount: counts.reviewable(for: activeChip),
+                room: Cleanup.maxSelectionCount - selection.count,
+                alreadySelected: selection.identifiers,
+                scope: { activeChip.includes($0.decision) }
+            ) { cursor in
+                await model.loadReviewChipPage(chip: activeChip, after: cursor)
+            }
+            guard generation == selectAllGeneration, chip == activeChip, selectMode else {
+                return
+            }
+            selectingAll = false
+            guard plan.stop == .cap || plan.stop == .exhausted else {
+                // A failed or stalled read never grows or clears the selection.
+                showNotice(CleanupCopy.failedBody)
+                return
+            }
+            handleSelectionChange(
+                ReviewChipSelectAll.apply(
+                    plan: plan, chip: activeChip, counts: counts, selection: &selection
+                )
+            )
+        }
+    }
+
+    private func handleSelectionChange(_ change: CleanupSelectionChange) {
+        if let text = change.noticeText { showNotice(text) }
+    }
+
+    private var selectAllTitle: String {
+        guard let counts = effectiveSelectionCounts else { return CleanupCopy.selectAll }
+        return ReviewChipSelectAll.title(chip: chip, counts: counts, selection: selection)
+    }
+
+    private var selectAllEnabled: Bool {
+        guard let counts = effectiveSelectionCounts else { return false }
+        return ReviewChipSelectAll.isEnabled(chip: chip, counts: counts, selection: selection)
+    }
+
+    // MARK: Bottom bar
+
     private var bottomBar: some View {
         VStack(spacing: 10) {
+            if let notice {
+                Text(notice)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityIdentifier("review.notice")
+            }
+
             if let batch = pendingBatch {
                 VStack(alignment: .leading, spacing: 10) {
                     Text(ReviewCopy.batchQuestion(batch, count: selection.count))
@@ -380,7 +558,7 @@ struct ReviewView: View {
                         .buttonStyle(.borderedProminent)
                         .frame(minHeight: 44)
                         .accessibilityIdentifier("review.batch.confirm")
-                        Button("Cancel") {
+                        Button(CleanupCopy.cancel) {
                             pendingBatch = nil
                         }
                         .buttonStyle(.bordered)
@@ -415,20 +593,69 @@ struct ReviewView: View {
             }
 
             if selectMode && pendingBatch == nil {
-                HStack(spacing: 8) {
-                    batchButton(.keep)
-                    batchButton(.review)
-                    batchButton(.discard)
-                    Button("Cancel") { setSelectMode(false) }
-                        .buttonStyle(.bordered)
-                        .frame(minHeight: 44)
-                        .accessibilityIdentifier("review.batch.cancel")
-                }
+                selectBar
             }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .background(.bar)
+    }
+
+    private var selectBar: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Text(CleanupCopy.selectionCount(selection.count))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("review.selectionCount")
+                Spacer(minLength: 8)
+                Button(selectAllTitle) { runSelectAll() }
+                    .buttonStyle(.bordered)
+                    .frame(minHeight: 44)
+                    .disabled(!selectAllEnabled)
+                    .accessibilityIdentifier("review.selectAll")
+            }
+
+            actionRow
+
+            Button {
+                openCleanup()
+            } label: {
+                Text(ReviewCleanupAction.title(selection.count))
+                    .font(.headline)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(!ReviewCleanupAction.isEnabled(selection.count))
+            .accessibilityIdentifier("review.cleanup.action")
+        }
+    }
+
+    /// Same three label actions as R0, plus Cancel; the Cleanup action below
+    /// them is the only destructive-adjacent path and still opens text review.
+    @ViewBuilder
+    private var actionRow: some View {
+        if dynamicTypeSize.isAccessibilitySize {
+            VStack(spacing: 8) {
+                batchButton(.keep)
+                batchButton(.review)
+                batchButton(.discard)
+                Button(CleanupCopy.cancel) { setSelectMode(false) }
+                    .buttonStyle(.bordered)
+                    .frame(minHeight: 44)
+                    .accessibilityIdentifier("review.batch.cancel")
+            }
+        } else {
+            HStack(spacing: 8) {
+                batchButton(.keep)
+                batchButton(.review)
+                batchButton(.discard)
+                Button(CleanupCopy.cancel) { setSelectMode(false) }
+                    .buttonStyle(.bordered)
+                    .frame(minHeight: 44)
+                    .accessibilityIdentifier("review.batch.cancel")
+            }
+        }
     }
 
     private func batchButton(_ decision: ReviewDecision) -> some View {
@@ -442,8 +669,11 @@ struct ReviewView: View {
     }
 
     private func applyBatch(_ decision: ReviewDecision) {
-        let ids = selection
-        guard !ids.isEmpty else { return }
+        let ids = selection.identifiers
+        guard !ids.isEmpty, !isPreview else {
+            pendingBatch = nil
+            return
+        }
         var previous: [(assetID: String, decision: ReviewDecision?)] = []
         for id in ids {
             previous.append((id, model.reviewRows.first { $0.assetID == id }?.decision))
@@ -451,9 +681,22 @@ struct ReviewView: View {
         }
         let undo = BatchUndo(decision: decision, count: ids.count, previous: previous)
         pendingBatch = nil
-        selection.removeAll()
+        clearSelection()
         selectMode = false
         showUndo(undo)
+    }
+
+    /// F6.15: open the existing text-review flow with exactly the selection.
+    private func openCleanup() {
+        guard ReviewCleanupAction.isEnabled(selection.count) else { return }
+        cleanupSeedIDs = orderedSelectionIDs()
+        showsCleanup = true
+    }
+
+    private func orderedSelectionIDs() -> [String] {
+        var ids = filtered.map(\.assetID).filter { selection.contains($0) }
+        ids += selection.identifiers.subtracting(ids).sorted()
+        return ids
     }
 
     private func undoBatch(_ undo: BatchUndo) {
@@ -482,6 +725,69 @@ struct ReviewView: View {
         undoTask = nil
         withAnimation(reduceMotion ? nil : .default) { batchUndo = nil }
     }
+
+    private func showNotice(_ text: String) {
+        noticeTask?.cancel()
+        withAnimation(reduceMotion ? nil : .default) { notice = text }
+        noticeTask = Task {
+            try? await Task.sleep(nanoseconds: 5_000_000_000)
+            guard !Task.isCancelled else { return }
+            withAnimation(reduceMotion ? nil : .default) { notice = nil }
+        }
+    }
+
+    private func start() async {
+        if isPreview {
+            applyPreview()
+            return
+        }
+        if model.reviewLoadState == .idle { await model.loadReview() }
+    }
+
+    // MARK: Preview fixtures
+
+    #if DEBUG
+    private var isPreview: Bool { preview != nil }
+    private var previewRows: [ReviewRow]? {
+        preview.map { _ in ReviewPreviewFixtures.rows }
+    }
+    private var previewChipCounts: ReviewChipCounts? {
+        preview.map { _ in ReviewPreviewFixtures.chipCounts }
+    }
+    private var previewSelectionCounts: ReviewSelectionCounts? {
+        preview.map { _ in ReviewPreviewFixtures.selectionCounts }
+    }
+
+    private func applyPreview() {
+        guard let preview, !previewApplied else { return }
+        previewApplied = true
+        sort = .newest
+        switch preview.screen {
+        case .list:
+            chip = .unreviewed
+        case .select:
+            chip = .unreviewed
+            selectMode = true
+            selection.replaceSelection(
+                ReviewPreviewFixtures.candidates(ReviewPreviewFixtures.selectIDs)
+            )
+            selectionCounts = ReviewPreviewFixtures.selectionCounts
+        case .cleanup:
+            chip = .unreviewed
+            selectMode = true
+            selection.replaceSelection(
+                ReviewPreviewFixtures.candidates(ReviewPreviewFixtures.cleanupIDs)
+            )
+            selectionCounts = ReviewPreviewFixtures.selectionCounts
+        }
+    }
+    #else
+    private var isPreview: Bool { false }
+    private var previewRows: [ReviewRow]? { nil }
+    private var previewChipCounts: ReviewChipCounts? { nil }
+    private var previewSelectionCounts: ReviewSelectionCounts? { nil }
+    private func applyPreview() {}
+    #endif
 }
 
 /// One R0 row: thumbnail, date + badge, one reason, band label. Rendered as a
@@ -489,12 +795,17 @@ struct ReviewView: View {
 struct ReviewRowView: View {
     let row: ReviewRow
     var selecting = false
+    /// R2: false for a zero-content row, which is listed but never selectable.
+    var reviewable = true
+    var showsThumbnail = true
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
-            AssetThumbnail(assetID: row.assetID, size: CGSize(width: 56, height: 78))
-                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .accessibilityHidden(true)
+            if showsThumbnail {
+                AssetThumbnail(assetID: row.assetID, size: CGSize(width: 56, height: 78))
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .accessibilityHidden(true)
+            }
 
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 8) {
@@ -506,7 +817,17 @@ struct ReviewRowView: View {
                     Spacer(minLength: 8)
                     bandLabel
                 }
-                SourceAppBadge(label: row.sourceApp)
+                HStack(spacing: 6) {
+                    SourceAppBadge(label: row.sourceApp)
+                    if !reviewable {
+                        Text(CleanupCopy.noContentBadge)
+                            .font(.caption2.weight(.semibold))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color(.tertiarySystemFill), in: Capsule())
+                            .foregroundStyle(.secondary)
+                    }
+                }
                 Text(ReviewCopy.reasonSentence(row.reason))
                     .font(.subheadline)
                     .fixedSize(horizontal: false, vertical: true)
@@ -553,6 +874,9 @@ struct ReviewRowView: View {
 
     private var accessibilityLabel: String {
         var parts = ["\(dateText).", ReviewCopy.reasonSentence(row.reason), "\(bandText)."]
+        if !reviewable {
+            parts.append(CleanupCopy.noContentBadge + ".")
+        }
         if let app = row.sourceApp.app {
             if row.sourceApp.corrected {
                 parts.append("Source app: \(app), set by you.")
@@ -560,7 +884,93 @@ struct ReviewRowView: View {
                 parts.append("Source app guess: \(app), \(row.sourceApp.band.confidenceWord).")
             }
         }
-        parts.append("Double-tap to open.")
+        parts.append(selecting ? ReviewCopy.selectHint : ReviewCopy.openHint)
         return parts.joined(separator: " ")
     }
 }
+
+#if DEBUG
+/// Preview route selector for the R2 review states. Synthetic rows only; never
+/// reads PhotoKit, the vault, or real OCR text.
+struct ReviewPreview: Identifiable, Equatable {
+    enum Screen: String {
+        /// Chips row with the default Unreviewed group.
+        case list
+        /// Select mode with a two-item selection and the action bar.
+        case select
+        /// Select mode with a full-chip selection so Cleanup shows its count.
+        case cleanup
+    }
+
+    let screen: Screen
+    var id: String { screen.rawValue }
+}
+
+enum ReviewPreviewFixtures {
+    private static let base = Date(timeIntervalSince1970: 1_767_369_600)
+
+    static let rows: [ReviewRow] = [
+        ReviewRow(
+            assetID: "synthetic-01", createdAt: base, score: 0.82,
+            reason: "dense text", decision: nil, sourceApp: .none,
+            ocrLineCount: 12, hasOCRText: true, cardCount: 0
+        ),
+        ReviewRow(
+            assetID: "synthetic-02", createdAt: base.addingTimeInterval(-86_400),
+            score: 0.55, reason: "short lines only", decision: nil, sourceApp: .none,
+            ocrLineCount: 5, hasOCRText: true, cardCount: 0
+        ),
+        ReviewRow(
+            assetID: "synthetic-03", createdAt: base.addingTimeInterval(-172_800),
+            score: 0.61, reason: "contains a link", decision: nil, sourceApp: .none,
+            ocrLineCount: 0, hasOCRText: false, cardCount: 1
+        ),
+        ReviewRow(
+            assetID: "synthetic-04", createdAt: base.addingTimeInterval(-259_200),
+            score: 0.18, reason: "looks like a status bar", decision: nil, sourceApp: .none,
+            ocrLineCount: 0, hasOCRText: false, cardCount: 0
+        ),
+        ReviewRow(
+            assetID: "synthetic-05", createdAt: base.addingTimeInterval(-345_600),
+            score: 0.91, reason: "dense text", decision: .keep, sourceApp: .none,
+            ocrLineCount: 8, hasOCRText: true, cardCount: 0
+        ),
+        ReviewRow(
+            assetID: "synthetic-06", createdAt: base.addingTimeInterval(-432_000),
+            score: 0.42, reason: "low text coverage", decision: .review, sourceApp: .none,
+            ocrLineCount: 3, hasOCRText: true, cardCount: 0
+        ),
+        ReviewRow(
+            assetID: "synthetic-07", createdAt: base.addingTimeInterval(-518_400),
+            score: 0.09, reason: "navigation chrome only", decision: .discard,
+            sourceApp: .none, ocrLineCount: 2, hasOCRText: true, cardCount: 0
+        ),
+        ReviewRow(
+            assetID: "synthetic-08", createdAt: base.addingTimeInterval(-604_800),
+            score: 0.04, reason: "looks like the status bar", decision: .discard,
+            sourceApp: .none, ocrLineCount: 0, hasOCRText: false, cardCount: 0
+        ),
+    ]
+
+    static let chipCounts = ReviewChipCounts(
+        keep: 1, review: 1, notUseful: 2, unreviewed: 4
+    )
+
+    static let selectionCounts = ReviewSelectionCounts(
+        reviewable: 6,
+        reviewableUnreviewed: 3,
+        reviewableKeep: 1,
+        reviewableReview: 1,
+        reviewableNotUseful: 1
+    )
+
+    static let selectIDs = ["synthetic-01", "synthetic-03"]
+    static let cleanupIDs = ["synthetic-01", "synthetic-02", "synthetic-03"]
+
+    static func candidates(_ ids: [String]) -> [CleanupCandidate] {
+        ids.compactMap { id in
+            rows.first { $0.assetID == id }?.cleanupCandidate
+        }
+    }
+}
+#endif

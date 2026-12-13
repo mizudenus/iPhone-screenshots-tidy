@@ -57,7 +57,8 @@ Duolingo case), so this app owns its OCR and its own full-text index.
   `fallbackAttempted`, `fallbackSucceeded`, `freeDiskGB`).
 - Scan crash fix (kept): `pendingIDs(limit: Int.max)` trapped on `Int32`; LIMIT
   binds now use `sqlite3_bind_int64`. XCUITest cannot run on this host
-  (macOS 27 + Xcode 16.4 testmanagerd handshake); the simctl gate is the evidence path.
+  (macOS 27.2 + Xcode 27.2 testmanagerd handshake; older notes said 16.4 — the host
+  toolchain is 27.2); the simctl gate is the evidence path.
 - Latency evidence: the reproducible synthetic harness in `benchmarks/latency_1000/`
   (1,000 assets / 40,000 lines) measures worst p95 12.7 ms against the 30 ms gate; the
   real-OCR harness measured 1.59 ms over 39,983 lines; the full device pass measured
@@ -198,7 +199,22 @@ Duolingo case), so this app owns its OCR and its own full-text index.
   (0 PhotoKit/vault/marker), exact-count, ≤50, no silent growth. Canonical C-DEL-1 must
   be replaced with Sentinel's §7 paragraph (Nova, pre-code) and D9–D13 are the amended
   evidence set. 50-cap unchanged (Atlas ruling 16); "restore" means Keep/back-out before
-  the single confirm — no in-app restore, Recently Deleted only. No R1 code exists yet.
+  the single confirm — no in-app restore, Recently Deleted only.
+- Phase 4 R1 integrated (2026-12-14): Iris's grid merged `0d98c13` from wave HEAD
+  `717c6a8`; Sentinel's single wave review
+  (`reports/governance/phase4-r1-wave-review-2026-12-14.md`) is **APPROVED**, closing
+  R1-1…R1-9 for the statically/harness-verifiable parts with four observations
+  (O-1…O-4), none blocking. O-1 (Select All filled only the loaded page) is fixed at
+  `2ddd547` — a bounded, generation-guarded walk to the 50-cap in shipped keyset order,
+  with the cap notice only when the cap actually blocked the fill. The R1 benchmark
+  `db5504c` measures the real first-page pair (`cleanupCounts` + `cleanupPage`). Vera's
+  gate at `6045d3b` is **PASS WITH GAPS**: harness 1040/1040 (+31 O-1 checks), sim 23/23,
+  939 lines, exactly 20 gate keys, `backupExcluded` true, worst p95 0.631 ms, C0 realistic
+  p50 44.9 / p95 46.7 ms (bar 250/500), seven synthetic preview screens. Gaps =
+  NOT INSPECTABLE: every tap path, real PhotoKit deletion and Recently Deleted,
+  VoiceOver, Dynamic Type, `.limited` as a real permission state, device C0/frame
+  pacing. Device deletion on a synthetic library remains the only device evidence left
+  and still needs explicit user approval; no deletion has been run.
 
 ## Team roster
 
@@ -245,12 +261,21 @@ Risks / open questions:
 Next owner:
 ```
 
-### Governance review cadence (2026-12-14)
+### Governance review cadence (2026-12-14; amended 2026-12-14)
 
-Sentinel reviews at **wave boundaries**, not on every change. One review per wave, of the
-wave's HEAD with `main` already merged in, covering the whole branch diff.
+**Product-owner update:** Sentinel is **dormant until final product sign-off**. There are no
+Sentinel reviews for interim waves or commits. The final sign-off review covers the
+accumulated product diff (all waves since the last sign-off) and is the only Sentinel gate.
 
-**Sentinel review is required when:**
+Dormancy does not relax anything else. PII rules, destructive-action guards, evidence
+honesty, and the hard constraints below bind every commit. Atlas enforces them mechanically
+on every merge: `swiftc -typecheck` (report the host SDK actually used), the data-layer
+harness, a simulator gate per changed HEAD or a declared delta, aggregate-only evidence, and
+the deletion rules (C-DEL-1…7, one `performChanges` site, Recently Deleted only). Anything
+that would weaken a guardrail is still a stop-and-ask, not a judgement call.
+
+The former wave-boundary triggers are superseded by this dormancy until final sign-off:
+
 - a new phase or feature scope is opened (spec before code);
 - a wave is integrated to `main` (the review covers the wave HEAD, not each intermediate
   commit);
@@ -258,13 +283,26 @@ wave's HEAD with `main` already merged in, covering the whole branch diff.
   mutation, schema/indexes, gate keys or evidence format, destructive-action semantics, or
   the governance rules themselves.
 
-**Sentinel review is not required for:** bug fixes and copy inside an already reviewed scope
-(Nova still owns user-facing copy), tests, behaviour-preserving refactors, documentation,
+**Not required at any point:** bug fixes and copy inside an already reviewed scope (Nova
+still owns user-facing copy), tests, behaviour-preserving refactors, documentation,
 performance tuning that does not change semantics, or intermediate commits inside a wave.
 
-A change outside the reviewed diff voids that review and needs a new one. The substance is
-unchanged: PII rules, destructive-action guards, and the hard constraints below bind every
-commit, and Sentinel may still block at any point for a defect found outside review scope.
+### Activation: dormant until triggered (2026-12-14)
+
+The roster is not always-on. Atlas and Iris are the standing loop; everyone else is summoned
+only when their trigger fires and goes dormant again once it is answered.
+
+| Role | Summon when | Dormant otherwise |
+|---|---|---|
+| Nova | any new or changed user-facing screen, flow, or copy; spec/UX questions | yes |
+| Echo | OCR, FTS/search, schema/index, entities, usefulness, or benchmark changes | yes |
+| Vera | every wave gate and any evidence/privacy verification | between waves |
+| Sentinel | final product sign-off only (dormant otherwise, per product-owner direction) | yes |
+
+A routine bug fix, copy edit, test, refactor, or doc change does not summon Nova, Echo, or
+Sentinel unless it falls under a trigger in the tables above. Vera verifies the wave's
+evidence, not every intermediate commit. Summoning a dormant role outside its trigger needs
+the reason stated in the brief. Do not schedule "just in case" reviews or designs.
 
 ## Quality gates
 

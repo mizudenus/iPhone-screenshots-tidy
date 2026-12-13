@@ -12,12 +12,19 @@ struct CleanupView: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.openURL) private var openURL
+    @Environment(\.dismiss) private var dismiss
 
     #if DEBUG
     /// UI-evidence fixture: synthetic candidates and cards only, no PhotoKit
     /// read, no real OCR, no vault row. Inert in Release.
     var preview: CleanupPreview? = nil
     #endif
+
+    /// R2 (F6.15): Review seeds the flow with exactly those selected
+    /// identifiers and opens text review directly. Nil keeps the R1 grid entry.
+    /// The seed is a list of internal identifiers only — no content, no
+    /// decision, and nothing persisted.
+    var seededIDs: [String]? = nil
 
     private enum Phase: Equatable {
         case loading
@@ -46,6 +53,12 @@ struct CleanupView: View {
     /// In-memory, session-only selection + acknowledgements. Cleared on
     /// deselect, filter change, back-out, and relaunch (C-DEL-2).
     @State private var selection = CleanupSelection()
+    /// True while a tapped Select All walks the filter's pages (Sentinel O-1).
+    /// In-memory only; it never deletes or persists anything.
+    @State private var selectingAll = false
+    /// Bumped by every filter change, back-out, and Select All tap so a stale
+    /// page walk can never apply onto a different filter or a cleared selection.
+    @State private var selectAllGeneration = 0
     @State private var preparingReview = false
     @State private var batch: CleanupBatch?
     @State private var showReview = false
@@ -60,6 +73,13 @@ struct CleanupView: View {
     @State private var loadGeneration = 0
     @State private var previewApplied = false
     @State private var didAutoConfirm = false
+    @State private var seededApplied = false
+
+    /// True when Review pushed this flow with an explicit selection.
+    private var isSeeded: Bool {
+        if let seededIDs { return !seededIDs.isEmpty }
+        return false
+    }
 
     var body: some View {
         Group {
@@ -508,7 +528,7 @@ struct CleanupView: View {
     }
 
     private var canUseMiddleButton: Bool {
-        guard !preparingReview else { return false }
+        guard !preparingReview, !selectingAll else { return false }
         if let counts,
            selection.isComplete(
                filterCount: counts.total(for: filter),
@@ -540,14 +560,56 @@ struct CleanupView: View {
             _ = selection.deselectAll()
             return
         }
-        let change = selection.selectAll(
-            candidates,
-            filter: filter,
-            exactFilterCount: counts.total(for: filter),
-            exactFilterKeptCount: counts.keptCount(for: filter)
-        )
-        if let text = change.noticeText {
-            showNotice(text)
+        let requestedFilter = filter
+        let exactCount = counts.total(for: requestedFilter)
+        let exactKept = counts.keptCount(for: requestedFilter)
+
+        // Preview fixtures are already in memory; no database read.
+        if usesPreviewFixtures {
+            let change = selection.selectAll(
+                candidates,
+                filter: requestedFilter,
+                exactFilterCount: exactCount,
+                exactFilterKeptCount: exactKept
+            )
+            handleSelectionChange(change)
+            return
+        }
+
+        guard !selectingAll else { return }
+        selectingAll = true
+        selectAllGeneration += 1
+        let generation = selectAllGeneration
+        // Sentinel O-1: a Kept-dense first page must not under-fill while
+        // claiming the cap. Walk the filter's shipped order until the cap or
+        // the end. Still in-memory selection only: no PhotoKit, no vault write,
+        // no marker.
+        Task { @MainActor in
+            let plan = await CleanupSelectAll.walk(
+                filter: requestedFilter,
+                exactFilterCount: exactCount,
+                room: Cleanup.maxSelectionCount - selection.count,
+                alreadySelected: selection.identifiers
+            ) { cursor in
+                await model.loadCleanupPage(filter: requestedFilter, after: cursor)
+            }
+            guard generation == selectAllGeneration,
+                  filter == requestedFilter, selectMode else { return }
+            selectingAll = false
+            // Spec §3.3.5: a failed page read keeps the loaded tiles and the
+            // current selection and shows the failure line with Try Again. It
+            // never applies a partial set. A stalled walk is the same story.
+            guard plan.stop == .cap || plan.stop == .exhausted else {
+                pageFailed = true
+                return
+            }
+            let change = selection.selectAll(
+                plan.candidates,
+                filter: requestedFilter,
+                exactFilterCount: exactCount,
+                exactFilterKeptCount: exactKept
+            )
+            handleSelectionChange(change)
         }
     }
 
@@ -1059,6 +1121,8 @@ struct CleanupView: View {
     private func backOut() {
         selection.clear()
         selectMode = false
+        selectingAll = false
+        selectAllGeneration += 1
         batch = nil
         confirmBatch = nil
         showReview = false
@@ -1202,9 +1266,22 @@ struct CleanupView: View {
             previous: previous,
             next: prepared
         )
-        let known = candidates + previewCandidates
-        let retryCandidates = stayed.compactMap { id in
-            known.first(where: { $0.assetID == id })
+        let retryCandidates: [CleanupCandidate]
+        if usesPreviewFixtures {
+            let known = candidates + previewCandidates
+            retryCandidates = stayed.compactMap { id in
+                known.first(where: { $0.assetID == id })
+            }
+        } else {
+            // Load the stayed items' live candidates so the acknowledgements
+            // bind to real items, including in the Review-seeded flow.
+            var loaded: [CleanupCandidate] = []
+            for id in stayed {
+                if let candidate = await model.loadCleanupCandidate(assetID: id) {
+                    loaded.append(candidate)
+                }
+            }
+            retryCandidates = loaded
         }
         selection.replaceSelection(retryCandidates, acknowledged: keptAcks)
         batch = prepared
@@ -1241,6 +1318,12 @@ struct CleanupView: View {
             phase = .ready
             return
         }
+        if isSeeded {
+            // Done after a Review-seeded run returns to Review; there is no
+            // grid behind this flow to go back to.
+            dismiss()
+            return
+        }
         phase = .loading
         await load()
     }
@@ -1266,6 +1349,32 @@ struct CleanupView: View {
         }
         phase = .loading
         await loadFirstPage()
+        await applySeedIfNeeded()
+    }
+
+    /// R2: hydrate exactly the identifiers Review selected from live
+    /// candidates, then open text review. A missing or zero-content identifier
+    /// is never silently dropped: the existing list-changed notice is shown and
+    /// no batch opens.
+    private func applySeedIfNeeded() async {
+        guard let seededIDs, !seededIDs.isEmpty, !seededApplied else { return }
+        seededApplied = true
+        var loaded: [CleanupCandidate] = []
+        for id in seededIDs {
+            guard let candidate = await model.loadCleanupCandidate(assetID: id),
+                  candidate.hasContent else {
+                showNotice(CleanupCopy.listChangedNotice)
+                return
+            }
+            loaded.append(candidate)
+        }
+        guard loaded.count == seededIDs.count else {
+            showNotice(CleanupCopy.listChangedNotice)
+            return
+        }
+        selection.replaceSelection(loaded)
+        selectMode = true
+        await openReview()
     }
 
     private func loadFirstPage() async {
@@ -1416,6 +1525,8 @@ struct CleanupView: View {
         let wasSelecting = selectMode
         filter = newFilter
         selection.clear()
+        selectingAll = false
+        selectAllGeneration += 1
         batch = nil
         confirmBatch = nil
         if wasSelecting {
