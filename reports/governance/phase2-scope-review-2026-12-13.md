@@ -440,3 +440,214 @@ C-ENTITY-2.
   stay explicit so a user does not unintentionally drop a category-wide correction.
 
 — Sentinel
+
+---
+
+# C2 addendum — single-card export X0 (rungs `0e4b68d`, `34e6990`, `5a2722b`, `e945580`, `f710a6c`)
+
+Reviewed `git diff e05b2f0..0e4b68d` (8 files), the follow-up copy/escaping delta
+`0e4b68d..34e6990` (3 files), the C-EXPORT-8 fix delta `34e6990..5a2722b` (1 file), the
+comment-only delta `5a2722b..e945580` (1 file), the launch-sweep delta `e945580..f710a6c`
+(2 files), the current `CardExport`/`CardExportSheet`/`CardScreenView`/`RootView` sources, the
+C1 condition-fix range `98b91f8..e05b2f0`, and local synthetic harness runs. No simulator or
+device gate was run; Vera gates independently.
+
+**VERDICT: APPROVED — all C2 conditions discharged at `5a2722b`; documentation closed at
+`e945580`; C-EXPORT-3 completed at `f710a6c`.** The `0e4b68d` and `34e6990` rungs were approved
+with conditions C-EXPORT-8 and C-EXPORT-9; both are closed below.
+
+## C-EXPORT-1 … C-EXPORT-7
+
+**C-EXPORT-1 (one card, one file, one activity item) — PASS.** `CardExportContent` carries no
+asset identifier by construction (`Data/CardExport.swift:31-68`). The sheet builds one document
+for the selected format and the share controller receives exactly `[url]`
+(`Features/CardExportSheet.swift:239`). No multi-card selector, loop, or batch entry point
+exists in the diff; the only export trigger is the per-card Share toolbar item
+(`Features/CardScreenView.swift:60-70`).
+
+**C-EXPORT-2 (nothing written before Share; previews from memory) — PASS.** Both documents are
+built as strings in memory; byte count and the three preview lines derive from that string
+(`Data/CardExport.swift:79-98`). `share()` is the only caller of the file writer
+(`Features/CardExportSheet.swift:150-168`). The DEBUG `-export-preview` path only sets
+`showExport = true` (`Features/CardScreenView.swift:344-352`), so opening the sheet writes
+nothing. Iris’s runtime check (zero export files and no export directory after both previews)
+matches the code.
+
+**C-EXPORT-3 (protection, backup exclusion, cleanup, stale sweep) — PASS.** The directory and
+file are created with complete data protection; the write is atomic with
+`.completeFileProtection`, and both directory and file are marked backup-excluded
+(`Features/CardExportSheet.swift:258-286`). Cleanup runs from the activity completion handler
+(covers success, cancel, and error), the activity sheet’s `onDismiss`, and the export sheet’s
+`onDisappear`; a prefix-keyed stale sweep runs before every write and on disappear
+(`Features/CardExportSheet.swift:84-90,241-248,294-309`). A process kill during an interrupted
+share can leave one protected, backup-excluded file inside the app sandbox; at `f710a6c` the
+app sweeps it from the temporary export directory on every launch before any UI
+(`App/ScreenshotVaultApp.swift:7-11`), and `removeStaleFiles` no longer creates that directory
+when absent. It deletes only prefix-matching files. The earlier “swept on next export”
+acceptance is moot: interrupted-share cleanup is now fully met. No file can leave the sandbox
+without a user-completed share, and no raw content is copied elsewhere.
+
+**C-EXPORT-4 (allowlists and minimal fields) — PASS.** Markdown emits only the §10.1 lines;
+JSON emits only the §10.2 keys (`Data/CardExport.swift:159-214,217-273`). There is no asset ID,
+PhotoKit identifier, filename, path, OCR line ID, bounding box, score, or raw database key:
+fields are filtered to `kind.allowedFields` in fixed `CardFields.order`, blanks are dropped, and
+unknown keys cannot pass (`Data/CardExport.swift:283-299`). A corrected source label serializes
+as confidence `none` with `corrected: true` (`Data/CardExport.swift:250-260`); the Markdown
+source line uses the closed words `likely`/`maybe`/`set by you` and is omitted when unusable
+(`Data/CardExport.swift:178-184,343-354`). Empty cards disable Share (`Data/CardExport.swift:
+118-124`; `Features/CardExportSheet.swift:50-56`). Value escaping covers inline Markdown
+specials and a leading block marker; body escaping covers heading, quote, code-fence,
+thematic-break, and setext-underline markers while preserving paragraph breaks (as tightened
+at `34e6990`; see C-EXPORT-9).
+
+**C-EXPORT-5 (share sheet is the only egress; no silent network) — PASS.** The only egress is
+`UIActivityViewController` with one local file URL (`Features/CardExportSheet.swift:230-255`).
+A repository-wide static scan of the app and harness found no `URLSession`, `URLRequest`,
+socket/WebSocket, `UIPasteboard`, analytics, telemetry, crash-reporting, or third-party SDK
+use. The project file delta adds only the two new source files; no framework, entitlement,
+background mode, or ATS change. The Info.plist photo usage string and the single read-capable
+PhotoKit request are unchanged, with no `performChanges` and no add-usage string
+(`Ingestion/PhotoLibrary.swift:43`). Export output is produced entirely from local strings and
+timestamps, so airplane mode cannot change the bytes. The production app remains on-device by
+default.
+
+**C-EXPORT-6 (privacy copy) — PASS.** The sheet states “Export is your choice. This card stays
+on this iPhone until you share it.” and “No account, no server, no automatic upload. Choose
+where the file goes in the next step.” (`Features/CardExportSheet.swift:29-33,64-69`). Both are
+accurate for this implementation.
+
+**C-EXPORT-7 (test output synthetic only) — PASS.** `ios/Harness/run.sh` exited 0 with
+229/229 checks. The harness uses a temp database, synthetic values, and no PhotoKit, Vision,
+SwiftUI, network, or real vault path. The DEBUG gate key set is unchanged by C2: 19
+unconditional keys plus optional `backupExcluded`, 20 when present
+(`App/RootView.swift:148-170`); no C2 field was added and no card content is written to
+`gate.json`.
+
+## DEBUG `-card-preview` / `-export-preview` ruling
+
+**ACCEPTABLE under C-UI-3; C-EXPORT-8 discharged at `5a2722b`.** The state, modifier, and
+function are entirely inside `#if DEBUG` (`App/RootView.swift:6-10,33-41,44-84`), require an
+explicit launch argument, use synthetic card text, perform no network access, and do not mutate
+Photos. The route does create a persistent synthetic card in the DEBUG vault, which is
+acceptable for evidence builds and must never exist in Release.
+
+The original gap was selection: if a card already existed for the first asset, the route opened
+that card (`App/RootView.swift:66-69` at `0e4b68d`), so a captured evidence screenshot could
+contain a user card. At `5a2722b` the route reuses only a card whose title is exactly
+`Synthetic export card`, and otherwise creates its own (`App/RootView.swift:68-71`). It no
+longer opens an arbitrary user card. A theoretical collision remains only for a DEBUG-vault card
+deliberately titled with that exact marker; accepted because the route is DEBUG-only,
+argument-gated, and absent from Release.
+
+## C1 conditions at `e05b2f0` / current tip
+
+The C2 diff does not touch the C1 condition files, so current code equals `e05b2f0` for them.
+
+- **C-UI-9 — PASS.** `AssetDetailView` no longer renders `asset.error`; the failure card shows
+  fixed copy (“This screenshot couldn't be indexed. Retry to try again.”) and Retry
+  (`Features/AssetDetailView.swift:119-136`; removal confirmed in `98b91f8..e05b2f0`).
+- **C-UI-8 — PASS, discharged.** Share/export now exists, so “Stays on this iPhone until you
+  share it.” and “Cards stay on this iPhone until you export them.” are truthful
+  (`Features/CardScreenView.swift:178`; `Features/CaptureSheet.swift:84`). Per-category
+  correction scope is also stated before the choice and in the saved note
+  (`Features/SourceAppBadge.swift:103-116,142-150,194-218`), and the card prose no longer
+  implies a per-app scope (`Features/CardScreenView.swift:223-231`).
+- **C-CARD-6 — PASS.** The `createCard` comment now states that the PhotoKit identifier lives
+  only in the internal `asset_id` column and is never in UI, accessibility, logs, errors,
+  `fields_json`, or export (`Data/VaultDatabase.swift:685-691`).
+- **C-RESET-1 — PASS.** The reset call site remains inside `#if DEBUG` and requires
+  `-reset-index` (`App/AppModel.swift:614-623`); the reset keeps card rows and their snapshots
+  (`Data/VaultDatabase.swift:353-384`). No user-facing or Release reset path was added.
+
+## Post-review delta — `34e6990` (Nova C2 copy rulings)
+
+The delta `0e4b68d..34e6990` touches three files only: `Data/CardExport.swift`,
+`Features/CardExportSheet.swift`, and `Harness/main.swift`. No data-layer, permission,
+networking, gate-evidence, filename, file-protection, cleanup, or share-egress code changed.
+
+- **Byte caption — PASS.** `CardExportDocument.byteCountText` returns `1 byte` or `N bytes`
+  (`Data/CardExport.swift:86-90`) and the sheet consumes it (`Features/CardExportSheet.swift:
+  152`). Display-only; the exported string and file bytes are unchanged.
+- **Body structural escaping — PASS.** `escapedBody` now also escapes a uniform run of at least
+  three `-`, `*`, or `_` (thematic break) and a line consisting only of `=`
+  (setext underline), inserting the backslash before the first non-space character
+  (`Data/CardExport.swift:329-351`). Paragraph breaks and ordinary inline text are preserved;
+  list items remain as typed per Nova’s ruling. No raw value, identifier, or new field is added
+  to the export.
+- **Tests — PASS.** Local `ios/Harness/run.sh` at the merged rung: 233/233 checks, 0 failed,
+  including four new synthetic pins for thematic/setext escaping, list-item pass-through, and
+  byte pluralization. No raw values are printed by the harness.
+- **Egress/static recheck — PASS.** The delta adds no `URLSession`, socket, pasteboard,
+  analytics, or SDK reference; project settings, permissions, JSON schema ID, filename
+  construction, and the DEBUG gate key set are unchanged.
+- C-UI-9 and C-UI-8 remain keyed to `e05b2f0` as stated below; the delta does not modify those
+  files.
+
+**Verdict at `34e6990`: APPROVED WITH CONDITIONS. C-EXPORT-8 was the only mandatory condition
+before further evidence capture; C-EXPORT-9 was documentation-only. Both are closed at
+`5a2722b` below.**
+
+## New conditions
+
+- **C-EXPORT-8 — Restrict the DEBUG evidence route to the synthetic card.** In
+  `App/RootView.swift:66-69`, do not open an arbitrary existing card. Prefer the card whose
+  synthetic marker matches the fixture, or create/use a dedicated synthetic asset; otherwise
+  return without presenting. Keep the entire route inside `#if DEBUG`, and add an archive
+  check that the Release binary contains neither `-export-preview` nor the synthetic title.
+  No production behavior change. **CLOSED at `5a2722b`; Release absence verified (0 route
+  strings in an unsigned Release binary).**
+- **C-EXPORT-9 — Narrowed to a documentation correction; block coverage satisfied at
+  `34e6990`.** `escapedBody` now covers headings, quotes, code fences, uniform thematic breaks,
+  and setext underlines (`Data/CardExport.swift:329-351`), with harness pins. List-item
+  pass-through (`- item`, `1. item`) is accepted under Nova’s ruling: it preserves authored
+  text and adds no PII or false structure. **CLOSED at `34e6990` as resolved by design; the
+  documentation nit was fixed at `e945580`.** Spaced thematic breaks (`- - -`) are accepted as
+  rendering-only.
+
+## Condition closure — `5a2722b` / `e945580` / `f710a6c`
+
+The `34e6990..5a2722b` delta changes one file (`App/RootView.swift`, +3/−1). It replaces the
+arbitrary “first card for the first asset” selection with a reuse only when the card title is
+exactly `Synthetic export card`; otherwise the route creates its own synthetic card
+(`App/RootView.swift:68-71`). The function remains entirely inside `#if DEBUG`, still requires
+the explicit `-card-preview`/`-export-preview` argument, still performs no PhotoKit mutation,
+and still writes no export file before Share. The export allowlist, JSON schema ID, filename,
+file protection, backup exclusion, cleanup, share-sheet egress, and gate evidence path are
+untouched.
+
+The `5a2722b..e945580` delta is comment-only: one file (`Data/CardExport.swift`, 3 lines
+changed). The `inlineSpecials` comment now states that `.`, `-`, `+`, `!`, and `?` are not
+escaped and that a leading `#` or `>` is neutralised (`Data/CardExport.swift:301-304`), matching
+the code.
+
+The `e945580..f710a6c` delta changes two files (`App/ScreenshotVaultApp.swift`,
+`Features/CardExportSheet.swift`, +13/−6). `ScreenshotVaultApp.init()` calls the stale sweep once
+per launch (`App/ScreenshotVaultApp.swift:7-11`), and `removeStaleFiles` now inspects the
+temporary export directory directly and returns when it is absent instead of creating it
+(`Features/CardExportSheet.swift:294-309`). The sweep still deletes only files whose names carry
+the fixed export prefix; it cannot touch another sandbox file. This is cleanup-only and changes
+no export content, allowlist, filename, protection, backup exclusion, share egress, permission,
+or gate evidence.
+
+Local `ios/Harness/run.sh` at the merged rung: **233/233 checks, 0 failed**. A static egress
+scan again found no network, socket, pasteboard, analytics, or SDK reference. Iris reports
+`iphoneos` typecheck with 0 errors; this office did not independently re-run that typecheck.
+As the Release-absence check for C-EXPORT-8, an unsigned Release build at the merged rung
+succeeded, and the app binary contained **0** occurrences of `-export-preview` and **0** of
+`Synthetic export card`. Residual observations, both non-blocking and DEBUG/rendering-only: a
+DEBUG-vault card deliberately titled with the exact synthetic marker would still be reused;
+spaced thematic breaks remain unescaped.
+
+**C-EXPORT-8 CLOSED. C-EXPORT-9 CLOSED. C-EXPORT-3 FULLY MET at `f710a6c`. C2 APPROVED at
+`f710a6c`.**
+
+## Observations (non-blocking)
+
+- Stale sweep intentionally keys on the fixed filename prefix; a user-renamed copy outside the
+  export directory is never touched, and no other sandbox file matches the prefix.
+- JSON is emitted with sorted keys; key order is deterministic, and `withoutEscapingSlashes`
+  has no privacy effect.
+- The pre-existing `gate.json` DEBUG writer remains aggregate-only and is not reached by the
+  export path.
+
+— Sentinel
