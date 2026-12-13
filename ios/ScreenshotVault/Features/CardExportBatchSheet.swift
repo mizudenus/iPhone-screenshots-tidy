@@ -265,7 +265,7 @@ struct CardExportBatchSheet: View {
     private func buildPreviews() {
         guard previews.isEmpty else { return }
         let snapshot = contents
-        guard !snapshot.isEmpty,
+        guard snapshot.count >= 2,
               snapshot.count <= CardExport.maxBatchCount,
               !snapshot.contains(where: CardExport.isEmpty) else {
             return
@@ -284,10 +284,12 @@ struct CardExportBatchSheet: View {
     /// C-EXPORT-13/17/18/19: re-check the snapshot, build every document in
     /// memory, write exactly N protected temp files, then present one sheet
     /// with N URLs. Any failure deletes the whole batch and opens no sheet.
+    /// Defensive N >= 2: a batch is 2…50 by definition; routing already sends a
+    /// one-card selection to `CardExportSheet` (X0).
     private func share() {
         prepareFailed = false
         let snapshot = contents
-        guard !snapshot.isEmpty,
+        guard snapshot.count >= 2,
               snapshot.count <= CardExport.maxBatchCount,
               !snapshot.contains(where: CardExport.isEmpty) else {
             prepareFailed = true

@@ -106,6 +106,10 @@ enum CardExportError: Error, Equatable {
     case emptyCard
     /// X1: no card selected; the UI never asks for this (C-EXPORT-17).
     case noCards
+    /// X1: exactly one card selected. A batch is 2…50 by definition and X0 owns
+    /// the single-card route, so a one-card selection is rejected here too
+    /// (C-EXPORT-17).
+    case singleCard
     /// X1: more than `CardExport.maxBatchCount` cards, rejected before a file
     /// is built (C-EXPORT-17).
     case tooManyCards(Int)
@@ -205,9 +209,12 @@ enum CardExport {
     }
 
     /// Builds every document for one format in memory, in selection order.
-    /// Throws before returning anything on an empty card, an empty selection,
-    /// or a selection over the cap, so a caller can never write a partial batch
-    /// (C-EXPORT-13/17). The serializer is the same one X0 ships.
+    /// Throws before returning anything on an empty selection, an empty card, a
+    /// one-card selection, or a selection over the cap, so a caller can never
+    /// write a partial batch (C-EXPORT-13/17). A batch is 2…50 by definition;
+    /// X0 owns the single-card route, so N=1 is rejected here as a defensive
+    /// backstop even though the UI already routes it elsewhere. The serializer
+    /// is the same one X0 ships.
     static func documents(
         for contents: [CardExportContent],
         format: CardExportFormat,
@@ -218,10 +225,13 @@ enum CardExport {
         guard contents.count <= maxBatchCount else {
             throw CardExportError.tooManyCards(contents.count)
         }
+        guard !contents.contains(where: { isEmpty($0) }) else {
+            throw CardExportError.emptyCard
+        }
+        guard contents.count >= 2 else { throw CardExportError.singleCard }
         var documents: [CardExportDocument] = []
         documents.reserveCapacity(contents.count)
         for (offset, content) in contents.enumerated() {
-            guard !isEmpty(content) else { throw CardExportError.emptyCard }
             let text: String
             switch format {
             case .markdown:

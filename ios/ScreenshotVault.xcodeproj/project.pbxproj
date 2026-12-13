@@ -11,6 +11,7 @@
 		10B1481979939BB24D8FCA24 /* UsefulnessScorer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3D8A4A396F9A9D48521C3E7B /* UsefulnessScorer.swift */; };
 		121B6F31D97C414A6574196B /* PhotoLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = AECEE8C3B019E017897579B6 /* PhotoLibrary.swift */; };
 		2C99C5C7981EFC69B7E77E2E /* ReviewView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2BB3AC150BF3FCCADC6C06BB /* ReviewView.swift */; };
+		378CC4A33327EF343BACA660 /* CardExportFile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2C7B9AA15FCDC52EE89AF967 /* CardExportFile.swift */; };
 		3BCC702E17861BA8E20033DD /* Vision.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 6D89C25AFC7A45F5FAE7D3E9 /* Vision.framework */; };
 		43A9BD77623EAD61568D9F06 /* CardScreenView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B45850B1132FFB86B34AEA3D /* CardScreenView.swift */; };
 		44B8C8CF8A4EE525CB59226A /* Photos.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = BEAFF34DD368D8D9C945349B /* Photos.framework */; };
@@ -59,6 +60,7 @@
 		26AAFA493056856649E81207 /* AppModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppModel.swift; sourceTree = "<group>"; };
 		2B1B5053E65F90F3D1A3B1D6 /* ScreenshotVaultApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenshotVaultApp.swift; sourceTree = "<group>"; };
 		2BB3AC150BF3FCCADC6C06BB /* ReviewView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewView.swift; sourceTree = "<group>"; };
+		2C7B9AA15FCDC52EE89AF967 /* CardExportFile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CardExportFile.swift; sourceTree = "<group>"; };
 		2DDDAE0F00905C64C332CC81 /* AssetDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AssetDetailView.swift; sourceTree = "<group>"; };
 		2E105A0FFFC559BC358C99F4 /* CardExportBatchSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CardExportBatchSheet.swift; sourceTree = "<group>"; };
 		310F0C0FF1934AA71D2B509E /* CaptureSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureSheet.swift; sourceTree = "<group>"; };
@@ -116,6 +118,7 @@
 			children = (
 				56C4B5D196818F5847836C95 /* Card.swift */,
 				5573DA3B2028F4E9E77BD768 /* CardExport.swift */,
+				2C7B9AA15FCDC52EE89AF967 /* CardExportFile.swift */,
 				06612CEFAE816EC396B0A30F /* EntityExtractor.swift */,
 				945B0CC22114E2F810B37A2E /* EntityRescore.swift */,
 				D43329129BDCEBB1668BB5C7 /* Models.swift */,
@@ -305,6 +308,7 @@
 				830B33B4720AE9F26DDC4626 /* Card.swift in Sources */,
 				7F7A294AB643D5A8C2775C5D /* CardExport.swift in Sources */,
 				7E0CA650228A99C764C9043E /* CardExportBatchSheet.swift in Sources */,
+				378CC4A33327EF343BACA660 /* CardExportFile.swift in Sources */,
 				A754974ADC61847122F00BAA /* CardExportSheet.swift in Sources */,
 				43A9BD77623EAD61568D9F06 /* CardScreenView.swift in Sources */,
 				9EF05C4B5729C0CA7639FAAA /* CardsListView.swift in Sources */,

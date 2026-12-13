@@ -1109,6 +1109,35 @@ do {
     checkEqual("batch 51 rejected", batchError((1...51).map(makeBatchContent), .markdown), .tooManyCards(51))
     checkEqual("batch empty selection rejected", batchError([], .markdown), .noCards)
 
+    // A batch is 2…50 by definition; X0 owns the one-card route, so N=1 is
+    // rejected even though the UI routes it to the single-card sheet
+    // (C-EXPORT-17). A one-card selection that is also empty still reports the
+    // empty card first, so the sheet's existing empty-copy path is unchanged.
+    checkEqual(
+        "batch one card rejected",
+        batchError([makeBatchContent(1)], .markdown),
+        .singleCard
+    )
+    checkEqual(
+        "batch one card rejected json",
+        batchError([makeBatchContent(1)], .json),
+        .singleCard
+    )
+    checkEqual(
+        "batch two contents build two documents",
+        try CardExport.documents(
+            for: (1...2).map(makeBatchContent), format: .markdown,
+            exportedAt: exportNow, timeZone: exportTimeZone
+        ).count,
+        2
+    )
+    check("batch 50 still builds", batchError(atCap, .json) == nil)
+    checkEqual(
+        "batch 51 still rejected json",
+        batchError((1...51).map(makeBatchContent), .json),
+        .tooManyCards(51)
+    )
+
     // Empty card blocks before preparation (spec §3.1, C-EXPORT-10).
     let empty = makeExportContent(title: "  ", body: "\n\n", fields: ["merchant": " "])
     checkEqual("batch empty card rejected", batchError([empty], .markdown), .emptyCard)
@@ -1124,6 +1153,91 @@ do {
     )
 } catch {
     check("batch documents build", false)
+}
+
+// MARK: Export (X1) — batch writes are all-or-nothing (C-EXPORT-13, X1-4)
+// Exercises the app's own temporary export directory through CardExportFile.
+// Output is counts and booleans only: no filename, path, or document text is
+// printed, and the full export-prefix sweep runs before and after.
+
+/// Number of `screenshot-vault-card-*` files currently in the export directory.
+/// -1 means the directory could not be listed.
+func exportPrefixFileCount() -> Int {
+    guard let dir = try? CardExportFile.directory(),
+          let entries = try? FileManager.default.contentsOfDirectory(
+              at: dir, includingPropertiesForKeys: nil
+          ) else {
+        return -1
+    }
+    return entries.filter {
+        $0.lastPathComponent.hasPrefix(CardExport.filenamePrefix)
+    }.count
+}
+
+do {
+    defer { CardExportFile.removeStaleFiles() }
+    CardExportFile.removeStaleFiles()
+    checkEqual("export write starts clean", exportPrefixFileCount(), 0)
+
+    let valid = try CardExport.documents(
+        for: [makeBatchContent(1), makeBatchContent(2)],
+        format: .markdown, exportedAt: exportNow, timeZone: exportTimeZone
+    )
+    let urls = try CardExportFile.writeBatch(valid)
+    checkEqual("export write batch returns every url", urls.count, 2)
+    check(
+        "export write batch files exist",
+        urls.allSatisfy { FileManager.default.fileExists(atPath: $0.path) }
+    )
+    checkEqual(
+        "export write batch names match documents",
+        urls.map(\.lastPathComponent),
+        valid.map(\.filename)
+    )
+    checkEqual(
+        "export write batch files in export directory",
+        urls.filter {
+            $0.deletingLastPathComponent().standardizedFileURL
+                == (try? CardExportFile.directory())?.standardizedFileURL
+        }.count,
+        2
+    )
+    checkEqual("export write batch landed on disk", exportPrefixFileCount(), 2)
+
+    for url in urls { CardExportFile.remove(url) }
+    CardExportFile.removeStaleFiles()
+    checkEqual("export write cleanup leaves no prefix files", exportPrefixFileCount(), 0)
+    check(
+        "export write cleanup removed every file",
+        urls.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) }
+    )
+
+    // The second document's path-like name has a parent directory that does not
+    // exist, so its write throws after the first file is already on disk. The
+    // error code proves the loop reached that second write; writeBatch must then
+    // delete the first file, sweep the prefix, and rethrow.
+    let first = valid[0]
+    let second = CardExportDocument(
+        format: .markdown,
+        filename: "screenshot-vault-card-2026-12-13-02/nested.md",
+        text: "Synthetic body."
+    )
+    var failure: NSError?
+    do {
+        _ = try CardExportFile.writeBatch([first, second])
+        failure = nil
+    } catch {
+        failure = error as NSError
+    }
+    check("export write batch failure throws", failure != nil)
+    checkEqual("export write batch failure domain", failure?.domain, NSCocoaErrorDomain)
+    check(
+        "export write batch failure is a missing-parent file error",
+        failure?.code == NSFileNoSuchFileError
+    )
+    checkEqual("export write batch failure leaves no prefix files", exportPrefixFileCount(), 0)
+} catch {
+    check("export write batch scratch directory", false)
 }
 
 // MARK: DEBUG -mark-pending evidence hook (forced-failure retry test)
