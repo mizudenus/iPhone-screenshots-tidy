@@ -1,10 +1,12 @@
 # Phase 4 scoping — reviewed deletion of screenshot originals
 
-Owner: Nova · Status: draft for Sentinel scope review · Date: 2026-12-13
+Owner: Nova · Status: scope approved with conditions (Sentinel C-DEL-1…7 at `f844cce`);
+implementation not started · Date: 2026-12-13
 Scope: cleanup of screenshot originals only. This is a **spec**. No implementation, schema
-migration, production code, or UI exists, and none may start until Sentinel's scope review and
-an Atlas go-ahead. The C-DEL conditions in §6 are placeholders by title; Sentinel's review is
-the canonical text.
+migration, production code, or UI exists, and none may start until an Atlas go-ahead and a
+separate code-scope review. Sentinel's review is APPROVED WITH CONDITIONS (scope only):
+`reports/governance/phase4-scope-review-2026-12-13.md`. The canonical C-DEL-1…7 text is
+recorded verbatim in §6.
 
 ## 1. Purpose and evidence base
 
@@ -70,7 +72,7 @@ items for a fixed number of days.
 - **No reuse of filenames as deletion context.** A cleanup row never shows a filename, local
   identifier, or path, and no confirmation can rest on a filename alone.
 - **No app-side undo stack.** The app cannot restore; recovery belongs to Recently Deleted in
-  Photos. This is a product decision flagged in §8.
+  Photos. Atlas ruled no in-app undo (§8).
 
 ## 3. User flow
 
@@ -79,12 +81,12 @@ items for a fixed number of days.
 Phase 4 adds **no tab** and does not reorder or retag the existing four. The DEBUG
 `-initial-tab` contract and the gate's Search tab selection stay unchanged.
 
-Proposed entry (Atlas decision, not silently decided): a **Cleanup** action in the Review tab's
-footer, directly below the existing line **Nothing here deletes a screenshot. Cleanup comes
-later, with your review.** It pushes a Cleanup screen. Rationale: the user arrives from the
-place where Keep / Review / Not useful were decided, the existing copy already points there, and
-the Library toolbar stays uncrowded. The alternative is a Library toolbar overflow item next to
-**Cards**; either is acceptable, but a fifth tab is not proposed.
+Entry (Atlas decision): a **Cleanup** action in the Review tab's footer, directly below the
+existing line **Nothing here deletes a screenshot. Cleanup comes later, with your review.** It
+pushes a Cleanup screen. Rationale: the user arrives from the place where Keep / Review / Not
+useful were decided, the existing copy already points there, and the Library toolbar stays
+uncrowded. A Library toolbar overflow item next to **Cards** was the alternative; a fifth tab is
+not used.
 
 Surfaces:
 
@@ -107,7 +109,7 @@ Search for deletion in Phase 4.
 | Class | Eligibility | Why it is offered |
 |---|---|---|
 | **A. Marked not useful** | `asset_decision.decision = discard`, asset is indexed, and it has at least one OCR line or a non-empty saved card | The user already labeled it; its own text is available to review |
-| **B. Content saved in a card** | At least one non-empty saved card exists, the asset is indexed, and the decision is `null` or `discard` | The content the user cares about is already captured in the vault |
+| **B. Content saved in a card** | At least one non-empty saved card exists, the asset is indexed, the asset has a usefulness score, and the decision is `null` or `discard` | The content the user cares about is already captured in the vault |
 
 Rules and exclusions:
 
@@ -120,17 +122,17 @@ Rules and exclusions:
 - **No reviewable content means no candidate.** An asset with zero OCR lines and no non-empty
   card is excluded: there is nothing for the user to see, and filename-only deletion is
   prohibited.
-- **Unscored assets are not offered on score alone.** An asset with no usefulness score, no user
-  decision, and no card never appears. A card-linked asset is eligible because of the saved
-  card, not because of its score. If Atlas wants a literal "no score, no cleanup" rule, the
-  card-linked unscored case is held until scoring; see §8.
+- **Unscored assets are not offered.** An asset with no usefulness score, no user decision, and
+  no card never appears. A card-linked asset without a score is **held until scoring** (C-DEL-1);
+  only a scored asset can qualify under class B, where the saved card supplies the review content
+  and the score marks the asset as eligible to leave.
 - **Assets that vanish after the list loads** are not silently dropped; they are classified at
   execution time (§4).
 - **Deduplication:** an asset that is both marked not useful and card-linked appears once, with
   both reasons shown.
-- **Cap:** a selection is capped at **50** (proposed, matching export; Atlas decision). The cap
-  is enforced at selection and again before execution. There is no Select All, no "select
-  these N for me", and no hidden per-day limit.
+- **Cap:** a selection is capped at **50** (Atlas decision, matching export). The cap is enforced
+  at selection and again before execution. There is no Select All, no "select these N for me",
+  and no hidden per-day limit.
 - The list itself may contain more than 50 candidates; the user selects up to 50 at a time.
 
 ### 3.3 C0 — Cleanup list
@@ -149,8 +151,9 @@ Rules and exclusions:
   count. There is no Select All.
 - Tapping a row (not the checkmark) opens T1 for that item; the row can also be selected without
   opening T1, but T1 review is mandatory before deletion (§3.4).
-- The screen footer repeats: **Nothing is deleted until you confirm, and Photos can restore it
-  from Recently Deleted.**
+- The screen footer repeats **Nothing is deleted until you confirm.** Where a Recently Deleted
+  explanation is shown, it uses only the approved sentence **Photos keeps deleted items in
+  Recently Deleted. Open Recently Deleted in Photos to restore them.** (C-DEL-4). No day count.
 - States:
 
 | State | When | Content |
@@ -159,7 +162,7 @@ Rules and exclusions:
 | C0-loading | Candidate read in progress | `ProgressView` + **Checking what's ready…**; no skeleton |
 | C0-failed | Vault read error | **Cleanup is unavailable.** Body: **The on-device vault couldn't be read. Nothing was deleted.** **Try Again** |
 | C0-blocked-scan | Scan or index running | **Finish scanning first.** Body: **Cleanup needs an up-to-date index. Nothing was deleted.** Actions disabled |
-| C0-blocked-access | Photos access is not full | **Photos access is off or limited.** Body: **Cleanup needs full access to compare the library. Nothing was deleted.** Action opens Settings guidance; no custom bypass |
+| C0-blocked-access | Photos access is not full | **Photos access is off or limited.** Body: **Cleanup needs full access to compare the library. Nothing was deleted.** Action opens Settings guidance; no custom bypass and no limited-library picker (C-DEL-5) |
 
 Empty and failed are different messages. A failed read never renders as "nothing to clean up".
 
@@ -201,9 +204,9 @@ deleted here.**
 Tapping **Delete N screenshots…** opens one alert. Exact copy requirements:
 
 - Title: **Delete N screenshots?**
-- Body line 1: **They'll move to Recently Deleted in Photos.**
-- Body line 2: **You can restore them there for a limited time.**
-- Body line 3: **Cards and their text stay in this app. Thumbnails may disappear.**
+- Body (approved wording, C-DEL-4): **They'll move to Recently Deleted in Photos. You can
+  restore them there for a limited time.**
+- Body, cards line: **Cards and their text stay in this app. Thumbnails may disappear.**
 - Confirm button: **Delete N Screenshots** (destructive role; count repeated).
 - Cancel button: **Cancel** (default; no other destructive affordance).
 - No "permanent", "forever", "30 days", "empty Recently Deleted", filename, OCR text, asset
@@ -246,10 +249,17 @@ Completion copy:
 | Some already gone | **N moved to Recently Deleted. K were already gone from Photos.** Do not count the K as the app's success; if N is 0, say **None moved. K were already gone.** |
 | Vault update failed after deletion | **The screenshots moved to Recently Deleted, but this app couldn't update its list.** Offer **Try Again** to retry the index update for the confirmed identifiers without re-running PhotoKit; no success claim for the index |
 
-Recently Deleted explanation (copy constraints):
+**Try Again** for stayed items is a new confirmed batch: it reuses the prior review only when the
+stayed items and their content are unchanged, otherwise it requires re-review, and it always
+re-runs T2 (C-DEL-1, C-DEL-2). It is never automatic. The Try Again on a vault-update failure
+retries only the index update and re-runs no PhotoKit call.
 
-- The app may say **Photos keeps deleted items in Recently Deleted** and **Open Recently
-  Deleted in Photos to restore them.**
+Recently Deleted explanation (copy constraints, C-DEL-4):
+
+- Approved strings only: T2 body **They'll move to Recently Deleted in Photos. You can restore
+  them there for a limited time.**; C2 body **Cards and their text are still here. To restore a
+  screenshot, open Recently Deleted in Photos.**; optional explanation **Photos keeps deleted
+  items in Recently Deleted. Open Recently Deleted in Photos to restore them.**
 - The app must not promise a number of days, a retention guarantee, or an "empty" date. The
   current OS retention is unverified here; `DEV_PLAN.md`'s "typically 30 days" is a planning
   note, not approved UI copy.
@@ -319,8 +329,9 @@ The content is saved in a card. The screenshot can go.
 ┌──────┐  28 Nov 2026       Likely useful         [ ] select
 │thumb │  "…OCR snippet…"        Saved card (2)
 └──────┘
-Nothing is deleted until you confirm, and Photos can
-restore it from Recently Deleted.
+Nothing is deleted until you confirm.
+Photos keeps deleted items in Recently Deleted.
+Open Recently Deleted in Photos to restore them.
                                    [ Review 1… ]
 ```
 
@@ -350,7 +361,7 @@ Cards and their text stay in this app. Thumbnails may disappear.
 |---|---|---|
 | No selection | **Review N…** disabled; no T2, no `performChanges` | Count 0 never opens a confirm |
 | Empty card or no reviewable content | Excluded in C0; blocked in T1 if reached | No filename-only path |
-| Photos access denied, restricted, limited, or not determined | Block before T2; `.authorized` is required for cleanup. Not determined may call the existing authorization request, never a custom prompt | **Photos access is off or limited. Nothing was deleted.** No bypass |
+| Photos access denied, restricted, limited, or not determined | Block before T2; cleanup requires `.authorized`. `.limited` is blocked with Settings guidance and no custom limited-library picker. Not determined may use the existing authorization request, never a custom prompt | **Photos access is off or limited. Nothing was deleted.** No bypass (C-DEL-5) |
 | Access revoked between T1 and confirm | Re-check before T2 and again before `performChanges`; abort with no mutation | **Photos access changed. Nothing was deleted.** |
 | Access revoked during `performChanges` | Treat as an error; re-fetch; report counts or the unverified-request copy | Never claim success |
 | Scan or index running | C0 blocked; if a scan starts while C0 is open, disable delete and explain | **Finish scanning first.** |
@@ -359,9 +370,10 @@ Cards and their text stay in this app. Thumbnails may disappear.
 | Some assets fail | Per-asset re-fetch classifies deleted/present; partial copy names counts only | No silent skip |
 | `performChanges` error | Do not count as success; re-fetch before any count | Fixed copy, no raw error string |
 | Re-fetch unavailable | Report **request completed, confirm in Photos** | No per-asset claim |
-| Vault cleanup write fails | Retry the index update for the confirmed identifiers without re-running PhotoKit; do not roll back a confirmed PhotoKit deletion | **Couldn't update this app's list. Try again.** |
-| App killed mid-batch | No success claim on relaunch. The OS may have completed the transaction before the vault update, so a stale indexed row is possible. Phase 4 must either persist a local pending-batch marker and reconcile on launch, or provide a reconciliation step that removes index rows for PhotoKit-missing assets; Iris/Sentinel decide (§5, §8). Until one exists, do not claim the index reconciled itself | No history, no false success |
-| iCloud-only original offline | Deletion may require network; the app adds no network access for deletion. If PhotoKit fails, the asset is counted **stayed in Photos** | Failure is expected, not a pass |
+| Vault cleanup write fails | Retry the index update for the confirmed identifiers without re-running PhotoKit; keep the C-DEL-6 marker until reconciliation; do not roll back a confirmed PhotoKit deletion | **Couldn't update this app's list. Try again.** |
+| App killed mid-batch | A transient pending-batch marker is written after the destructive confirmation and before `performChanges`, holding only the confirmed PhotoKit identifiers; it is protected and backup-excluded and adds no table or column. Marker-scoped launch reconciliation re-fetches only those identifiers: absent => row removal, present => stayed, unverified => row and marker kept. No broad PhotoKit-missing pass, no automatic deletion or resume | No history, no false success (C-DEL-6) |
+| iCloud-only original offline | `deleteAssets` may require network; the app adds no network path and does not set `isNetworkAccessAllowed` for deletion. The asset is counted **stayed in Photos**; no background retry loop | Failure is expected, not a pass (C-DEL-5) |
+| DEBUG failure injection (D5) | Not pre-approved by the scope review. If Iris proposes one, it adds no gate key, stays out of Release, persists and logs no identifiers, and passes code review | No test-only deletion path ships |
 | Card `asset_id` now missing | Card still opens and exports from its snapshot; hide/disable **Update source app**; thumbnail may be absent | No identifier or path in the error |
 | Deleted asset restored in Photos later | A later scan re-adds and re-indexes it as a fresh asset; the per-app source rule still applies; a card may regain its thumbnail | No deletion history is claimed |
 
@@ -370,52 +382,52 @@ already gone, or unverified. Counts must sum to the confirmed selection count.
 
 ## 5. Data model impact
 
-Phase 4 should need no new table, column, migration, or gate key. Proposed minimal shape (Iris
-owns the implementation and may return for review):
+Phase 4 needs no new table, column, migration, or gate key. Approved shape — Sentinel C-DEL-3,
+C-DEL-6, and C-DEL-7 (Iris owns the implementation details listed at the end of this section):
 
-- **Remove only the deleted screenshot's own rows.** After each identifier is confirmed absent
-  from PhotoKit, delete the `asset` row in one transaction per asset (or a bounded batch). The
-  existing `ON DELETE CASCADE` removes `ocr_line`, `asset_entity`, and `asset_decision` for that
-  asset.
+- **Remove only the deleted screenshot's own rows; no tombstone (C-DEL-7).** After each
+  identifier is confirmed absent from PhotoKit, delete the `asset` row in one transaction per
+  asset (or a bounded batch). The existing `ON DELETE CASCADE` removes `ocr_line`,
+  `asset_entity`, and `asset_decision` for that asset.
 - **Delete the FTS rows explicitly.** `search_fts` and `search_trigram` are virtual tables with
-  no foreign key; their rows for the deleted asset must be removed in the same transaction.
-  This removes a phantom result, not a change to tokenizer, ranking, or query semantics for
-  live assets.
+  no foreign key; their rows for the deleted asset must be removed in the same transaction
+  (C-DEL-7). This removes a phantom result, not a change to tokenizer, ranking, or query
+  semantics for live assets.
 - **Cards are untouched.** `card.asset_id` has no foreign key (the C-CARD-1/3 design), so cards
   survive; their text, fields, source date, and source-app snapshot are unchanged. A dangling
   `asset_id` is expected and must never be displayed, logged, or used in an error string.
 - **Other vault rows are untouched.** `source_app_rule`, other assets, other decisions, and all
   cards stay. No vault-wide reset, purge, or reindex is part of deletion.
-- **No deletion PII record by default.** The confirmed selection exists in memory only. Phase 4
-  stores no deletion history, destination, or per-asset log. If Atlas requires the DEV_PLAN
-  `delete_log` audit, the only acceptable shape is an aggregate-only local row (timestamp,
-  requested, deleted, stayed, already gone) with no identifiers, filenames, or content — and
-  that needs Sentinel review. Flagged in §8.
-- **Interrupted-batch reconciliation needs a decision.** If the app is killed between a
-  successful `performChanges` and the vault update, the deleted identifier can remain indexed
-  with no PhotoKit asset behind it. A transient local pending-batch marker (confirmed
-  identifiers only, cleared on success, never evidence) would allow a launch reconciliation; it
-  is a new local state and needs Sentinel review. A scan-only reconciliation is not enough today
-  because the current scan does not remove rows for assets that are no longer in the library.
-  This is an Iris/Sentinel decision, not silently assumed.
-- **Alternative if Sentinel prefers a tombstone:** set `state = 'deleted'` plus a deletion time
-  and filter it from Library/Search/Review instead of removing rows. That retains the filename
-  and OCR text, adds query filters, and is less data-minimal; not recommended without a
-  requirement.
+- **No persistent deletion record (C-DEL-3).** The confirmed selection exists in memory only;
+  Phase 4 stores no deletion history, destination, tombstone, or per-asset log. The DEV_PLAN
+  `delete_log` sketch is superseded. Only aggregate session counts (moved, stayed, already gone,
+  unverified) may be shown. A persistent aggregate row is not approved and would need a separate
+  review.
+- **Interrupted-batch reconciliation is approved as a transient marker (C-DEL-6).** The marker
+  is written only after the destructive confirmation and before `performChanges`; if the marker
+  cannot be written, no PhotoKit call is made. It holds only the confirmed PhotoKit local
+  identifiers — no OCR text, card content, filename, or history — in the existing protected,
+  backup-excluded local store or an atomic protected file. No new table, column, or migration.
+  It never enters logs, reports, gate JSON, evidence, or the network, and it blocks a new
+  cleanup batch until reconciled. On launch, reconciliation re-fetches only those identifiers:
+  absent/already gone => row removal under C-DEL-7; present => stayed, no deletion; unverified
+  => leave the row and keep the marker for a later manual reconciliation. The marker is cleared
+  only after terminal reconciliation; the process is idempotent. No automatic PhotoKit deletion
+  or resume, no background work, no retry loop, and no broad PhotoKit-missing pass. If vault
+  cleanup fails, keep the marker and retry the index update only; never re-run PhotoKit.
 - **Restore path:** a restored PhotoKit asset reappears in a later scan and is re-upserted under
   the same local identifier; no deletion marker blocks it.
 
-Needs Iris confirmation:
+Needs Iris confirmation (implementation detail, not open policy):
 
-1. The FTS delete helper and transaction boundary.
-2. Whether `asset_decision` should be kept for an audit instead of cascading; default is to let
-   it go with the asset.
-3. How `updateCardSourceApp` presents a missing asset without surfacing the identifier
+1. The FTS delete helper and the per-asset transaction boundary: `asset` plus its cascaded
+   `ocr_line`, `asset_entity`, and `asset_decision`, plus `search_fts` and `search_trigram`, in
+   one transaction per asset.
+2. How `updateCardSourceApp` presents a missing asset without surfacing the identifier
    (C-CARD-3).
-4. Whether any Library/Search view needs an explicit `state != 'deleted'` guard if the tombstone
-   alternative is chosen.
-5. The interrupted-batch reconciliation: transient pending-batch marker versus a
-   PhotoKit-missing reconciliation step, including the local state and its cleanup.
+3. The marker's concrete location in the existing protected, backup-excluded store, its
+   write-failure path (no PhotoKit call when the write fails), and the launch reconciliation
+   scope (only the marker's identifiers; idempotent; no broad PhotoKit-missing pass).
 
 ## 6. Privacy and governance
 
@@ -426,34 +438,120 @@ network API, no analytics, and no third-party SDK**. No image bytes are copied, 
 exported; the review thumbnail is the existing on-demand PhotoKit fetch, not a stored copy. The
 only new PhotoKit mutation is the confirmed delete.
 
-The conditions below are placeholders by title only; Sentinel's review supplies the canonical
-text and may add C-DEL-6 onward.
+**Canonical text — Sentinel, `reports/governance/phase4-scope-review-2026-12-13.md`.** These
+seven conditions replace the earlier title-only placeholders and may not be weakened by
+implementation. The §3.2 table in this spec is already amended to match the class B scoring
+ruling in C-DEL-1.
 
-- **C-DEL-1 — Confirmed selection only.** Title only; canonical text to be set by Sentinel's
-  review.
-- **C-DEL-2 — Text review before delete.** Title only; canonical text to be set by Sentinel's
-  review.
-- **C-DEL-3 — Aggregate-only evidence.** Title only; canonical text to be set by Sentinel's
-  review.
-- **C-DEL-4 — Recently Deleted only; no purge.** Title only; canonical text to be set by
-  Sentinel's review.
-- **C-DEL-5 — No new permission, entitlement, background mode, or network.** Title only;
-  canonical text to be set by Sentinel's review.
+### C-DEL-1 — Confirmed selection only
 
-Evidence rules this spec assumes Sentinel will confirm:
+Deletion is user-initiated and batch-confirmed only. Eligible assets are only:
+
+- **(A)** indexed `discard` assets with at least one OCR line or a non-empty saved card; or
+- **(B)** indexed assets with a non-empty saved card and decision null/discard. A card-linked
+  asset without a score is held until scoring; the §3.2 table must be amended to match this
+  ruling.
+
+Keep/Review, empty-card, no-text/no-card, unscored-only, and no-content assets are excluded;
+Keep wins over card linkage. Cap 50 at selection and execution; no Select All, no hidden per-day
+limit, and no per-asset delete from Library, Search, or detail. One destructive batch at a time;
+C0 is not dismissible while a batch exists; no automatic, scheduled, background, timer, launch,
+scan, capture, or score-driven deletion. One explicit destructive confirmation; exactly one
+`PHPhotoLibrary.performChanges` with `deleteAssets` per confirmed batch. A user-initiated Try
+Again for stayed items is a new confirmed batch; it is never automatic.
+
+### C-DEL-2 — Text review before delete
+
+Text review is mandatory for every selected item before deletion. Show the screenshot's own OCR
+lines in reading order and/or the saved card content; never rely on a filename, local or PhotoKit
+identifier, path, score, or filename-only basis. The per-item `I reviewed this` toggle is off by
+default, is in-memory only, and clears on deselection. Delete stays disabled until every selected
+item is reviewed and at least one remains. The batch snapshots the reviewed content and candidate
+set; if content, card, or candidate changes, discard the batch and rebuild it. A Try Again batch
+for the same unchanged stayed items may reuse the prior review; any change requires re-review.
+One destructive alert states the count, Recently Deleted, and that cards stay; cancel or
+backgrounding before confirm performs no PhotoKit mutation and no vault write.
+
+### C-DEL-3 — Aggregate-only evidence
+
+No per-asset deletion log, history, tombstone, or persistent record; the earlier `delete_log`
+sketch is superseded. The confirmed selection is in memory; only aggregate counts (moved, stayed,
+already gone, unverified) may be shown in the UI or test evidence. After the single call, re-fetch
+the selected identifiers and classify them; only confirmed-absent rows are removed under C-DEL-7,
+and no success claim is made without that evidence. The gate remains exactly 20 keys; no DEBUG
+deletion probe key is approved. Logs, reports, gate JSON, crash output, and screenshots contain
+counts, booleans, fixed copy, and closed codes only — no filenames, OCR text, card content, asset
+or PhotoKit identifiers, paths, or thumbnails. UI screenshots use synthetic fixtures only;
+real-library screens are not evidence. The C-DEL-6 marker is operational state and never
+evidence.
+
+### C-DEL-4 — Recently Deleted only; no purge
+
+`deleteAssets` moves items to Recently Deleted; the app never purges, empties, restores, or
+otherwise manages Recently Deleted, and offers no permanent-delete action or app-side undo. The
+Recently Deleted copy may use only the approved strings: T2 body "They'll move to Recently
+Deleted in Photos. You can restore them there for a limited time."; C2 body "Cards and their text
+are still here. To restore a screenshot, open Recently Deleted in Photos."; and, if an explanation
+is needed, "Photos keeps deleted items in Recently Deleted. Open Recently Deleted in Photos to
+restore them." It must never name a day count or retention guarantee until verified per supported
+OS; the "typically 30 days" planning note in `DEV_PLAN.md` is not approved UI copy. Cards and
+their text survive. The deleted asset's own rows are removed under C-DEL-7; no tombstone.
+
+### C-DEL-5 — No new permission, entitlement, background mode, or network
+
+No new permission, entitlement, background mode, network API, analytics, third-party SDK, or
+image copy. Photos `.readWrite` is already declared; `performChanges`/`deleteAssets` is the only
+new mutation, and no add-usage string is added. Cleanup requires `.authorized`; `.limited`,
+denied, restricted, or not determined blocks before T2 (not determined may use the existing
+authorization request; no custom bypass or limited-library picker). Re-check access before T2 and
+before `performChanges`; abort with no mutation on change. No `isNetworkAccessAllowed` or network
+path for deletion. An iCloud-only or offline failure is reported as stayed; it is not worked
+around, retried in the background, or counted deleted. The app remains on-device.
+
+### C-DEL-6 — Interrupted-batch reconciliation
+
+A transient local pending-batch marker plus marker-scoped launch reconciliation is approved, with
+these limits. The marker is written only after the destructive confirmation and before
+`performChanges`; if the marker cannot be written, no PhotoKit call is made. It contains only the
+confirmed PhotoKit local identifiers, no OCR/content/filename/history; it uses the existing
+protected, backup-excluded local store or an atomic protected file; no new table, column, or
+migration; it never enters logs, reports, gate JSON, evidence, or the network; and it blocks a new
+cleanup batch until reconciled. On launch, if present, re-fetch only those identifiers:
+absent/already gone => row removal under C-DEL-7; present => stayed, no deletion; unverified =>
+leave the row and keep the marker for a later manual reconciliation. Clear the marker only after
+terminal reconciliation. The process is idempotent; no automatic PhotoKit deletion or resume, no
+background work, no retry loop, and no broad PhotoKit-missing pass. If vault cleanup fails, keep
+the marker and retry the index update only; never re-run PhotoKit.
+
+### C-DEL-7 — Row removal, not tombstone
+
+Remove rows; do not tombstone. After PhotoKit confirms an asset absent, remove that asset's own
+`asset` row and cascade `ocr_line`, `asset_entity`, and `asset_decision`; explicitly delete its
+`search_fts` and `search_trigram` rows in the same transaction. Cards and every other vault row
+survive untouched; no filename or OCR tombstone, no deletion time, and no per-asset history. Use a
+transaction per asset or a bounded batch; on failure keep the C-DEL-6 marker and retry the index
+update only. A dangling `card.asset_id` is expected after deletion; it is never displayed, logged,
+or surfaced as an error.
+
+Evidence rules (confirmed by Sentinel's review):
 
 - Gate evidence, logs, reports, screenshots, and crash output contain counts, booleans, fixed
   copy, and closed error codes only — no filenames, OCR text, card content, asset identifiers,
-  PhotoKit identifiers, paths, or exported thumbnail files. A UI screenshot uses synthetic
-  fixtures only, never a real library.
-- The existing 20-key gate set is unchanged. A DEBUG deletion probe, if proposed, is a new key
-  and needs Sentinel review; it may report only counts.
-- Simulator/device screenshots of cleanup use synthetic fixtures with non-PII text. A real
-  library screen is not acceptable evidence.
+  PhotoKit identifiers, paths, or exported thumbnail files. UI screenshots use synthetic
+  fixtures only; real-library and Recently Deleted screens are not evidence.
+- The gate stays at exactly 20 keys; no DEBUG deletion probe key is approved. A DEBUG-only D5
+  failure hook is not pre-approved: if proposed, it adds no gate key, stays out of Release,
+  persists and logs no identifiers, and passes code review.
 - The app remains on-device. Deletion works without a network; an iCloud-only failure is
-  reported, never worked around with network access.
+  reported, never worked around with network access, and no `isNetworkAccessAllowed` path is
+  added for deletion.
 - One destructive action at a time; no background, timed, or automatic deletion can be added
   later without a new scope review.
+- Tap-dependent checks (D5/D7 real delete/share) are NOT INSPECTABLE by bots; do not report them
+  as passes.
+- A device deletion run requires explicit user approval in addition to this review; it is
+  human-run with synthetic fixtures and aggregate evidence. This review authorizes no device run
+  and no signing use.
 - Any change to the permission, network, PhotoKit-mutation, or evidence surface voids this
   scope review and requires Sentinel to review the change before integration.
 
@@ -465,11 +563,11 @@ reported as a pass. A human-run simulator or device check is required for those.
 
 | # | Check | Setup | Expected | Host |
 |---|---|---|---|---|
-| **D1** | Candidate gating and cap | Indexed synthetic assets across keep/review/discard/undecided, with and without cards; one empty card; one no-text/no-card asset | C0 shows only class A/B; keep/review, empty-card, unscored-only, and no-content assets are absent; no Select All; 51st selection is refused; count is live | Simulator |
+| **D1** | Candidate gating and cap | Indexed synthetic assets across keep/review/discard/undecided, with and without cards; one empty card; one no-text/no-card asset; one card-linked but unscored asset | C0 shows only class A/B; keep/review, empty-card, unscored-only, card-linked-unscored (held until scoring), and no-content assets are absent; no Select All; 51st selection is refused; count is live | Simulator |
 | **D2** | Mandatory text review | Select 2 candidates, one card-linked, one OCR-only | Delete is disabled until both **I reviewed this** toggles are on; T1 shows full OCR and/or card content; no filename or identifier appears; deselecting clears the ack; a no-content legacy item is blocked | Simulator |
 | **D3** | Confirmation and cancel | Select N, review all, tap delete, then Cancel | Exactly one alert with the count, Recently Deleted, and cards-stay copy; cancel performs 0 `performChanges`, 0 vault writes, and leaves the list, counts, and Photos unchanged | Simulator (cancel half is tap-dependent → NOT INSPECTABLE by bot) |
 | **D4** | Deletion lands in Recently Deleted | N synthetic assets in the simulator Photos library (or device if the runtime has no Recently Deleted) | After confirm, the N are gone from the Photos library, present in Recently Deleted, gone from Library/Search/Review counts, and their cards still open and export; counts match | Simulator or device; human tap; NOT INSPECTABLE by bot |
-| **D5** | Failed-asset reporting | Revoke Photos access before confirm; one iCloud-only asset offline; one asset deleted elsewhere first; optionally a DEBUG failure injection if Iris adds one | Each condition yields a fixed message and exact counts; no silent skip; nothing is counted deleted without PhotoKit evidence; no filename or raw error string | Device-only for real conditions; simulator with an approved DEBUG injection |
+| **D5** | Failed-asset reporting | Revoke Photos access before confirm; one iCloud-only asset offline; one asset deleted elsewhere first; a DEBUG failure injection only if separately approved (NOT pre-approved by the scope review; it must add no gate key, stay out of Release, and log no identifiers) | Each condition yields a fixed message and exact counts; no silent skip; nothing is counted deleted without PhotoKit evidence; no filename or raw error string | Device-only for real conditions; simulator with an approved DEBUG injection |
 | **D6** | Zero selection / empty card cannot delete | 0 selected; empty-card asset; DEBUG invocation with 0 | Delete is disabled; no alert opens; no `performChanges`; empty card is excluded and cannot be forced | Simulator |
 | **D7** | Airplane-mode identity and no network | Device in airplane mode; local synthetic assets; one iCloud-only asset | No network API is called; local-asset deletion produces the same copy and result as online; an iCloud-only failure is reported and stays in Photos; no network error string or retry loop | Device-only; NOT INSPECTABLE by bot |
 | **D8** | Evidence hygiene and static audit | Gate JSON, logs, report, screenshots; repository scan | No filename, OCR text, card content, asset/PhotoKit identifier, path, or exported thumbnail file in evidence; UI screenshots use synthetic fixtures; exactly one `performChanges` call site, `deleteAssets` only; no expunge/purge, no other PhotoKit mutation, no `URLSession`/socket/analytics | Simulator + static scan |
@@ -477,50 +575,49 @@ reported as a pass. A human-run simulator or device check is required for those.
 If a host cannot perform a tap-dependent check, record **NOT INSPECTABLE** with the reason; do
 not substitute a code inspection for a runtime pass.
 
-## 8. Open questions for Atlas and Sentinel
+## 8. Rulings — all questions resolved
 
-1. **Entry placement (Atlas).** Review footer **Cleanup** versus a Library toolbar overflow item
-   next to **Cards**. Proposal: Review footer, because the existing copy already promises
-   cleanup there; no tab change.
-2. **Batch cap (Atlas).** Proposal: 50, matching export. Deletion is more destructive; a lower
-   cap is defensible. The cap must be visible and enforced, never a hidden limit.
-3. **"Not useful" with no text and no card (Atlas/Sentinel).** Proposal: excluded until there
-   is a text-review alternative. The alternative — allow deletion with a warning that nothing
-   can be reviewed — weakens the guardrail and needs an explicit ruling. A card-linked but
-   unindexed or unscored asset is held under the same question; proposal: hold it until
-   scoring unless Atlas accepts the saved card as sufficient context.
-4. **Card-linked asset that also has a Keep decision (Atlas).** Proposal: Keep wins; excluded.
-   The user can change the label first. The alternative (card overrides Keep) silently ignores a
-   user decision.
-5. **Undo affordance (Atlas).** Proposal: none in-app; Recently Deleted is the explanation and
-   the recovery path. A local undo buffer would imply the app can restore a PhotoKit asset it
-   cannot.
-6. **Durable audit versus no record (Atlas/Sentinel/Iris).** Proposal: no per-asset deletion
-   log; counts in memory. If DEV_PLAN's `delete_log` is still required, an aggregate-only local
-   row is the maximum acceptable shape.
-7. **Tombstone versus row removal (Iris/Sentinel).** Proposal: remove the deleted screenshot's
-   own rows, including FTS; cards and other vault rows untouched. A tombstone needs new filters
-   and retains filename/OCR data.
-8. **iCloud-only originals offline (Sentinel/Iris).** Deletion may require network; this spec
-   does not add network access for it. Confirm that a reported failure is the required outcome,
-   and that no `isNetworkAccessAllowed` path is added to deletion.
-9. **Limited Photos access (Sentinel).** Proposal: cleanup requires `.authorized`; `.limited`
-   is blocked because the app cannot compare the whole library. Confirm or amend.
-10. **Recently Deleted retention copy (Sentinel).** Proposal: never name a number of days until
-    verified for the supported OS versions. Confirm the exact sentence.
-11. **Per-asset delete from detail or search (Atlas, out of scope).** Proposal: not in Phase 4;
-    cleanup is the only origin. A per-item path would need its own text-review contract.
-12. **Interrupted batch and stale index rows (Iris/Sentinel).** If the app dies after PhotoKit
-    succeeds but before the vault update, a deleted screenshot can remain indexed. Proposal: a
-    transient local pending-batch marker (confirmed identifiers only, cleared on success, never
-    evidence) plus a launch reconciliation; the alternative is a reconciliation pass for
-    PhotoKit-missing assets. This is a new local state and needs Sentinel review. Do not claim
-    that the current scan fixes it.
+The draft's open questions are resolved below. Each answer is a ruling, not a proposal.
+
+1. **Entry placement (Atlas).** Resolved: **Cleanup** action in the Review footer; no fifth tab,
+   and the DEBUG `-initial-tab` contract is untouched.
+2. **Batch cap (Atlas).** Resolved: **50**, matching export, enforced at selection and again
+   before execution; the cap is visible and never a hidden limit.
+3. **"Not useful" with no text and no card; card-linked unscored (Atlas, C-DEL-1).** Resolved:
+   excluded, because there is nothing to review; a card-linked asset **without a score is held
+   until scoring**, and class B in §3.2 now requires a score.
+4. **Card-linked asset that also has a Keep decision (Atlas).** Resolved: **Keep wins**;
+   excluded until the user changes the label.
+5. **Undo affordance (Atlas).** Resolved: **none in-app**; Recently Deleted is the explanation
+   and the only recovery path. The app cannot restore a PhotoKit asset.
+6. **Durable audit versus no record (Sentinel C-DEL-3).** Resolved: **no per-asset log, history,
+   tombstone, or persistent record**; aggregate session counts only; `delete_log` is superseded.
+   The gate stays at exactly 20 keys and no DEBUG deletion key is approved. A persistent
+   aggregate row is not approved and needs a separate review.
+7. **Tombstone versus row removal (Sentinel C-DEL-7).** Resolved: **row removal** — the asset row
+   with cascade plus its FTS rows in the same transaction; cards survive; no tombstone.
+8. **iCloud-only originals offline (Sentinel C-DEL-5).** Resolved: the failure is **stayed in
+   Photos**; **no network path and no `isNetworkAccessAllowed`** for deletion; no retry loop.
+9. **Limited Photos access (Sentinel C-DEL-5).** Resolved: cleanup requires **`.authorized`**;
+   `.limited` is **blocked with Settings guidance**, no custom bypass, and access is re-checked
+   before T2 and before `performChanges`.
+10. **Recently Deleted retention copy (Sentinel C-DEL-4).** Resolved: **no day count or retention
+    guarantee**; only the approved T2, C2, and explanation strings in §3.5, §3.6, and §6.
+11. **Per-asset delete from detail or search (Atlas, out of scope).** Resolved: **out of scope**
+    for Phase 4; cleanup is the only origin.
+12. **Interrupted batch and stale index rows (Sentinel C-DEL-6).** Resolved: a **transient
+    protected, backup-excluded marker (identifiers only; no new table or column) plus
+    marker-scoped launch reconciliation**; **no broad PhotoKit-missing pass**, no automatic
+    deletion or resume, and unverified rows stay.
 
 ## 9. Evidence status and model disclosure
 
-- This is a spec. No Cleanup screen, text-review sheet, confirmation, `performChanges` call, or
-  deletion test exists. There is no simulator or device screenshot of this flow.
+- **Scope status:** approved with conditions by Sentinel at `f844cce`
+  (`reports/governance/phase4-scope-review-2026-12-13.md`); canonical C-DEL-1…7 are recorded
+  verbatim in §6. This is scope approval only.
+- **Implementation not started at this commit.** No Cleanup screen, text-review sheet,
+  confirmation, `performChanges` call, schema change, permission change, tab change, or deletion
+  test exists. There is no simulator or device screenshot of this flow.
 - The current-code facts in §1 come from source inspection at `2818b4d`; they are not a runtime
   claim. The Phase 1/2/3 gates cover search, capture, review, and export only; they validate no
   claim in this document.
@@ -529,11 +626,11 @@ not substitute a code inspection for a runtime pass.
 - Deletion is the most destructive feature in the product. Where this spec had a choice, it
   takes the most conservative reading: review every item, no Select All, no app undo, no purge,
   no background action, and no success claim beyond what PhotoKit returns.
-- Nothing here may be cited as evidence that cleanup works until Sentinel's review, Atlas's
-  go-ahead, Iris's implementation, and Vera's simulator/device run exist. Tap-dependent checks
-  are human tasks on this host.
+- Nothing here may be cited as evidence that cleanup works until an Atlas go-ahead, a separate
+  code-scope review against C-DEL-1…7, Iris's implementation, and Vera's simulator/device run
+  exist. A device deletion run still requires explicit user approval. Tap-dependent checks are
+  human tasks on this host.
 
-**Next owner:** Sentinel for the C-DEL scope review and canonical condition text. Then Atlas
-for the entry, cap, candidate-policy, audit, and per-asset rulings. Then Iris for
-implementation under C-DEL; then Vera for D1–D8 with synthetic fixtures and aggregate-only
-evidence.
+**Next owner:** Atlas for the go-ahead and for scheduling the separate code-scope review. Then
+Iris for implementation under C-DEL-1…7; then Vera for D1–D8 with synthetic fixtures and
+aggregate-only evidence, and Sentinel for the code-scope review before integration.
