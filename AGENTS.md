@@ -261,12 +261,21 @@ Risks / open questions:
 Next owner:
 ```
 
-### Governance review cadence (2026-12-14)
+### Governance review cadence (2026-12-14; amended 2026-12-14)
 
-Sentinel reviews at **wave boundaries**, not on every change. One review per wave, of the
-wave's HEAD with `main` already merged in, covering the whole branch diff.
+**Product-owner update:** Sentinel is **dormant until final product sign-off**. There are no
+Sentinel reviews for interim waves or commits. The final sign-off review covers the
+accumulated product diff (all waves since the last sign-off) and is the only Sentinel gate.
 
-**Sentinel review is required when:**
+Dormancy does not relax anything else. PII rules, destructive-action guards, evidence
+honesty, and the hard constraints below bind every commit. Atlas enforces them mechanically
+on every merge: `swiftc -typecheck` (report the host SDK actually used), the data-layer
+harness, a simulator gate per changed HEAD or a declared delta, aggregate-only evidence, and
+the deletion rules (C-DEL-1…7, one `performChanges` site, Recently Deleted only). Anything
+that would weaken a guardrail is still a stop-and-ask, not a judgement call.
+
+The former wave-boundary triggers are superseded by this dormancy until final sign-off:
+
 - a new phase or feature scope is opened (spec before code);
 - a wave is integrated to `main` (the review covers the wave HEAD, not each intermediate
   commit);
@@ -274,13 +283,9 @@ wave's HEAD with `main` already merged in, covering the whole branch diff.
   mutation, schema/indexes, gate keys or evidence format, destructive-action semantics, or
   the governance rules themselves.
 
-**Sentinel review is not required for:** bug fixes and copy inside an already reviewed scope
-(Nova still owns user-facing copy), tests, behaviour-preserving refactors, documentation,
+**Not required at any point:** bug fixes and copy inside an already reviewed scope (Nova
+still owns user-facing copy), tests, behaviour-preserving refactors, documentation,
 performance tuning that does not change semantics, or intermediate commits inside a wave.
-
-A change outside the reviewed diff voids that review and needs a new one. The substance is
-unchanged: PII rules, destructive-action guards, and the hard constraints below bind every
-commit, and Sentinel may still block at any point for a defect found outside review scope.
 
 ### Activation: dormant until triggered (2026-12-14)
 
@@ -292,7 +297,7 @@ only when their trigger fires and goes dormant again once it is answered.
 | Nova | any new or changed user-facing screen, flow, or copy; spec/UX questions | yes |
 | Echo | OCR, FTS/search, schema/index, entities, usefulness, or benchmark changes | yes |
 | Vera | every wave gate and any evidence/privacy verification | between waves |
-| Sentinel | wave boundaries only (see the cadence above) | yes |
+| Sentinel | final product sign-off only (dormant otherwise, per product-owner direction) | yes |
 
 A routine bug fix, copy edit, test, refactor, or doc change does not summon Nova, Echo, or
 Sentinel unless it falls under a trigger in the tables above. Vera verifies the wave's
