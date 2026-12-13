@@ -17,6 +17,7 @@
 		4814361704CD8F93A25E292D /* AppModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 26AAFA493056856649E81207 /* AppModel.swift */; };
 		5914FD7183024B10EDE39929 /* ReviewItemView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9152DCDCF032E4BE69BF1572 /* ReviewItemView.swift */; };
 		605DE2EE60FAB45C9300D745 /* VaultDatabase.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5ACDAD2E76EDDEDCE155B3E3 /* VaultDatabase.swift */; };
+		6766F77E412018EBED88631F /* EntityRescore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 945B0CC22114E2F810B37A2E /* EntityRescore.swift */; };
 		688DEA30E09F724C58437954 /* LibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 74520D340D9EAEBA1D734E1E /* LibraryView.swift */; };
 		6D3589E046D87512FF56979D /* EntityExtractor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 06612CEFAE816EC396B0A30F /* EntityExtractor.swift */; };
 		7D0A9C639D7DDF9055E20779 /* AssetDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2DDDAE0F00905C64C332CC81 /* AssetDetailView.swift */; };
@@ -69,6 +70,7 @@
 		83AC3B80708055CE67CCE850 /* DuolingoGateUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DuolingoGateUITests.swift; sourceTree = "<group>"; };
 		8AF9D3828073854922F111AD /* ScanView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScanView.swift; sourceTree = "<group>"; };
 		9152DCDCF032E4BE69BF1572 /* ReviewItemView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewItemView.swift; sourceTree = "<group>"; };
+		945B0CC22114E2F810B37A2E /* EntityRescore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EntityRescore.swift; sourceTree = "<group>"; };
 		A0F4F5DEB874C2414BCECBED /* ScreenshotVaultUITests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = ScreenshotVaultUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		A823D5B014FB8C257BC9481D /* SourceAppBadge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SourceAppBadge.swift; sourceTree = "<group>"; };
 		AECEE8C3B019E017897579B6 /* PhotoLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoLibrary.swift; sourceTree = "<group>"; };
@@ -111,6 +113,7 @@
 				56C4B5D196818F5847836C95 /* Card.swift */,
 				5573DA3B2028F4E9E77BD768 /* CardExport.swift */,
 				06612CEFAE816EC396B0A30F /* EntityExtractor.swift */,
+				945B0CC22114E2F810B37A2E /* EntityRescore.swift */,
 				D43329129BDCEBB1668BB5C7 /* Models.swift */,
 				E70AAE9CB0DB25214535CD1D /* Review.swift */,
 				FEE4E3930036B79FC07F51FF /* SourceAppHeuristic.swift */,
@@ -298,6 +301,7 @@
 				A754974ADC61847122F00BAA /* CardExportSheet.swift in Sources */,
 				43A9BD77623EAD61568D9F06 /* CardScreenView.swift in Sources */,
 				6D3589E046D87512FF56979D /* EntityExtractor.swift in Sources */,
+				6766F77E412018EBED88631F /* EntityRescore.swift in Sources */,
 				688DEA30E09F724C58437954 /* LibraryView.swift in Sources */,
 				FF2F7B2D83FF0DA4CD1371A6 /* Models.swift in Sources */,
 				121B6F31D97C414A6574196B /* PhotoLibrary.swift in Sources */,

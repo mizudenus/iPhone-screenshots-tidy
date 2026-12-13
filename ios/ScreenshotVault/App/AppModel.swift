@@ -3,6 +3,26 @@ import Photos
 import SwiftUI
 import UIKit
 
+/// Cross-thread mirror of "a scan owns the database queue". The detached
+/// re-derivation reads it without hopping to the main actor, and `scanState`'s
+/// observer keeps it in sync. Holds one bool; never any asset data.
+private final class ScanActivity: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+
+    func set(_ active: Bool) {
+        lock.lock()
+        value = active
+        lock.unlock()
+    }
+
+    var isActive: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return value
+    }
+}
+
 @MainActor
 final class AppModel: ObservableObject {
     enum ScanState: Equatable {
@@ -25,7 +45,9 @@ final class AppModel: ObservableObject {
 
     @Published var authorization: PHAuthorizationStatus
     @Published var stats = VaultStats.empty
-    @Published var scanState: ScanState = .idle
+    @Published var scanState: ScanState = .idle {
+        didSet { scanActivity.set(isScanning) }
+    }
     @Published var progress = 0.0
     @Published var processed = 0
     @Published var queueCount = 0
@@ -59,6 +81,8 @@ final class AppModel: ObservableObject {
 
     private let database: VaultDatabase?
     private let photoLibrary = PhotoLibrary()
+    /// Mirrors `isScanning` for the detached re-derivation task (see `ScanActivity`).
+    private let scanActivity = ScanActivity()
     private let scanLimit = AppModel.intArgument(after: "-scan-limit").flatMap {
         $0 > 0 ? $0 : nil
     } ?? Int.max
@@ -73,6 +97,8 @@ final class AppModel: ObservableObject {
     private var scanTask: Task<Void, Never>?
     private var searchTask: Task<Void, Never>?
     private var searchProgressTask: Task<Void, Never>?
+    /// One-time v2 entity/score re-derivation over already-indexed assets.
+    private var entityRescoreTask: Task<Void, Never>?
 
     #if DEBUG
     /// Aggregate-only failure classification for the device gate. Fixed buckets;
@@ -197,6 +223,7 @@ final class AppModel: ObservableObject {
         }
         updateDiskSpace()
         refresh()
+        startEntityRescore()
 
         #if DEBUG
         // Evidence helper: `-mark-pending <n>` returns the n newest indexed
@@ -274,6 +301,21 @@ final class AppModel: ObservableObject {
         }
         if let freshAssets = try? database.recentAssets(limit: 120) {
             assets = freshAssets
+        }
+    }
+
+    /// Kicks the one-time v2 entity/score re-derivation (EntityRescore) after
+    /// the vault opens. Detached at utility priority; it pauses while a scan
+    /// runs, so indexing and search keep the database queue. A kill mid-pass
+    /// resumes from the stored cursor on the next launch and the pass is
+    /// idempotent, so this is started unconditionally at launch.
+    private func startEntityRescore() {
+        guard let database else { return }
+        let scanActivity = self.scanActivity
+        entityRescoreTask = Task.detached(priority: .utility) {
+            _ = await EntityRescore.runAll(database: database) {
+                scanActivity.isActive
+            }
         }
     }
 

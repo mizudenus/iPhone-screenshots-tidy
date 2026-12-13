@@ -2,7 +2,8 @@
 # Stage B1 + C1 + C2 data-layer harness. Compiles the app's Data sources for macOS
 # (no PhotoKit, Vision, or SwiftUI) and asserts schema, correction persistence,
 # per-app precedence, card snapshots, review ordering, card CRUD, usefulness parity
-# with the Python reference, and the X0 Markdown/JSON export formatter.
+# with the Python reference, the X0 Markdown/JSON export formatter, the corrected
+# date/phone validators, and the v2 entity/score re-derivation.
 # Synthetic fixtures only; output is aggregate pass/fail plus closed-vocabulary
 # reason names and scores. No card value is printed; export checks inspect keys,
 # sizes, escaping, and parsed structure (C-EXPORT-7).
@@ -17,6 +18,7 @@ swiftc -swift-version 5 -o "$WORK/harness" \
   "$REPO/ios/ScreenshotVault/Data/VaultDatabase.swift" \
   "$REPO/ios/ScreenshotVault/Data/SourceAppHeuristic.swift" \
   "$REPO/ios/ScreenshotVault/Data/EntityExtractor.swift" \
+  "$REPO/ios/ScreenshotVault/Data/EntityRescore.swift" \
   "$REPO/ios/ScreenshotVault/Data/SourceAppLabel.swift" \
   "$REPO/ios/ScreenshotVault/Data/UsefulnessScorer.swift" \
   "$REPO/ios/ScreenshotVault/Data/Card.swift" \

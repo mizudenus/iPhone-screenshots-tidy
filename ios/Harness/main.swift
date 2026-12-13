@@ -1,4 +1,5 @@
 import Foundation
+import SQLite3
 
 // Stage B1 data-layer harness. Runs on macOS against the app's Data sources only
 // (no PhotoKit, Vision, SwiftUI). Every fixture is synthetic; output is aggregate
@@ -887,7 +888,425 @@ do {
     check("mark-pending scratch database", false)
 }
 
-print("Stage B1 + C1 + C2 export harness: \(passed) checks passed, \(failures.count) failed")
+// MARK: Entity extraction v2 — calendar dates and structured phones only
+// Synthetic strings only. The reserved 555 numbers and fixed 2026 dates are
+// obvious fixtures, and no extracted value is printed.
+
+func extractedEntities(in text: String) -> [ExtractedEntity] {
+    EntityExtractor.extract(from: [EntityExtractor.Line(text: text, lineID: 42)])
+}
+
+func hasEntity(_ kind: EntityKind, in text: String) -> Bool {
+    extractedEntities(in: text).contains { $0.kind == kind }
+}
+
+func entityValues(_ kind: EntityKind, in text: String) -> [String] {
+    extractedEntities(in: text).filter { $0.kind == kind }.map(\.value)
+}
+
+// Dates: only a match whose text carries a calendar component counts.
+check("date rejects time of day", !hasEntity(.date, in: "Status 9:41"))
+check("date rejects datetime", !hasEntity(.date, in: "2026-12-13 09:41"))
+check("date rejects ISO datetime", !hasEntity(.date, in: "2026-12-13T09:41"))
+check("date rejects clock with am/pm", !hasEntity(.date, in: "9:41 PM"))
+check("date rejects weekday only", !hasEntity(.date, in: "Monday"))
+check("date rejects relative word", !hasEntity(.date, in: "today"))
+check("date rejects relative duration", !hasEntity(.date, in: "in 5 minutes"))
+check("date rejects space-separated numbers", !hasEntity(.date, in: "2026 12 13"))
+check("date rejects day-first month", !hasEntity(.date, in: "25 Dec 2026"))
+check("date rejects bare month and year", !hasEntity(.date, in: "December 2026"))
+check("date rejects impossible numeric date", !hasEntity(.date, in: "2026-13-40"))
+check("date rejects yearless numeric", !hasEntity(.date, in: "12/13"))
+check("date rejects implausible past year", !hasEntity(.date, in: "1890-12-13"))
+check("date rejects implausible future year", !hasEntity(.date, in: "2101-12-13"))
+check("date accepts month name", hasEntity(.date, in: "Dec 25"))
+check("date accepts month name and year", hasEntity(.date, in: "December 25, 2026"))
+check("date accepts month name without comma", hasEntity(.date, in: "Jan 5 2026"))
+check("date accepts weekday prefix", hasEntity(.date, in: "Sunday, December 25, 2026"))
+check("date accepts numeric Y-M-D", hasEntity(.date, in: "2026-12-13"))
+check("date accepts numeric M-D-Y", hasEntity(.date, in: "12/13/2026"))
+check("date accepts numeric Y-M-D with dots", hasEntity(.date, in: "2026.12.13"))
+check("date accepts two-digit year", hasEntity(.date, in: "12/13/26"))
+checkEqual(
+    "date keeps matched value (month)",
+    entityValues(.date, in: "December 25, 2026"),
+    ["December 25, 2026"]
+)
+checkEqual(
+    "date keeps matched value (numeric)",
+    entityValues(.date, in: "2026-12-13"),
+    ["2026-12-13"]
+)
+check("date validator accepts calendar shape", EntityExtractor.isCalendarDate("Dec 25"))
+check("date validator rejects a clock", !EntityExtractor.isCalendarDate("9:41"))
+check("date validator rejects a weekday", !EntityExtractor.isCalendarDate("Monday"))
+
+// Phones: 7–15 digits plus structure, never a bare run or a date/amount shape.
+check("phone rejects bare digit run", !hasEntity(.phone, in: "4155550100"))
+check("phone rejects all zeros", !hasEntity(.phone, in: "000 000 0000"))
+check("phone rejects six digits", !hasEntity(.phone, in: "12 3456"))
+check("phone rejects sixteen digits", !hasEntity(.phone, in: "1234 5678 9012 3456"))
+check("phone rejects date shape", !hasEntity(.phone, in: "2026 12 13"))
+check("phone rejects currency amount", !hasEntity(.phone, in: "$12,345.67"))
+check("phone accepts plus prefix", hasEntity(.phone, in: "+1 415 555 0100"))
+check("phone accepts parentheses", hasEntity(.phone, in: "(415) 555-0100"))
+check("phone accepts dots", hasEntity(.phone, in: "Call 415.555.0100 now"))
+check("phone accepts seven digits with structure", hasEntity(.phone, in: "555-0100"))
+checkEqual(
+    "phone keeps matched value",
+    entityValues(.phone, in: "+1 415 555 0100"),
+    ["+1 415 555 0100"]
+)
+check(
+    "phone validator rejects a bare run",
+    EntityExtractor.validatedPhone("4155550100") == nil
+)
+check(
+    "phone validator accepts a structured number",
+    EntityExtractor.validatedPhone("(415) 555-0100") != nil
+)
+// The other kinds keep firing.
+check("amount still detected", hasEntity(.amount, in: "$12,345.67"))
+check("link still detected", hasEntity(.link, in: "Visit https://example.com/offer now"))
+check("email still detected", hasEntity(.email, in: "Write to team@example.com"))
+
+// MARK: v2 entity/score re-derivation (scratch database, synthetic lines)
+
+/// Value-free read of one asset, straight from the scratch file. Used to prove
+/// columns the app never displays (ocr_at, override) are untouched. Counts only:
+/// entity values are never selected.
+struct RescoreSnapshot {
+    let state: String
+    let ocrAt: Double?
+    let sourceGuess: String?
+    let sourceOverride: String?
+    let entityKinds: [String: Int]
+}
+
+func rescoreSnapshot(_ url: URL, assetID: String) -> RescoreSnapshot? {
+    var handle: OpaquePointer?
+    guard sqlite3_open_v2(url.path, &handle, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK,
+          let handle else { return nil }
+    defer { sqlite3_close(handle) }
+    let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+
+    func columnText(_ statement: OpaquePointer, _ index: Int32) -> String? {
+        guard sqlite3_column_type(statement, index) != SQLITE_NULL,
+              let pointer = sqlite3_column_text(statement, index) else { return nil }
+        return String(cString: pointer)
+    }
+
+    var state = ""
+    var ocrAt: Double?
+    var sourceGuess: String?
+    var sourceOverride: String?
+    do {
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(
+            handle,
+            "SELECT state, ocr_at, source_guess, source_override FROM asset WHERE id = ?",
+            -1, &statement, nil
+        ) == SQLITE_OK, let statement else { return nil }
+        defer { sqlite3_finalize(statement) }
+        _ = assetID.withCString {
+            sqlite3_bind_text(statement, 1, $0, -1, transient)
+        }
+        guard sqlite3_step(statement) == SQLITE_ROW else { return nil }
+        state = columnText(statement, 0) ?? ""
+        if sqlite3_column_type(statement, 1) != SQLITE_NULL {
+            ocrAt = sqlite3_column_double(statement, 1)
+        }
+        sourceGuess = columnText(statement, 2)
+        sourceOverride = columnText(statement, 3)
+    }
+
+    var kinds: [String: Int] = [:]
+    do {
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(
+            handle,
+            "SELECT kind, COUNT(*) FROM asset_entity WHERE asset_id = ? GROUP BY kind",
+            -1, &statement, nil
+        ) == SQLITE_OK, let statement else { return nil }
+        defer { sqlite3_finalize(statement) }
+        _ = assetID.withCString {
+            sqlite3_bind_text(statement, 1, $0, -1, transient)
+        }
+        while sqlite3_step(statement) == SQLITE_ROW {
+            if let kind = columnText(statement, 0) {
+                kinds[kind] = Int(sqlite3_column_int(statement, 1))
+            }
+        }
+    }
+    return RescoreSnapshot(
+        state: state,
+        ocrAt: ocrAt,
+        sourceGuess: sourceGuess,
+        sourceOverride: sourceOverride,
+        entityKinds: kinds
+    )
+}
+
+do {
+    let rescoreURL = tempDirectory.appendingPathComponent("rescore.sqlite")
+    let rescore = try VaultDatabase(url: rescoreURL)
+    let rescored = "synthetic-rescore-a"
+    let scored = "synthetic-rescore-b"
+    let failed = "synthetic-rescore-failed"
+    let pending = "synthetic-rescore-pending"
+    try register(rescore, id: rescored, created: createdA)
+    try register(rescore, id: scored, created: createdB)
+    try register(rescore, id: failed, created: createdA)
+    try register(rescore, id: pending, created: createdB)
+
+    let rescoredLines = try rescore.saveOCR(
+        assetID: rescored,
+        lines: [
+            ("Syntheticneedle", 0.9, 0.05, 0.04, 0.90, 0.05),
+            ("Dec 25", 0.9, 0.05, 0.10, 0.40, 0.05),
+            ("Meet at 9:41", 0.9, 0.05, 0.16, 0.50, 0.05),
+            ("Call +1 415 555 0100", 0.9, 0.05, 0.22, 0.60, 0.05),
+            ("Total $12.34", 0.9, 0.05, 0.28, 0.40, 0.05),
+        ],
+        engine: "synthetic",
+        languages: "synthetic"
+    )
+    let staleLine = rescoredLines[2].lineID
+    // The pre-fix extractor stored two times of day as dates for this asset.
+    try rescore.markIndexed(
+        rescored,
+        entities: [
+            ExtractedEntity(kind: .date, value: "9:41", lineID: staleLine),
+            ExtractedEntity(kind: .date, value: "10:42", lineID: staleLine),
+        ],
+        sourceGuess: "chat",
+        sourceConfidence: 0.6,
+        usefulnessScore: nil,
+        usefulnessReason: nil
+    )
+    try rescore.setSourceOverride(rescored, label: "Synthetic App")
+
+    _ = try rescore.saveOCR(
+        assetID: scored,
+        lines: [("Jan 5 2026", 0.9, 0.05, 0.04, 0.40, 0.05)],
+        engine: "synthetic",
+        languages: "synthetic"
+    )
+    try rescore.markIndexed(
+        scored,
+        sourceGuess: "receipt",
+        sourceConfidence: 0.9,
+        usefulnessScore: 0.9,
+        usefulnessReason: "dense text"
+    )
+    try rescore.markFailed(failed, error: "Synthetic failure.")
+
+    let beforeRescored = rescoreSnapshot(rescoreURL, assetID: rescored)
+    check("rescore snapshot reads the asset", beforeRescored != nil)
+    checkEqual("rescore seeds two stale date rows", beforeRescored?.entityKinds["date"], 2)
+    check("rescore seeds no phone row", beforeRescored?.entityKinds["phone"] == nil)
+    let unscoredBefore = try rescore.reviewRow(assetID: rescored)?.score
+    check("rescore starts unscored", unscoredBefore == nil)
+    checkEqual("rescore done marker absent", try rescore.metaValue(EntityRescore.doneKey), nil)
+
+    let candidates = try rescore.entityRescoreCandidates(limit: 10)
+    checkEqual("rescore selects indexed assets", candidates, [rescored, scored])
+    check("rescore never selects failed", !candidates.contains(failed))
+    check("rescore never selects pending", !candidates.contains(pending))
+    checkEqual(
+        "rescore selection respects limit",
+        try rescore.entityRescoreCandidates(limit: 1),
+        [rescored]
+    )
+
+    let expectedLines = [
+        UsefulnessInput(
+            text: "Syntheticneedle",
+            box: UsefulnessBox(x: 0.05, y: 0.04, width: 0.90, height: 0.05)
+        ),
+        UsefulnessInput(
+            text: "Dec 25",
+            box: UsefulnessBox(x: 0.05, y: 0.10, width: 0.40, height: 0.05)
+        ),
+        UsefulnessInput(
+            text: "Meet at 9:41",
+            box: UsefulnessBox(x: 0.05, y: 0.16, width: 0.50, height: 0.05)
+        ),
+        UsefulnessInput(
+            text: "Call +1 415 555 0100",
+            box: UsefulnessBox(x: 0.05, y: 0.22, width: 0.60, height: 0.05)
+        ),
+        UsefulnessInput(
+            text: "Total $12.34",
+            box: UsefulnessBox(x: 0.05, y: 0.28, width: 0.40, height: 0.05)
+        ),
+    ]
+    let expectedRescored = UsefulnessScorer.assess(
+        lines: expectedLines, entityKinds: [.date, .phone, .amount]
+    )
+    let expectedScored = UsefulnessScorer.assess(
+        lines: [
+            UsefulnessInput(
+                text: "Jan 5 2026",
+                box: UsefulnessBox(x: 0.05, y: 0.04, width: 0.40, height: 0.05)
+            )
+        ],
+        entityKinds: [.date]
+    )
+
+    let firstBatch = try EntityRescore.runBatch(database: rescore)
+    checkEqual("rescore batch selected", firstBatch.selected, 2)
+    checkEqual("rescore batch applied", firstBatch.applied, 2)
+    check("rescore batch is not the last", !firstBatch.finished)
+
+    let afterRescored = rescoreSnapshot(rescoreURL, assetID: rescored)
+    checkEqual("rescore keeps state indexed", afterRescored?.state, "indexed")
+    checkEqual("rescore keeps ocr_at", afterRescored?.ocrAt, beforeRescored?.ocrAt)
+    checkEqual("rescore keeps source guess", afterRescored?.sourceGuess, "chat")
+    checkEqual("rescore keeps source override", afterRescored?.sourceOverride, "Synthetic App")
+    checkEqual("rescore replaces stale date rows", afterRescored?.entityKinds["date"], 1)
+    checkEqual("rescore writes the phone row", afterRescored?.entityKinds["phone"], 1)
+    checkEqual("rescore writes the amount row", afterRescored?.entityKinds["amount"], 1)
+    check("rescore writes no email row", afterRescored?.entityKinds["email"] == nil)
+
+    let rescoredRow = try rescore.reviewRow(assetID: rescored)
+    check("rescore stores a score", rescoredRow?.score != nil)
+    checkClose(
+        "rescore score matches the rules",
+        rescoredRow?.score ?? -1,
+        expectedRescored.score
+    )
+    checkEqual("rescore stores the primary reason", rescoredRow?.reason, expectedRescored.primaryReason)
+    checkEqual("rescore label stays undecided", try rescore.decision(forAsset: rescored), nil)
+    checkEqual(
+        "rescore effective override label preserved",
+        try rescore.sourceLabel(assetID: rescored).app,
+        "Synthetic App"
+    )
+    checkEqual(
+        "rescore leaves FTS rows alone",
+        try rescore.search("syntheticneedle").map(\.assetID),
+        [rescored]
+    )
+    checkEqual("rescore leaves OCR line count alone", try rescore.stats().lines, 6)
+
+    let scoredRow = try rescore.reviewRow(assetID: scored)
+    checkClose("rescore rebuilds a stale score", scoredRow?.score ?? -1, expectedScored.score)
+    checkEqual("rescore rebuilds a stale reason", scoredRow?.reason, expectedScored.primaryReason)
+
+    let lastBatch = try EntityRescore.runBatch(database: rescore)
+    checkEqual("rescore finds nothing on the next batch", lastBatch.selected, 0)
+    checkEqual("rescore applies nothing on the next batch", lastBatch.applied, 0)
+    check("rescore records the done marker", lastBatch.finished)
+    checkEqual(
+        "rescore done marker stored",
+        try rescore.metaValue(EntityRescore.doneKey),
+        "1"
+    )
+    checkEqual(
+        "rescore selects nothing once recorded",
+        try rescore.entityRescoreCandidates(limit: 10),
+        []
+    )
+    let repeatBatch = try EntityRescore.runBatch(database: rescore)
+    checkEqual("rescore pass is idempotent", repeatBatch.selected, 0)
+    checkEqual("rescore pass stays at zero applied", repeatBatch.applied, 0)
+
+    // A re-index between reading the lines and writing the rebuild wins.
+    let reindexed = "synthetic-rescore-reindexed"
+    try register(rescore, id: reindexed, created: createdA)
+    _ = try rescore.saveOCR(
+        assetID: reindexed,
+        lines: [("Jan 1 2026", 0.9, 0.05, 0.04, 0.40, 0.05)],
+        engine: "synthetic",
+        languages: "synthetic"
+    )
+    try rescore.markIndexed(
+        reindexed, sourceGuess: nil, sourceConfidence: nil,
+        usefulnessScore: nil, usefulnessReason: nil
+    )
+    let staleInput = try rescore.rescoreInput(assetID: reindexed)
+    check("rescore reads stored lines", staleInput != nil)
+    _ = try rescore.saveOCR(
+        assetID: reindexed,
+        lines: [("Feb 2 2026", 0.9, 0.05, 0.04, 0.40, 0.05)],
+        engine: "synthetic",
+        languages: "synthetic"
+    )
+    try rescore.markIndexed(
+        reindexed, sourceGuess: nil, sourceConfidence: nil,
+        usefulnessScore: 0.42, usefulnessReason: "mixed signals"
+    )
+    let staleUpdate = staleInput.map { [EntityRescore.rescore($0)] } ?? []
+    checkEqual("rescore drops a write after re-index", try rescore.applyRescore(staleUpdate), 0)
+    let reindexedRow = try rescore.reviewRow(assetID: reindexed)
+    checkClose("rescore keeps the fresh re-index score", reindexedRow?.score ?? -1, 0.42)
+    checkEqual("rescore keeps the fresh re-index reason", reindexedRow?.reason, "mixed signals")
+
+    // A retry between reading the lines and writing the rebuild wins too.
+    let retried = "synthetic-rescore-retried"
+    try register(rescore, id: retried, created: createdB)
+    _ = try rescore.saveOCR(
+        assetID: retried,
+        lines: [("Mar 3 2026", 0.9, 0.05, 0.04, 0.40, 0.05)],
+        engine: "synthetic",
+        languages: "synthetic"
+    )
+    try rescore.markIndexed(
+        retried, sourceGuess: nil, sourceConfidence: nil,
+        usefulnessScore: nil, usefulnessReason: nil
+    )
+    let retriedInput = try rescore.rescoreInput(assetID: retried)
+    try rescore.resetForRetry(retried)
+    let retriedUpdate = retriedInput.map { [EntityRescore.rescore($0)] } ?? []
+    checkEqual("rescore drops a write after retry", try rescore.applyRescore(retriedUpdate), 0)
+    checkEqual(
+        "rescore keeps the retried state",
+        try rescore.asset(id: retried)?.state,
+        .pending
+    )
+    let retriedRow = try rescore.reviewRow(assetID: retried)
+    check("rescore leaves the retried asset unscored", retriedRow?.score == nil)
+} catch {
+    check("rescore scratch database", false)
+}
+
+// MARK: v2 re-derivation cost (synthetic; aggregate timing only)
+
+let rescoreTimingLines = [
+    "9:41", "Synthetic heading", "Dec 25", "Call +1 415 555 0100",
+    "$12.34 total", "Synthetic closing line",
+]
+let rescoreTimingStart = CFAbsoluteTimeGetCurrent()
+var rescoreTimingEntities = 0
+for index in 0..<1_000 {
+    let input = RescoreInput(
+        assetID: "synthetic-timing-\(index)",
+        ocrAt: nil,
+        lines: rescoreTimingLines.enumerated().map { offset, text in
+            RescoreLine(
+                lineID: Int64(offset + 1),
+                text: text,
+                box: UsefulnessBox(
+                    x: 0.05,
+                    y: 0.04 + Double(offset) * 0.12,
+                    width: 0.90,
+                    height: 0.08
+                )
+            )
+        }
+    )
+    rescoreTimingEntities += EntityRescore.rescore(input).entities.count
+}
+let rescoreTimingMs = (CFAbsoluteTimeGetCurrent() - rescoreTimingStart) * 1000
+check("rescore timing exercises entities", rescoreTimingEntities > 0)
+print(String(
+    format: "rescore cost: %.1f ms per 1,000 synthetic assets (extract + score, no I/O)",
+    rescoreTimingMs
+))
+
+print("Stage B1 + C1 + C2 + v2 harness: \(passed) checks passed, \(failures.count) failed")
+
 for failure in failures {
     print("FAIL: \(failure)")
 }
