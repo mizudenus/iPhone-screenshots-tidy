@@ -1294,16 +1294,19 @@ final class VaultDatabase: @unchecked Sendable {
         }
     }
 
-    /// R2 exact per-chip reviewable counts for Review's Select All. Same
-    /// content rule and the same bounded card decode as `cleanupCounts`; the
-    /// chip counts the label shows are `decisionCounts()` (all stored
-    /// decisions), these are the content-filtered ones.
+    /// R2 exact per-chip reviewable counts for Review's Select All, its chip
+    /// labels, and its header caption (F3/F4). Same content rule and the same
+    /// bounded card decode as `cleanupCounts`: `reviewable` is the All chip
+    /// count, the four tag counts sum to it, `savedCards` is the caption's M,
+    /// and `noContent` is the indexed remainder no chip may contain. A zero-
+    /// content row is counted here and nowhere else, so it can never appear
+    /// inside a chip.
     func reviewSelectionCounts() throws -> ReviewSelectionCounts {
         try queue.sync {
             var counts = ReviewSelectionCounts()
             let statement = try prepare(
                 """
-                SELECT
+                SELECT COUNT(*),
                   SUM(CASE WHEN \(cleanupHasOCRTextSQL) THEN 1 ELSE 0 END),
                   SUM(CASE WHEN \(cleanupHasOCRTextSQL)
                     AND d.decision IS NULL THEN 1 ELSE 0 END),
@@ -1319,18 +1322,22 @@ final class VaultDatabase: @unchecked Sendable {
                 """
             )
             defer { sqlite3_finalize(statement) }
+            var indexed = 0
             if sqlite3_step(statement) == SQLITE_ROW {
-                counts.reviewable = Int(sqlite3_column_int(statement, 0))
-                counts.reviewableUnreviewed = Int(sqlite3_column_int(statement, 1))
-                counts.reviewableKeep = Int(sqlite3_column_int(statement, 2))
-                counts.reviewableReview = Int(sqlite3_column_int(statement, 3))
-                counts.reviewableNotUseful = Int(sqlite3_column_int(statement, 4))
+                indexed = Int(sqlite3_column_int(statement, 0))
+                counts.reviewable = Int(sqlite3_column_int(statement, 1))
+                counts.reviewableUnreviewed = Int(sqlite3_column_int(statement, 2))
+                counts.reviewableKeep = Int(sqlite3_column_int(statement, 3))
+                counts.reviewableReview = Int(sqlite3_column_int(statement, 4))
+                counts.reviewableNotUseful = Int(sqlite3_column_int(statement, 5))
             }
 
             // Card-only rows: one bounded decode of the card table, exactly as
             // the R1 counts do it. A failed read throws rather than reporting
             // zero content.
-            for info in try contentCardAssetsLocked().values
+            let cardAssets = try contentCardAssetsLocked()
+            counts.savedCards = cardAssets.count
+            for info in cardAssets.values
             where !info.hasOCRText {
                 counts.reviewable += 1
                 switch info.decision {
@@ -1340,6 +1347,7 @@ final class VaultDatabase: @unchecked Sendable {
                 case nil: counts.reviewableUnreviewed += 1
                 }
             }
+            counts.noContent = max(0, indexed - counts.reviewable)
             return counts
         }
     }

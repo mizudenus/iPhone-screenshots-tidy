@@ -1,18 +1,32 @@
 import SwiftUI
+import UIKit
 
-/// R0/R2 — the review queue (spec §6, F6.12–F6.15). A decision is a label
-/// only; this screen never deletes, moves, archives, or hides a screenshot.
+/// R1/R2 — the Review surface (spec §3.3), the app's only C0 entry.
 ///
-/// R2: the tag chips on top group by the stored decision (Keep / Needs a look /
-/// Not useful / Unreviewed) with exact counts. Select mode reuses the R1
-/// in-memory selection (50-cap, exact counts, no silent growth) and the R1
-/// bounded Select All walk per chip. Cleanup is an action on that selection and
-/// opens the existing text-review flow with exactly those items; the deletion
-/// guardrails (C-DEL-1…7) are unchanged.
+/// A decision is a label only; this screen never deletes, moves, archives, or
+/// hides a screenshot. R2 makes Review the Photos-like C0 grid:
+///
+/// - a 3-column, newest-first, keyset-paged grid of reviewable screenshots
+///   (the tiles change nothing about eligibility);
+/// - five single-select tag chips over the stored decision — All, Unreviewed
+///   (default), Keep, Needs a look, Not useful — whose counts come from SQL and
+///   partition the reviewable library, with zero-content screenshots reachable
+///   only through the "N have no text to review." entry;
+/// - browse tap → select mode + that tile checked + T1 opened for it;
+/// - select mode reuses the shipped R1 in-memory selection (50-cap, exact
+///   counts, no silent growth), the R1 bounded Select All walk per chip, and the
+///   shipped three-slot bar (Keep / Select All / Review N…);
+/// - Cleanup is an action on that selection and opens the existing text-review
+///   flow with exactly those items. The deletion guardrails (C-DEL-1…7) are
+///   unchanged and live in CleanupPhotoLibrary/Cleanup, not here.
+///
+/// First paint reads counts and one 200-tile page, not the whole queue: the old
+/// `reviewRows(5_000)` snapshot read is gone from this screen.
 struct ReviewView: View {
     @EnvironmentObject private var model: AppModel
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.openURL) private var openURL
 
     #if DEBUG
     /// UI-evidence fixture: synthetic rows only, no PhotoKit read, no real OCR
@@ -26,11 +40,36 @@ struct ReviewView: View {
         let previous: [(assetID: String, decision: ReviewDecision?)]
     }
 
+    /// C0 state table (spec §3.3). No running/result state lives here; that is
+    /// T1/T2 inside Cleanup.
+    private enum Phase: Equatable {
+        case loading
+        case ready
+        case empty
+        case emptyFilter
+        case emptyNoContent
+        case failed
+        case blockedScan
+        case blockedAccess
+        case blockedInterrupted
+    }
+
+    @State private var phase: Phase = .loading
     @State private var chip: ReviewChip = .default
+    /// The "No text to review" group reached from the caption entry. It is not
+    /// a chip: no tag chip is highlighted while it is open.
+    @State private var showsNoContent = false
     @State private var sort: ReviewSort = .default
+    @State private var tiles: [CleanupCandidate] = []
+    @State private var cursor: CleanupPageCursor?
+    @State private var hasMore = false
+    @State private var loadingNextPage = false
+    @State private var pageFailed = false
+    @State private var counts: ReviewSelectionCounts?
+    @State private var countsFailed = false
+    @State private var loadGeneration = 0
     @State private var selectMode = false
     @State private var selection = CleanupSelection()
-    @State private var selectionCounts: ReviewSelectionCounts?
     @State private var selectingAll = false
     @State private var selectAllGeneration = 0
     @State private var pendingBatch: ReviewDecision?
@@ -57,218 +96,235 @@ struct ReviewView: View {
     var body: some View {
         NavigationStack {
             Group {
-                if isPreview {
-                    queueContent
-                } else if model.reviewLoadState == .failed {
-                    failedState
-                } else if model.reviewLoadState != .ready && model.reviewRows.isEmpty {
-                    loadingState
-                } else if model.reviewCounts.indexed == 0 {
-                    noScreenshotsState
-                } else if !model.reviewRows.contains(where: { $0.isScored }) {
-                    scoringState
+                if previewT1 {
+                    seededT1
                 } else {
-                    queueContent
-                }
-            }
-            .navigationTitle("Review")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                if canSelect {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button(selectMode ? "Done" : CleanupCopy.select) {
-                            setSelectMode(!selectMode)
-                        }
-                        .accessibilityIdentifier("review.select")
+                    switch phase {
+                    case .blockedAccess: blockedAccessState
+                    case .blockedInterrupted: interruptedState
+                    case .blockedScan: blockedScanState
+                    case .empty: emptyState
+                    case .emptyNoContent: emptyNoContentState
+                    case .failed: failedState
+                    case .loading, .ready, .emptyFilter: screenContent
                     }
                 }
             }
+            .navigationTitle(navigationTitle)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { toolbarContent }
             .navigationDestination(isPresented: $showsCleanup) {
                 CleanupView(seededIDs: cleanupSeedIDs)
+            }
+            .safeAreaInset(edge: .bottom) {
+                if phase == .ready && selectMode {
+                    actionBar
+                }
             }
             .task { await start() }
             .onChange(of: model.stats.indexed) { _, _ in
                 guard !isPreview else { return }
-                Task { await model.loadReview() }
+                Task { await load() }
             }
-            .onChange(of: model.reviewRows) { _, rows in
+            .onChange(of: model.authorization) { _, _ in
                 guard !isPreview else { return }
-                handleRowsChanged(rows)
+                Task { await load() }
+            }
+            .onChange(of: model.scanState) { _, _ in
+                guard !isPreview else { return }
+                revalidateEnvironment()
+            }
+            .onChange(of: model.cleanupMarkerPending) { _, _ in
+                guard !isPreview else { return }
+                Task { await load() }
             }
             .onChange(of: model.reviewCounts) { _, _ in
-                refreshSelectionCountsAfterChange()
+                // A decision changed somewhere else (T1, another surface). Chip
+                // counts are live after every change; the group is re-read when
+                // the user is not holding a selection.
+                guard !isPreview, !selectMode else { return }
+                Task { await loadFirstPage() }
             }
             .onChange(of: model.selectedTab) { _, tab in
-                if tab != 3 { setSelectMode(false) }
+                if tab != 3 { backOut() }
             }
+            .accessibilityIdentifier("cleanup.screen")
         }
     }
 
-    private var canSelect: Bool {
-        guard !filtered.isEmpty else { return false }
-        if isPreview { return true }
-        return model.reviewLoadState == .ready && rows.contains(where: { $0.isScored })
+    private var navigationTitle: String {
+        if phase == .ready && selectMode {
+            return CleanupCopy.selectedTitle(selection.count)
+        }
+        return "Review"
     }
 
-    private var rows: [ReviewRow] { previewRows ?? model.reviewRows }
+    // MARK: - Toolbar
 
-    private var chipCounts: ReviewChipCounts {
-        if let previewChipCounts { return previewChipCounts }
-        return ReviewChipCounts(queue: model.reviewCounts)
+    /// Select is present but disabled outside a loaded grid (spec §3.3 loading,
+    /// scanning, and empty-group rows) and hidden with the grid for the access
+    /// and interrupted blocks.
+    private var showsToolbar: Bool {
+        switch phase {
+        case .ready, .loading, .emptyFilter, .blockedScan: true
+        case .empty, .emptyNoContent, .failed, .blockedAccess, .blockedInterrupted: false
+        }
     }
 
-    private var filtered: [ReviewRow] {
-        ReviewChipFiltering.ordered(rows, chip: chip, sort: sort)
-    }
-
-    private var scoredCount: Int {
-        rows.filter { $0.isScored }.count
-    }
-
-    private var effectiveSelectionCounts: ReviewSelectionCounts? {
-        if let previewSelectionCounts { return previewSelectionCounts }
-        return selectionCounts
-    }
-
-    // MARK: Queue
-
-    private var queueContent: some View {
-        VStack(spacing: 0) {
-            header
-            List {
-                if filtered.isEmpty {
-                    emptyQueueSection
-                } else {
-                    Section {
-                        ForEach(filtered) { row in
-                            rowLink(row)
+    @ToolbarContentBuilder
+    private var toolbarContent: some ToolbarContent {
+        if showsToolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                HStack(spacing: 8) {
+                    if selectMode {
+                        Menu {
+                            ForEach(
+                                [ReviewDecision.keep, .review, .discard], id: \.rawValue
+                            ) { tag in
+                                Button(ReviewCopy.actionLabel(tag)) {
+                                    guard !selection.isEmpty else { return }
+                                    pendingBatch = tag
+                                }
+                            }
+                        } label: {
+                            Image(systemName: "tag")
+                                .frame(minWidth: 44, minHeight: 44)
                         }
-                    } footer: {
-                        footer
+                        .accessibilityIdentifier("cleanup.toolbar.tag")
+                        .accessibilityLabel("Tag selection")
+
+                        Button(CleanupCopy.done) { backOut() }
+                            .frame(minHeight: 44)
+                            .accessibilityIdentifier("cleanup.toolbar.done")
+                    } else {
+                        Button(CleanupCopy.select) { selectMode = true }
+                            .frame(minHeight: 44)
+                            .accessibilityIdentifier("cleanup.toolbar.select")
                     }
                 }
-            }
-            .listStyle(.plain)
-            .accessibilityIdentifier("review.list")
-        }
-        .safeAreaInset(edge: .bottom) {
-            if selectMode || pendingBatch != nil || batchUndo != nil || notice != nil {
-                bottomBar
+                .disabled(phase != .ready)
             }
         }
     }
 
-    @ViewBuilder
-    private func rowLink(_ row: ReviewRow) -> some View {
-        if selectMode {
-            let reviewable = row.isReviewable
-            Button {
-                toggleSelection(row)
-            } label: {
-                HStack(spacing: 10) {
-                    selectionMark(row, enabled: reviewable)
-                    ReviewRowView(
-                        row: row,
-                        selecting: true,
-                        reviewable: reviewable,
-                        showsThumbnail: !isPreview
-                    )
+    // MARK: - Screen (loading / ready / empty filter)
+
+    private var screenContent: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                header
+                chipsRow(enabled: phase != .loading)
+                sortRow(enabled: phase != .loading)
+                if showsNoContent {
+                    Text(CleanupCopy.noContentFilterCaption)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("cleanup.nocontent.caption")
+                }
+
+                if phase == .loading {
+                    HStack(spacing: 10) {
+                        ProgressView()
+                        Text(CleanupCopy.loadingText)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 120)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("cleanup.state.loading")
+                } else if phase == .emptyFilter {
+                    emptyFilterBlock
+                } else {
+                    grid
+                }
+
+                if pageFailed || countsFailed {
+                    failureLine
+                }
+                if !selectMode {
+                    footer
                 }
             }
-            .buttonStyle(.plain)
-            .disabled(!reviewable)
-            .accessibilityIdentifier("review.row")
-        } else if isPreview {
-            ReviewRowView(
-                row: row, reviewable: row.isReviewable, showsThumbnail: false
-            )
-            .accessibilityIdentifier("review.row")
-        } else {
-            NavigationLink {
-                ReviewItemView(assetID: row.assetID)
-            } label: {
-                ReviewRowView(row: row, selecting: false, reviewable: row.isReviewable)
-            }
-            .accessibilityIdentifier("review.row")
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+            .padding(.bottom, 12)
         }
+        .background(Color(.systemGroupedBackground))
     }
 
-    private func selectionMark(_ row: ReviewRow, enabled: Bool) -> some View {
-        let symbol: String
-        if !enabled {
-            symbol = "circle.dashed"
-        } else {
-            symbol = selection.contains(row.assetID) ? "checkmark.circle.fill" : "circle"
-        }
-        return Image(systemName: symbol)
-            .font(.title3)
-            .foregroundStyle(
-                enabled && selection.contains(row.assetID) ? Color.accentColor : Color.secondary
-            )
-            .frame(width: 44, height: 44)
-            .accessibilityHidden(true)
-    }
+    // MARK: - Header
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(ReviewCopy.headerLine)
+        VStack(alignment: .leading, spacing: 6) {
+            Text(CleanupCopy.header)
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
 
-            Text(countCaption)
+            if let counts {
+                Text(
+                    CleanupCopy.countCaption(
+                        ready: counts.reviewable, cards: counts.savedCards
+                    )
+                )
                 .font(.caption)
                 .foregroundStyle(.secondary)
-                .accessibilityIdentifier("review.counts")
+                .accessibilityIdentifier("cleanup.counts")
 
-            chipsRow
-
-            HStack {
-                Spacer()
-                Menu {
-                    ForEach(ReviewSort.allCases) { option in
-                        Button {
-                            sort = option
-                        } label: {
-                            if option == sort {
-                                Label(option.label, systemImage: "checkmark")
-                            } else {
-                                Text(option.label)
-                            }
-                        }
-                    }
-                } label: {
-                    Label(sort.label, systemImage: "arrow.up.arrow.down")
-                        .font(.caption.weight(.semibold))
+                if counts.noContent > 0 {
+                    noContentEntry(counts.noContent)
                 }
-                .accessibilityIdentifier("review.sort")
+            }
+
+            if let notice {
+                Text(notice)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("cleanup.notice")
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 8)
-        .padding(.bottom, 6)
     }
 
-    private var countCaption: String {
-        "\(chipCounts.unreviewed) to review · \(chipCounts.indexed) total"
+    /// The R2 no-content entry: informational caption and the only way into the
+    /// no-content group. Announced as a button; zero-content is never hidden.
+    private func noContentEntry(_ count: Int) -> some View {
+        Button {
+            enterNoContentGroup()
+        } label: {
+            Text(CleanupCopy.noContentCaption(count))
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(Color.accentColor)
+                .frame(minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("cleanup.filter.nocontent")
     }
 
-    /// F6.12: five chips, each with its exact stored-decision count.
-    private var chipsRow: some View {
+    // MARK: - Chips
+
+    private var chipCounts: ReviewChipCounts {
+        guard let counts else { return ReviewChipCounts() }
+        return ReviewChipCounts(review: counts)
+    }
+
+    private func chipsRow(enabled: Bool) -> some View {
         ScrollView(.horizontal) {
             HStack(spacing: 8) {
                 ForEach(ReviewChip.allCases) { item in
-                    chipButton(item)
+                    chipButton(item, enabled: enabled)
                 }
             }
             .padding(.vertical, 2)
         }
         .scrollIndicators(.hidden)
-        .accessibilityIdentifier("review.chips")
+        .accessibilityIdentifier("cleanup.filters")
     }
 
-    private func chipButton(_ item: ReviewChip) -> some View {
-        let selected = chip == item
+    private func chipButton(_ item: ReviewChip, enabled: Bool) -> some View {
+        let selected = !showsNoContent && chip == item
         let count = chipCounts.count(for: item)
         return Button {
             changeChip(item)
@@ -287,187 +343,612 @@ struct ReviewView: View {
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)
+        .disabled(!enabled)
         .accessibilityIdentifier(item.identifier)
-        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityLabel(
+            ReviewCopy.chipVoiceOver(item.title, count: count, selected: selected)
+        )
+    }
+
+    // MARK: - Grid
+
+    /// The sort menu is retained from the shipped Review surface: it reorders
+    /// only the tiles already loaded inside the active chip. It never changes a
+    /// chip's membership or count, the newest-first keyset read order, or
+    /// eligibility.
+    private func sortRow(enabled: Bool) -> some View {
+        HStack {
+            Spacer()
+            Menu {
+                ForEach(ReviewSort.allCases) { option in
+                    Button {
+                        sort = option
+                    } label: {
+                        if option == sort {
+                            Label(option.label, systemImage: "checkmark")
+                        } else {
+                            Text(option.label)
+                        }
+                    }
+                }
+            } label: {
+                Label(sort.label, systemImage: "arrow.up.arrow.down")
+                    .font(.caption.weight(.semibold))
+                    .frame(minHeight: 44)
+            }
+            .disabled(!enabled)
+            .accessibilityIdentifier("cleanup.sort")
+        }
+    }
+
+    /// Tiles in display order. Paging stays in keyset order; only the rendered
+    /// order changes.
+    private var displayedTiles: [CleanupCandidate] {
+        sort == .newest ? tiles : ReviewChipFiltering.ordered(tiles, sort: sort)
+    }
+
+
+    private var gridColumns: [GridItem] {
+        Array(
+            repeating: GridItem(.flexible(), spacing: 8),
+            count: gridColumnCount
+        )
+    }
+
+    /// 3 columns to AX2, 2 at AX3+ (shipped rule, unchanged).
+    private var gridColumnCount: Int {
+        switch dynamicTypeSize {
+        case .accessibility3, .accessibility4, .accessibility5: 2
+        default: 3
+        }
+    }
+
+    private var grid: some View {
+        LazyVGrid(columns: gridColumns, spacing: 8) {
+            ForEach(displayedTiles) { tile in
+                CleanupGridTile(
+                    candidate: tile,
+                    selectMode: selectMode,
+                    selected: selection.contains(tile.assetID),
+                    usesPreviewThumbnail: isPreview,
+                    onTap: { tapTile(tile) },
+                    onToggle: { toggleSelection(tile) }
+                )
+                .onAppear {
+                    guard tile.assetID == displayedTiles.last?.assetID else { return }
+                    Task { await loadNextPage() }
+                }
+            }
+        }
+        .accessibilityIdentifier("cleanup.list")
+    }
+
+    /// Empty group: the empty-group copy where the grid would be. Every chip and
+    /// the caption stay reachable, so the group is never a dead end.
+    private var emptyFilterBlock: some View {
+        ContentUnavailableView {
+            Label(CleanupCopy.emptyFilterTitle, systemImage: "line.3.horizontal.decrease.circle")
+        } description: {
+            Text(CleanupCopy.emptyFilterBody)
+        }
+        .accessibilityIdentifier("cleanup.state.emptyFilter")
+    }
+
+    private var failureLine: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(CleanupCopy.failedBody)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Button(CleanupCopy.tryAgain) {
+                Task { await retryCurrent() }
+            }
+            .buttonStyle(.bordered)
+            .frame(minHeight: 44)
+            .accessibilityIdentifier("cleanup.retry")
+        }
+        .accessibilityIdentifier("cleanup.state.error")
     }
 
     private var footer: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(ReviewCopy.footerLine)
-            Text(ReviewCopy.footerPrivacy)
+            Text(CleanupCopy.browseFooterLine)
+            Text(CleanupCopy.footer)
         }
         .font(.caption)
         .foregroundStyle(.secondary)
+        .padding(.top, 8)
         .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("review.footer")
+        .accessibilityIdentifier("cleanup.footer")
     }
 
-    private var emptyQueueSection: some View {
-        Section {
-            VStack(spacing: 10) {
-                Image(systemName: chip == .unreviewed ? "checkmark.seal" : "line.3.horizontal.decrease.circle")
-                    .font(.largeTitle)
+    // MARK: - States
+
+    private var emptyState: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(CleanupCopy.header)
+                    .font(.footnote)
                     .foregroundStyle(.secondary)
-                Text(chip == .unreviewed ? "Nothing to review." : CleanupCopy.emptyFilterTitle)
-                    .font(.headline)
-                Text(
-                    chip == .unreviewed
-                        ? "Decisions are saved on this iPhone. You can revisit any screenshot under All screenshots."
-                        : CleanupCopy.emptyFilterBody
-                )
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                if chip != .all {
-                    Button(ReviewCopy.chipAll) {
-                        changeChip(.all)
+                ContentUnavailableView {
+                    Label(CleanupCopy.emptyTitle, systemImage: "photo.stack")
+                } description: {
+                    Text(CleanupCopy.emptyBody)
+                } actions: {
+                    Button("Open Scan") { model.selectedTab = 2 }
+                        .buttonStyle(.borderedProminent)
+                        .frame(minHeight: 44)
+                }
+                .accessibilityIdentifier("cleanup.state.empty")
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 12)
+        }
+        .background(Color(.systemGroupedBackground))
+    }
+
+    /// C0-empty-nocontent: indexed screenshots exist but none is reviewable.
+    /// Chips and the no-content caption stay enabled so nothing is hidden.
+    private var emptyNoContentState: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                header
+                chipsRow(enabled: true)
+                ContentUnavailableView {
+                    Label(CleanupCopy.emptyNoContentTitle, systemImage: "text.badge.xmark")
+                } description: {
+                    Text(CleanupCopy.emptyNoContentBody)
+                }
+                .accessibilityIdentifier("cleanup.state.emptyNoContent")
+                footer
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+        }
+        .background(Color(.systemGroupedBackground))
+    }
+
+    private var failedState: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                header
+                chipsRow(enabled: false)
+                ContentUnavailableView {
+                    Label(CleanupCopy.failedTitle, systemImage: "exclamationmark.triangle")
+                } description: {
+                    Text(CleanupCopy.failedBody)
+                } actions: {
+                    Button(CleanupCopy.tryAgain) {
+                        Task { await load() }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .frame(minHeight: 44)
+                    .accessibilityIdentifier("cleanup.retry")
+                }
+                .accessibilityIdentifier("cleanup.state.error")
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+        }
+        .background(Color(.systemGroupedBackground))
+    }
+
+    private var blockedScanState: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                header
+                chipsRow(enabled: false)
+                ContentUnavailableView {
+                    Label(
+                        CleanupCopy.blockedScanTitle,
+                        systemImage: "arrow.triangle.2.circlepath"
+                    )
+                } description: {
+                    Text(CleanupCopy.blockedScanBody)
+                } actions: {
+                    Button(CleanupCopy.tryAgain) {
+                        Task { await load() }
                     }
                     .buttonStyle(.bordered)
                     .frame(minHeight: 44)
                 }
+                .accessibilityIdentifier("cleanup.state.blocked")
             }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 20)
-            .accessibilityIdentifier("review.state.empty")
-        } footer: {
-            footer
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
         }
+        .background(Color(.systemGroupedBackground))
     }
 
-    // MARK: States
-
-    private var loadingState: some View {
-        VStack(spacing: 12) {
-            ProgressView()
-            Text("Loading review…")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("review.state.loading")
-    }
-
-    private var scoringState: some View {
-        VStack(spacing: 12) {
-            ProgressView()
-            Text("Working out what's useful — on this iPhone.")
-                .font(.headline)
-                .multilineTextAlignment(.center)
-            Text("Scoring \(scoredCount) of \(chipCounts.indexed)")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            Text(ReviewCopy.footerPrivacy)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(.horizontal, 24)
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("review.state.loading")
-    }
-
-    private var noScreenshotsState: some View {
-        ContentUnavailableView {
-            Label("No screenshots to review yet", systemImage: "photo.stack")
-        } description: {
-            Text("Scan screenshots first; usefulness is scored after indexing.")
-        } actions: {
-            Button("Open Scan") { model.selectedTab = 2 }
-                .buttonStyle(.borderedProminent)
-                .frame(minHeight: 44)
-        }
-        .accessibilityIdentifier("review.state.noScreenshots")
-    }
-
-    private var failedState: some View {
-        ContentUnavailableView {
-            Label("Review is unavailable", systemImage: "exclamationmark.triangle")
-        } description: {
-            Text(
-                "The on-device vault couldn't be read. Your screenshots and decisions are unchanged."
-            )
-        } actions: {
-            Button("Try Again") {
-                Task { await model.loadReview() }
+    private var blockedAccessState: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(CleanupCopy.header)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                ContentUnavailableView {
+                    Label(CleanupCopy.blockedAccessTitle, systemImage: "lock")
+                } description: {
+                    Text(CleanupCopy.blockedAccessBody)
+                } actions: {
+                    if model.authorization == .notDetermined {
+                        Button(CleanupCopy.allowAccess) {
+                            Task {
+                                model.authorization = await PhotoLibrary.requestAuthorization()
+                                await load()
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .frame(minHeight: 44)
+                    } else {
+                        Button(CleanupCopy.openSettings) {
+                            if let url = URL(string: UIApplication.openSettingsURLString) {
+                                openURL(url)
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .frame(minHeight: 44)
+                        .accessibilityIdentifier("cleanup.openSettings")
+                    }
+                }
+                .accessibilityIdentifier("cleanup.state.blocked")
             }
-            .buttonStyle(.borderedProminent)
-            .frame(minHeight: 44)
-            .accessibilityIdentifier("review.retry")
+            .padding(.horizontal, 16)
+            .padding(.top, 12)
         }
-        .accessibilityIdentifier("review.state.error")
+        .background(Color(.systemGroupedBackground))
     }
 
-    // MARK: Chips
+    private var interruptedState: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(CleanupCopy.header)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                ContentUnavailableView {
+                    Label(
+                        CleanupCopy.blockedInterruptedTitle,
+                        systemImage: "clock.arrow.circlepath"
+                    )
+                } description: {
+                    Text(CleanupCopy.blockedInterruptedBody)
+                } actions: {
+                    Button(CleanupCopy.tryAgain) {
+                        Task {
+                            await model.reconcileCleanupMarkerIfNeeded()
+                            await load()
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .frame(minHeight: 44)
+                    .accessibilityIdentifier("cleanup.retry")
+                }
+                .accessibilityIdentifier("cleanup.state.blocked")
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 12)
+        }
+        .background(Color(.systemGroupedBackground))
+    }
 
-    /// A chip change is a new group. In select mode the current selection and
-    /// acks no longer apply, so they are cleared and the existing list-changed
-    /// notice says so; outside select mode the change is silent.
+    // MARK: - Bottom bar (select mode)
+
+    private var actionBar: some View {
+        VStack(spacing: 10) {
+            if let batch = pendingBatch {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(ReviewCopy.batchQuestion(batch, count: selection.count))
+                        .font(.subheadline)
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 10) {
+                        Button(ReviewCopy.batchConfirm(batch, count: selection.count)) {
+                            applyBatch(batch)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .frame(minHeight: 44)
+                        .accessibilityIdentifier("cleanup.batch.confirm")
+                        Button(CleanupCopy.cancel) {
+                            pendingBatch = nil
+                        }
+                        .buttonStyle(.bordered)
+                        .frame(minHeight: 44)
+                    }
+                }
+                .padding(14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    Color(.secondarySystemGroupedBackground),
+                    in: RoundedRectangle(cornerRadius: 14)
+                )
+                .accessibilityIdentifier("cleanup.batch")
+            }
+
+            if let batchUndo {
+                HStack(spacing: 12) {
+                    Text(ReviewCopy.batchToast(batchUndo.decision, count: batchUndo.count))
+                        .font(.subheadline)
+                    Spacer()
+                    Button("Undo") { undoBatch(batchUndo) }
+                        .font(.subheadline.weight(.semibold))
+                        .frame(minHeight: 44)
+                        .accessibilityIdentifier("cleanup.undo")
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 6)
+                .background(
+                    Color(.secondarySystemGroupedBackground),
+                    in: RoundedRectangle(cornerRadius: 14)
+                )
+            }
+
+            if pendingBatch == nil {
+                CleanupActionBar(
+                    selectionCount: selection.count,
+                    middleTitle: selectAllTitle,
+                    middleEnabled: selectAllEnabled,
+                    middleHint: selectAllHint,
+                    reviewEnabled: ReviewCleanupAction.isEnabled(selection.count),
+                    onKeep: { backOut() },
+                    onMiddle: { runSelectAll() },
+                    onReview: { openCleanup() }
+                )
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(.bar)
+    }
+
+    // MARK: - Paging and counts
+
+    private func load() async {
+        if isPreview {
+            applyPreview()
+            return
+        }
+        if model.cleanupMarkerPending {
+            phase = .blockedInterrupted
+            return
+        }
+        if model.isScanning {
+            phase = .blockedScan
+            return
+        }
+        guard model.hasFullPhotoAccess else {
+            phase = .blockedAccess
+            return
+        }
+        await loadFirstPage()
+    }
+
+    /// Reload the environment gate only; a scan or access change re-evaluates
+    /// whether this surface may read at all.
+    private func revalidateEnvironment() {
+        guard !isPreview else { return }
+        if model.isScanning { phase = .blockedScan; return }
+        if !model.hasFullPhotoAccess { phase = .blockedAccess; return }
+        if model.cleanupMarkerPending { phase = .blockedInterrupted; return }
+        Task { await load() }
+    }
+
+    private func loadFirstPage() async {
+        loadGeneration += 1
+        let generation = loadGeneration
+        let requestedChip = chip
+        let requestedNoContent = showsNoContent
+        if tiles.isEmpty { phase = .loading }
+
+        async let countsResult = model.loadReviewSelectionCounts()
+        async let pageResult: CleanupPage? = requestedNoContent
+            ? model.loadCleanupPage(filter: .noContent, after: nil)
+            : model.loadReviewChipPage(chip: requestedChip, after: nil)
+        let loadedCounts = await countsResult
+        let loadedPage = await pageResult
+        guard generation == loadGeneration,
+              requestedChip == chip,
+              requestedNoContent == showsNoContent else { return }
+
+        counts = loadedCounts
+        countsFailed = loadedCounts == nil
+        guard let loadedPage else {
+            pageFailed = true
+            cursor = nil
+            hasMore = false
+            // A never-scanned vault has no readable database yet; that is the
+            // empty state, not a failure.
+            phase = (loadedCounts == nil && model.stats.indexed == 0) ? .empty : .failed
+            return
+        }
+        tiles = loadedPage.candidates
+        cursor = loadedPage.nextCursor
+        hasMore = loadedPage.hasMore
+        pageFailed = false
+        reconcileSelection()
+        updatePhase()
+    }
+
+    private func loadNextPage() async {
+        guard hasMore, !loadingNextPage, !pageFailed, let cursor else { return }
+        loadingNextPage = true
+        defer { loadingNextPage = false }
+        let generation = loadGeneration
+        let requestedChip = chip
+        let requestedNoContent = showsNoContent
+        let requestedCursor = cursor
+        let page: CleanupPage? = requestedNoContent
+            ? await model.loadCleanupPage(filter: .noContent, after: requestedCursor)
+            : await model.loadReviewChipPage(chip: requestedChip, after: requestedCursor)
+        guard generation == loadGeneration,
+              requestedChip == chip,
+              requestedNoContent == showsNoContent,
+              self.cursor == requestedCursor else { return }
+        guard let page else {
+            pageFailed = true
+            return
+        }
+        let existing = Set(tiles.map(\.assetID))
+        tiles.append(contentsOf: page.candidates.filter { !existing.contains($0.assetID) })
+        self.cursor = page.nextCursor
+        hasMore = page.hasMore
+        pageFailed = false
+        reconcileSelection()
+    }
+
+    private func retryCurrent() async {
+        pageFailed = false
+        countsFailed = false
+        if tiles.isEmpty {
+            await loadFirstPage()
+        } else if hasMore, let cursor {
+            let generation = loadGeneration
+            let requestedChip = chip
+            let requestedNoContent = showsNoContent
+            let page: CleanupPage? = requestedNoContent
+                ? await model.loadCleanupPage(filter: .noContent, after: cursor)
+                : await model.loadReviewChipPage(chip: requestedChip, after: cursor)
+            guard generation == loadGeneration,
+                  requestedChip == chip,
+                  requestedNoContent == showsNoContent else { return }
+            if let page {
+                let existing = Set(tiles.map(\.assetID))
+                tiles.append(contentsOf: page.candidates.filter { !existing.contains($0.assetID) })
+                self.cursor = page.nextCursor
+                hasMore = page.hasMore
+            } else {
+                pageFailed = true
+            }
+        } else {
+            await loadFirstPage()
+        }
+    }
+
+    private func updatePhase() {
+        guard let counts else {
+            phase = .failed
+            return
+        }
+        guard counts.indexed > 0 else {
+            phase = .empty
+            return
+        }
+        let total = showsNoContent ? counts.noContent : counts.reviewable(for: chip)
+        if total == 0 {
+            if !showsNoContent && counts.reviewable == 0 && counts.noContent > 0 {
+                phase = .emptyNoContent
+            } else {
+                phase = .emptyFilter
+            }
+            return
+        }
+        phase = .ready
+    }
+
+    // MARK: - Group changes
+
+    /// A chip change in select mode clears the selection and acks and shows the
+    /// shipped list-changed notice; outside select mode it is silent.
     private func changeChip(_ newChip: ReviewChip) {
-        guard newChip != chip else { return }
+        guard showsNoContent || chip != newChip else { return }
         let wasSelecting = selectMode
-        withAnimation(reduceMotion ? nil : .default) { chip = newChip }
-        clearSelection()
-        if let text = ReviewChipChange.notice(wasSelecting: wasSelecting) {
-            showNotice(text)
-        }
+        showsNoContent = false
+        chip = newChip
+        resetGroup(notify: wasSelecting)
     }
 
-    // MARK: Selection and batch
+    private func enterNoContentGroup() {
+        guard !showsNoContent else { return }
+        let wasSelecting = selectMode
+        showsNoContent = true
+        resetGroup(notify: wasSelecting)
+    }
 
-    private func setSelectMode(_ enabled: Bool) {
-        if !enabled {
-            clearSelection()
+    private func resetGroup(notify: Bool) {
+        clearSelection()
+        pendingBatch = nil
+        if notify { showNotice(CleanupCopy.listChangedNotice) }
+        tiles = []
+        cursor = nil
+        hasMore = false
+        pageFailed = false
+        countsFailed = false
+        phase = .loading
+        Task { await loadFirstPage() }
+    }
+
+    // MARK: - Selection
+
+    private func tapTile(_ tile: CleanupCandidate) {
+        guard tile.hasContent else { return }
+        if !selectMode {
+            // Browse tap always lands on the text that must be read before
+            // deleting: enter select mode, check this tile, open T1 for it.
+            selectMode = true
+            let change = selection.toggle(tile)
+            if change.refused { showNotice(CleanupCopy.capNotice) }
+            openCleanup(seeded: [tile.assetID])
+            return
         }
-        selectMode = enabled
-        if enabled, !isPreview, selectionCounts == nil {
-            Task { await loadSelectionCounts() }
-        }
+        toggleSelection(tile)
+    }
+
+    private func toggleSelection(_ tile: CleanupCandidate) {
+        guard tile.hasContent else { return }
+        let change = selection.toggle(tile)
+        if change.refused { showNotice(CleanupCopy.capNotice) }
+    }
+
+    /// Leaving select mode is in-memory only: no PhotoKit call, no vault write.
+    private func backOut() {
+        clearSelection()
+        selectMode = false
+        pendingBatch = nil
+        noticeTask?.cancel()
+        notice = nil
     }
 
     private func clearSelection() {
         selection.clear()
         selectAllGeneration += 1
         selectingAll = false
-        pendingBatch = nil
     }
 
-    private func toggleSelection(_ row: ReviewRow) {
-        guard row.isReviewable else { return }
-        let change = selection.toggle(row.cleanupCandidate)
-        if change.refused { showNotice(CleanupCopy.capNotice) }
+    /// R1-5 no silent growth: a loaded tile whose decision or content changed is
+    /// unchecked, its ack cleared, and the list-changed notice is shown.
+    private func reconcileSelection() {
+        let change = selection.reconcile(loaded: tiles)
+        if change.changed { showNotice(CleanupCopy.listChangedNotice) }
     }
 
-    /// R1-5: a refreshed row whose label or content changed is unselected, and
-    /// a selected screenshot that is gone from a complete snapshot is dropped.
-    /// Neither can leave an invisible stale item in a Cleanup batch.
-    private func handleRowsChanged(_ rows: [ReviewRow]) {
-        var changed = selection.reconcile(loaded: rows.map(\.cleanupCandidate)).changed
-        if model.reviewLoadState == .ready, rows.count < AppModel.reviewRowsLimit {
-            let live = Set(rows.map(\.assetID))
-            for id in selection.identifiers where !live.contains(id) {
-                _ = selection.remove(id)
-                changed = true
-            }
+    private var effectiveCounts: ReviewSelectionCounts? {
+        if let previewCounts { return previewCounts }
+        return counts
+    }
+
+    private var selectAllTitle: String {
+        if showsNoContent { return CleanupCopy.selectAll }
+        guard let counts = effectiveCounts else { return CleanupCopy.selectAll }
+        return ReviewChipSelectAll.title(chip: chip, counts: counts, selection: selection)
+    }
+
+    private var selectAllEnabled: Bool {
+        if showsNoContent { return false }
+        guard let counts = effectiveCounts else { return false }
+        return ReviewChipSelectAll.isEnabled(chip: chip, counts: counts, selection: selection)
+    }
+
+    private var selectAllHint: String {
+        if showsNoContent {
+            return "No screenshots can be selected in this group."
         }
-        if changed { showNotice(CleanupCopy.listChangedNotice) }
-    }
-
-    private func loadSelectionCounts() async {
-        guard !isPreview else { return }
-        selectionCounts = await model.loadReviewSelectionCounts()
-    }
-
-    /// Exact per-chip counts change with every label change; reload them only
-    /// while the counts are visible in the action bar.
-    private func refreshSelectionCountsAfterChange() {
-        guard !isPreview, selectMode else { return }
-        selectionCounts = nil
-        Task { await loadSelectionCounts() }
+        if selectAllTitle == CleanupCopy.deselectAll {
+            return "Clears the selection. Nothing is deleted."
+        }
+        return "Selects up to 50 reviewable screenshots in this chip."
     }
 
     private func runSelectAll() {
-        guard let counts = effectiveSelectionCounts else { return }
+        if showsNoContent { return }
+        guard let counts = effectiveCounts else { return }
         let activeChip = chip
         if selection.isComplete(
             filterCount: counts.reviewable(for: activeChip),
@@ -476,11 +957,16 @@ struct ReviewView: View {
             _ = selection.deselectAll()
             return
         }
-        if isPreview {
+
+        // Newest is the shipped keyset order, so the bounded R1 walk covers the
+        // whole chip. A non-default sort is display-only, so the fill comes from
+        // the tiles the grid renders (still capped and still in-memory).
+        if sort != .newest {
+            let ordered = ReviewChipFiltering.ordered(
+                tiles.filter(\.hasContent), sort: sort
+            )
             let plan = CleanupSelectAll.Plan(
-                candidates: filtered.filter(\.isReviewable).map(\.cleanupCandidate),
-                stop: .exhausted,
-                pagesRead: 1
+                candidates: ordered, stop: .exhausted, pagesRead: 1
             )
             handleSelectionChange(
                 ReviewChipSelectAll.apply(
@@ -489,6 +975,19 @@ struct ReviewView: View {
             )
             return
         }
+
+        if isPreview {
+            let plan = CleanupSelectAll.Plan(
+                candidates: tiles.filter(\.hasContent), stop: .exhausted, pagesRead: 1
+            )
+            handleSelectionChange(
+                ReviewChipSelectAll.apply(
+                    plan: plan, chip: activeChip, counts: counts, selection: &selection
+                )
+            )
+            return
+        }
+
         guard !selectingAll else { return }
         selectingAll = true
         selectAllGeneration += 1
@@ -523,180 +1022,33 @@ struct ReviewView: View {
         if let text = change.noticeText { showNotice(text) }
     }
 
-    private var selectAllTitle: String {
-        guard let counts = effectiveSelectionCounts else { return CleanupCopy.selectAll }
-        return ReviewChipSelectAll.title(chip: chip, counts: counts, selection: selection)
-    }
-
-    private var selectAllEnabled: Bool {
-        guard let counts = effectiveSelectionCounts else { return false }
-        return ReviewChipSelectAll.isEnabled(chip: chip, counts: counts, selection: selection)
-    }
-
-    // MARK: Bottom bar
-
-    private var bottomBar: some View {
-        VStack(spacing: 10) {
-            if let notice {
-                Text(notice)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .accessibilityIdentifier("review.notice")
-            }
-
-            if let batch = pendingBatch {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text(ReviewCopy.batchQuestion(batch, count: selection.count))
-                        .font(.subheadline)
-                        .fixedSize(horizontal: false, vertical: true)
-                    HStack(spacing: 10) {
-                        Button(ReviewCopy.batchConfirm(batch, count: selection.count)) {
-                            applyBatch(batch)
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .frame(minHeight: 44)
-                        .accessibilityIdentifier("review.batch.confirm")
-                        Button(CleanupCopy.cancel) {
-                            pendingBatch = nil
-                        }
-                        .buttonStyle(.bordered)
-                        .frame(minHeight: 44)
-                    }
-                }
-                .padding(14)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(
-                    Color(.secondarySystemGroupedBackground),
-                    in: RoundedRectangle(cornerRadius: 14)
-                )
-                .accessibilityIdentifier("review.batch")
-            }
-
-            if let batchUndo {
-                HStack(spacing: 12) {
-                    Text(ReviewCopy.batchToast(batchUndo.decision, count: batchUndo.count))
-                        .font(.subheadline)
-                    Spacer()
-                    Button("Undo") { undoBatch(batchUndo) }
-                        .font(.subheadline.weight(.semibold))
-                        .frame(minHeight: 44)
-                        .accessibilityIdentifier("review.undo")
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 6)
-                .background(
-                    Color(.secondarySystemGroupedBackground),
-                    in: RoundedRectangle(cornerRadius: 14)
-                )
-            }
-
-            if selectMode && pendingBatch == nil {
-                selectBar
-            }
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(.bar)
-    }
-
-    private var selectBar: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Text(CleanupCopy.selectionCount(selection.count))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .accessibilityIdentifier("review.selectionCount")
-                Spacer(minLength: 8)
-                Button(selectAllTitle) { runSelectAll() }
-                    .buttonStyle(.bordered)
-                    .frame(minHeight: 44)
-                    .disabled(!selectAllEnabled)
-                    .accessibilityIdentifier("review.selectAll")
-            }
-
-            actionRow
-
-            Button {
-                openCleanup()
-            } label: {
-                Text(ReviewCleanupAction.title(selection.count))
-                    .font(.headline)
-                    .frame(maxWidth: .infinity, minHeight: 44)
-            }
-            .buttonStyle(.borderedProminent)
-            .disabled(!ReviewCleanupAction.isEnabled(selection.count))
-            .accessibilityIdentifier("review.cleanup.action")
-        }
-    }
-
-    /// Same three label actions as R0, plus Cancel; the Cleanup action below
-    /// them is the only destructive-adjacent path and still opens text review.
-    @ViewBuilder
-    private var actionRow: some View {
-        if dynamicTypeSize.isAccessibilitySize {
-            VStack(spacing: 8) {
-                batchButton(.keep)
-                batchButton(.review)
-                batchButton(.discard)
-                Button(CleanupCopy.cancel) { setSelectMode(false) }
-                    .buttonStyle(.bordered)
-                    .frame(minHeight: 44)
-                    .accessibilityIdentifier("review.batch.cancel")
-            }
-        } else {
-            HStack(spacing: 8) {
-                batchButton(.keep)
-                batchButton(.review)
-                batchButton(.discard)
-                Button(CleanupCopy.cancel) { setSelectMode(false) }
-                    .buttonStyle(.bordered)
-                    .frame(minHeight: 44)
-                    .accessibilityIdentifier("review.batch.cancel")
-            }
-        }
-    }
-
-    private func batchButton(_ decision: ReviewDecision) -> some View {
-        Button(ReviewCopy.actionLabel(decision)) {
-            guard !selection.isEmpty else { return }
-            pendingBatch = decision
-        }
-        .buttonStyle(.bordered)
-        .frame(minHeight: 44)
-        .accessibilityIdentifier("review.batch.\(decision.rawValue)")
-    }
+    // MARK: - Tag updates
 
     private func applyBatch(_ decision: ReviewDecision) {
         let ids = selection.identifiers
-        guard !ids.isEmpty, !isPreview else {
-            pendingBatch = nil
+        pendingBatch = nil
+        guard !ids.isEmpty else { return }
+        guard !isPreview else {
+            clearSelection()
+            selectMode = false
             return
         }
         var previous: [(assetID: String, decision: ReviewDecision?)] = []
+        var leavesChip = false
         for id in ids {
-            previous.append((id, model.reviewRows.first { $0.assetID == id }?.decision))
+            let current = tiles.first { $0.assetID == id }?.decision
+            previous.append((id, current))
+            if current != decision, !chip.includes(decision) { leavesChip = true }
             model.setDecision(decision, forAssetID: id)
         }
         let undo = BatchUndo(decision: decision, count: ids.count, previous: previous)
-        pendingBatch = nil
         clearSelection()
         selectMode = false
         showUndo(undo)
-    }
-
-    /// F6.15: open the existing text-review flow with exactly the selection.
-    private func openCleanup() {
-        guard ReviewCleanupAction.isEnabled(selection.count) else { return }
-        cleanupSeedIDs = orderedSelectionIDs()
-        showsCleanup = true
-    }
-
-    private func orderedSelectionIDs() -> [String] {
-        var ids = filtered.map(\.assetID).filter { selection.contains($0) }
-        ids += selection.identifiers.subtracting(ids).sorted()
-        return ids
+        // Chip counts and the active group are live after every change; a row
+        // that left the chip is gone, never a stale tile.
+        Task { await loadFirstPage() }
+        if leavesChip { showNotice(CleanupCopy.listChangedNotice) }
     }
 
     private func undoBatch(_ undo: BatchUndo) {
@@ -708,6 +1060,7 @@ struct ReviewView: View {
             }
         }
         clearUndo()
+        Task { await loadFirstPage() }
     }
 
     private func showUndo(_ undo: BatchUndo) {
@@ -726,6 +1079,22 @@ struct ReviewView: View {
         withAnimation(reduceMotion ? nil : .default) { batchUndo = nil }
     }
 
+    // MARK: - Cleanup handoff
+
+    /// F6.15: open the existing text-review flow with exactly the selection.
+    private func openCleanup(seeded ids: [String]? = nil) {
+        guard ReviewCleanupAction.isEnabled(selection.count) else { return }
+        cleanupSeedIDs = ids ?? orderedSelectionIDs()
+        guard !cleanupSeedIDs.isEmpty else { return }
+        showsCleanup = true
+    }
+
+    private func orderedSelectionIDs() -> [String] {
+        var ids = tiles.map(\.assetID).filter { selection.contains($0) }
+        ids += selection.identifiers.subtracting(ids).sorted()
+        return ids
+    }
+
     private func showNotice(_ text: String) {
         noticeTask?.cancel()
         withAnimation(reduceMotion ? nil : .default) { notice = text }
@@ -741,20 +1110,34 @@ struct ReviewView: View {
             applyPreview()
             return
         }
-        if model.reviewLoadState == .idle { await model.loadReview() }
+        await load()
     }
 
-    // MARK: Preview fixtures
+    // MARK: - Preview
+
+    private var previewT1: Bool {
+        #if DEBUG
+        return preview?.screen == .t1Review
+        #else
+        return false
+        #endif
+    }
+
+    /// F7: the `-review-cleanup-preview` evidence route renders the
+    /// deterministic seeded T1 text-review screen (synthetic fixture inside
+    /// CleanupView), not the select bar.
+    @ViewBuilder
+    private var seededT1: some View {
+        #if DEBUG
+        CleanupView(preview: CleanupPreview(screen: .review))
+        #else
+        EmptyView()
+        #endif
+    }
 
     #if DEBUG
     private var isPreview: Bool { preview != nil }
-    private var previewRows: [ReviewRow]? {
-        preview.map { _ in ReviewPreviewFixtures.rows }
-    }
-    private var previewChipCounts: ReviewChipCounts? {
-        preview.map { _ in ReviewPreviewFixtures.chipCounts }
-    }
-    private var previewSelectionCounts: ReviewSelectionCounts? {
+    private var previewCounts: ReviewSelectionCounts? {
         preview.map { _ in ReviewPreviewFixtures.selectionCounts }
     }
 
@@ -762,131 +1145,31 @@ struct ReviewView: View {
         guard let preview, !previewApplied else { return }
         previewApplied = true
         sort = .newest
+        counts = ReviewPreviewFixtures.selectionCounts
         switch preview.screen {
         case .list:
-            chip = .unreviewed
+            chip = .default
+            tiles = ReviewPreviewFixtures.group(.default)
         case .select:
-            chip = .unreviewed
+            chip = .default
+            tiles = ReviewPreviewFixtures.group(.default)
             selectMode = true
             selection.replaceSelection(
                 ReviewPreviewFixtures.candidates(ReviewPreviewFixtures.selectIDs)
             )
-            selectionCounts = ReviewPreviewFixtures.selectionCounts
-        case .cleanup:
-            chip = .unreviewed
-            selectMode = true
-            selection.replaceSelection(
-                ReviewPreviewFixtures.candidates(ReviewPreviewFixtures.cleanupIDs)
-            )
-            selectionCounts = ReviewPreviewFixtures.selectionCounts
+        case .t1Review:
+            break
+        case .noContent:
+            showsNoContent = true
+            tiles = ReviewPreviewFixtures.noContentTiles
         }
+        phase = .ready
     }
     #else
     private var isPreview: Bool { false }
-    private var previewRows: [ReviewRow]? { nil }
-    private var previewChipCounts: ReviewChipCounts? { nil }
-    private var previewSelectionCounts: ReviewSelectionCounts? { nil }
+    private var previewCounts: ReviewSelectionCounts? { nil }
     private func applyPreview() {}
     #endif
-}
-
-/// One R0 row: thumbnail, date + badge, one reason, band label. Rendered as a
-/// single VoiceOver element; the band is always text, never color alone.
-struct ReviewRowView: View {
-    let row: ReviewRow
-    var selecting = false
-    /// R2: false for a zero-content row, which is listed but never selectable.
-    var reviewable = true
-    var showsThumbnail = true
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 12) {
-            if showsThumbnail {
-                AssetThumbnail(assetID: row.assetID, size: CGSize(width: 56, height: 78))
-                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .accessibilityHidden(true)
-            }
-
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(spacing: 8) {
-                    Text(dateText)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                    Spacer(minLength: 8)
-                    bandLabel
-                }
-                HStack(spacing: 6) {
-                    SourceAppBadge(label: row.sourceApp)
-                    if !reviewable {
-                        Text(CleanupCopy.noContentBadge)
-                            .font(.caption2.weight(.semibold))
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(Color(.tertiarySystemFill), in: Capsule())
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                Text(ReviewCopy.reasonSentence(row.reason))
-                    .font(.subheadline)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("review.row.reason")
-            }
-        }
-        .padding(.vertical, 4)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(accessibilityLabel)
-    }
-
-    private var dateText: String {
-        row.createdAt?.formatted(.dateTime.day().month(.abbreviated).year())
-            ?? "No date"
-    }
-
-    private var bandText: String {
-        row.band?.label ?? "Not scored yet"
-    }
-
-    private var bandLabel: some View {
-        HStack(spacing: 5) {
-            Circle()
-                .fill(bandColor)
-                .frame(width: 6, height: 6)
-                .accessibilityHidden(true)
-            Text(bandText)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-        }
-        .fixedSize()
-        .accessibilityIdentifier("review.row.band")
-    }
-
-    private var bandColor: Color {
-        switch row.band {
-        case .likely: .green
-        case .look: .orange
-        case .notUseful: .secondary
-        case nil: .secondary
-        }
-    }
-
-    private var accessibilityLabel: String {
-        var parts = ["\(dateText).", ReviewCopy.reasonSentence(row.reason), "\(bandText)."]
-        if !reviewable {
-            parts.append(CleanupCopy.noContentBadge + ".")
-        }
-        if let app = row.sourceApp.app {
-            if row.sourceApp.corrected {
-                parts.append("Source app: \(app), set by you.")
-            } else {
-                parts.append("Source app guess: \(app), \(row.sourceApp.band.confidenceWord).")
-            }
-        }
-        parts.append(selecting ? ReviewCopy.selectHint : ReviewCopy.openHint)
-        return parts.joined(separator: " ")
-    }
 }
 
 #if DEBUG
@@ -894,12 +1177,14 @@ struct ReviewRowView: View {
 /// reads PhotoKit, the vault, or real OCR text.
 struct ReviewPreview: Identifiable, Equatable {
     enum Screen: String {
-        /// Chips row with the default Unreviewed group.
+        /// Default Unreviewed chip on the paged grid.
         case list
-        /// Select mode with a two-item selection and the action bar.
+        /// Select mode with a two-item selection and the three-slot bar.
         case select
-        /// Select mode with a full-chip selection so Cleanup shows its count.
-        case cleanup
+        /// Seeded T1 text-review screen (the real CleanupView fixture).
+        case t1Review
+        /// The no-content group reached from the caption entry.
+        case noContent
     }
 
     let screen: Screen
@@ -909,68 +1194,78 @@ struct ReviewPreview: Identifiable, Equatable {
 enum ReviewPreviewFixtures {
     private static let base = Date(timeIntervalSince1970: 1_767_369_600)
 
-    static let rows: [ReviewRow] = [
-        ReviewRow(
-            assetID: "synthetic-01", createdAt: base, score: 0.82,
-            reason: "dense text", decision: nil, sourceApp: .none,
-            ocrLineCount: 12, hasOCRText: true, cardCount: 0
+    /// Eight synthetic tiles: four Unreviewed (one card-only), one Keep, one
+    /// Needs a look, one Not useful, and one zero-content.
+    static let tiles: [CleanupCandidate] = [
+        CleanupCandidate(
+            assetID: "synthetic-01", createdAt: base, score: 0.82, decision: nil,
+            lineCount: 12, cardCount: 0, hasOCRText: true, hasCardContent: false
         ),
-        ReviewRow(
+        CleanupCandidate(
             assetID: "synthetic-02", createdAt: base.addingTimeInterval(-86_400),
-            score: 0.55, reason: "short lines only", decision: nil, sourceApp: .none,
-            ocrLineCount: 5, hasOCRText: true, cardCount: 0
+            score: 0.55, decision: nil, lineCount: 5, cardCount: 0,
+            hasOCRText: true, hasCardContent: false
         ),
-        ReviewRow(
+        CleanupCandidate(
             assetID: "synthetic-03", createdAt: base.addingTimeInterval(-172_800),
-            score: 0.61, reason: "contains a link", decision: nil, sourceApp: .none,
-            ocrLineCount: 0, hasOCRText: false, cardCount: 1
+            score: 0.61, decision: nil, lineCount: 0, cardCount: 1,
+            hasOCRText: false, hasCardContent: true
         ),
-        ReviewRow(
+        CleanupCandidate(
             assetID: "synthetic-04", createdAt: base.addingTimeInterval(-259_200),
-            score: 0.18, reason: "looks like a status bar", decision: nil, sourceApp: .none,
-            ocrLineCount: 0, hasOCRText: false, cardCount: 0
+            score: 0.18, decision: nil, lineCount: 3, cardCount: 0,
+            hasOCRText: true, hasCardContent: false
         ),
-        ReviewRow(
+        CleanupCandidate(
             assetID: "synthetic-05", createdAt: base.addingTimeInterval(-345_600),
-            score: 0.91, reason: "dense text", decision: .keep, sourceApp: .none,
-            ocrLineCount: 8, hasOCRText: true, cardCount: 0
+            score: 0.91, decision: .keep, lineCount: 8, cardCount: 0,
+            hasOCRText: true, hasCardContent: false
         ),
-        ReviewRow(
+        CleanupCandidate(
             assetID: "synthetic-06", createdAt: base.addingTimeInterval(-432_000),
-            score: 0.42, reason: "low text coverage", decision: .review, sourceApp: .none,
-            ocrLineCount: 3, hasOCRText: true, cardCount: 0
+            score: 0.42, decision: .review, lineCount: 3, cardCount: 0,
+            hasOCRText: true, hasCardContent: false
         ),
-        ReviewRow(
+        CleanupCandidate(
             assetID: "synthetic-07", createdAt: base.addingTimeInterval(-518_400),
-            score: 0.09, reason: "navigation chrome only", decision: .discard,
-            sourceApp: .none, ocrLineCount: 2, hasOCRText: true, cardCount: 0
+            score: 0.09, decision: .discard, lineCount: 2, cardCount: 0,
+            hasOCRText: true, hasCardContent: false
         ),
-        ReviewRow(
+        CleanupCandidate(
             assetID: "synthetic-08", createdAt: base.addingTimeInterval(-604_800),
-            score: 0.04, reason: "looks like the status bar", decision: .discard,
-            sourceApp: .none, ocrLineCount: 0, hasOCRText: false, cardCount: 0
+            score: 0.04, decision: nil, lineCount: 0, cardCount: 0,
+            hasOCRText: false, hasCardContent: false
         ),
     ]
 
-    static let chipCounts = ReviewChipCounts(
-        keep: 1, review: 1, notUseful: 2, unreviewed: 4
-    )
-
     static let selectionCounts = ReviewSelectionCounts(
-        reviewable: 6,
-        reviewableUnreviewed: 3,
+        reviewable: 7,
+        reviewableUnreviewed: 4,
         reviewableKeep: 1,
         reviewableReview: 1,
-        reviewableNotUseful: 1
+        reviewableNotUseful: 1,
+        savedCards: 1,
+        noContent: 2
     )
 
     static let selectIDs = ["synthetic-01", "synthetic-03"]
-    static let cleanupIDs = ["synthetic-01", "synthetic-02", "synthetic-03"]
+
+    /// The zero-content tiles the no-content caption entry opens.
+    static let noContentTiles: [CleanupCandidate] = [
+        tiles[7],
+        CleanupCandidate(
+            assetID: "synthetic-09", createdAt: base.addingTimeInterval(-691_200),
+            score: nil, decision: nil, lineCount: 0, cardCount: 0,
+            hasOCRText: false, hasCardContent: false
+        ),
+    ]
+
+    static func group(_ chip: ReviewChip) -> [CleanupCandidate] {
+        tiles.filter { $0.hasContent && chip.includes($0.decision) }
+    }
 
     static func candidates(_ ids: [String]) -> [CleanupCandidate] {
-        ids.compactMap { id in
-            rows.first { $0.assetID == id }?.cleanupCandidate
-        }
+        ids.compactMap { id in tiles.first { $0.assetID == id } }
     }
 }
 #endif
