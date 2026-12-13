@@ -628,6 +628,31 @@ The draft's open questions are resolved below. Each answer is a ruling, not a pr
     Copy is authoritative here; Iris applies it in code. No screenshot of the new string
     exists yet, so it must not be described as shipped.
 
+14. **Cleanup copy against Sentinel C4-5 (C-DEL-4).** Resolved: two paraphrases are replaced
+    verbatim with the approved sentence, and the status string is approved as-is.
+
+    - `CleanupCopy.footer` becomes, exactly: **Photos keeps deleted items in Recently
+      Deleted. Open Recently Deleted in Photos to restore them.**
+    - `CleanupCopy.indexUpdateFailedBody` becomes, exactly, the same sentence: **Photos keeps
+      deleted items in Recently Deleted. Open Recently Deleted in Photos to restore them.**
+      The failure is still named by `indexUpdateFailedTitle` and the action still sits on the
+      **Try Again** button, so the body loses no state information and adds no day count.
+    - `CleanupCopy.unverified` is **approved as a whole** as the C2 result title for the
+      re-fetch-unavailable state: **Photos reported the request completed. Check Recently
+      Deleted in Photos to confirm.** This wording is not new — §3.6 claim tier 4 already
+      specifies it — and it is a status/uncertainty string, not a Recently Deleted retention
+      claim, so C-DEL-4's approved-retention set does not govern it. In the result selection
+      the `requestFailed` branch is evaluated first, so a thrown `performChanges` shows
+      **Photos couldn't delete these screenshots.** and this title is never displayed for a
+      failed request. It carries no day count, no "permanent"/"forever" wording, no purge or
+      in-app undo promise, and no per-asset success claim; it states only what PhotoKit
+      reported and sends the user to Recently Deleted to confirm.
+
+    These three strings are authoritative copy; Iris applies them in code. Sentinel's harness
+    should assert the two replacement strings exactly (equality, not only forbidden-word
+    scans) so a paraphrase cannot reappear. No screenshot of the replacement copy exists yet,
+    so none of it is described as visually verified.
+
 ## 9. Evidence status and model disclosure
 
 - **Scope status:** approved with conditions by Sentinel at `f844cce`
