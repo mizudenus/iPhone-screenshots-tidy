@@ -1,0 +1,112 @@
+# Screenshot Vault — functional requirements
+
+A per-feature index of what the app must do, where the binding requirement lives, and its
+current status. **Precedence:** Sentinel governance rulings > `docs/specs/*` > this index.
+This file summarizes; it never overrides a spec. Where a summary and a spec disagree, the spec
+wins and this file gets fixed.
+
+Status values: **Shipped** (code on `main`, gated), **Partial**, **Ruled, not implemented**,
+**Parked**, **Not started**.
+
+## F1 — Scan and indexing
+
+| ID | Requirement | Source | Status |
+|---|---|---|---|
+| F1.1 | Index only `PHAssetMediaSubtype.photoScreenshot` assets; no other media. | `Ingestion/PhotoLibrary.swift`; search-ux.md §3 | Shipped |
+| F1.2 | Enumeration and metadata reads run off the main actor and stop at a scan cap so scene updates never watchdog-kill the app. | AGENTS.md (device diagnosis); `PhotoLibrary.scanMetas(limit:)` | Shipped |
+| F1.3 | Offloaded iCloud originals are materialized for OCR with network access allowed for the fetch only; a `PHAssetResourceManager` fallback exists but is not the default. | AGENTS.md | Shipped |
+| F1.4 | Every asset ends indexed or failed with a closed failure code; failures are visible and retryable; nothing is skipped silently. | AGENTS.md; gate keys `failDomains`/`failCodes` | Shipped |
+| F1.5 | Low-disk guards: scanning/re-indexing pauses below the 2 GB PhotoKit floor; the one-time re-derivation pauses below a 512 MB write floor. | Sentinel C-REDERIVE-5a | Shipped |
+| F1.6 | The vault and its marker are excluded from iCloud/iTunes backup. | AGENTS.md; gate key `backupExcluded` | Shipped |
+| F1.7 | Progress is shown as found / scanned / failed, with retry. | `ScanView.swift`; search-ux.md | Shipped |
+
+## F2 — OCR
+
+| ID | Requirement | Source | Status |
+|---|---|---|---|
+| F2.1 | Production OCR is Apple Vision, accurate level, revision 3, on the raw image — no default 2× preprocessing. | `reports/phase0/ENGINE_DECISION.md` | Shipped |
+| F2.2 | Latin, zh-Hans, and ja-JP passes are merged per image; language detection chooses passes. | ENGINE_DECISION.md; `VisionOCR.swift` | Shipped |
+| F2.3 | RapidOCR remains an offline Python fallback, not a runtime dependency. | ENGINE_DECISION.md | Shipped (lab) |
+| F2.4 | OCR lines are stored with normalized text, confidence, and bounding boxes; the index is line-level for highlighting. | `VaultDatabase` schema | Shipped |
+
+## F3 — Search
+
+| ID | Requirement | Source | Status |
+|---|---|---|---|
+| F3.1 | Search covers all indexed OCR text via FTS5 word (`unicode61`) and trigram indexes, fused per query. | `VaultDatabase.search`; search-ux.md | Shipped |
+| F3.2 | The Duolingo case: `duolingo` returns every known matching screenshot. | search-ux.md §7; Phase 0/1 gates | Shipped |
+| F3.3 | Distinct states: idle, typing, loading, results, settled-empty, failed — each with its own copy; failures never render as empty results. | search-ux.md §6 (S0…) | Shipped |
+| F3.4 | Matches are highlighted at line level; results open the detail screen. | search-ux.md §8 | Shipped |
+| F3.5 | VoiceOver announces the settled result state once, not per keystroke. | search-ux.md §11; AGENTS.md | Shipped (announcement wired; speech untestable by bots) |
+| F3.6 | Latency budget: p95 < 30 ms at 1,000 assets. | AGENTS.md | Shipped — 6.54 ms p95 over 40,181 lines on device |
+| F3.7 | Source-app confidence is displayed on results (Phase 2). | search-ux.md §9 | Shipped |
+
+## F4 — Capture, review, cards
+
+| ID | Requirement | Source | Status |
+|---|---|---|---|
+| F4.1 | Entity extraction: links, emails, phones, dates, amounts, with reference-shape candidate generation (v3) and validators. | capture-filter.md; governance C-ENTITY-1/2 | Shipped |
+| F4.2 | Usefulness v1: deterministic score + closed-vocabulary reason; bands drive review sorting, never deletion. | capture-filter.md §7; `benchmarks/usefulness/` | Shipped; labels provisional |
+| F4.3 | Source-app guess is keyword-only with a confidence band; the user's correction always wins and survives re-index. | governance C-SRC-5; `SourceAppLabel.swift` | Shipped |
+| F4.4 | Keep / Review / Not-useful decisions are labels; no code path deletes because of a label. | capture-filter.md; phase4.md | Shipped |
+| F4.5 | Capture creates an editable card: text, key-value fields, entities, category/tags, source-app metadata. Cards outlive their screenshot. | capture-filter.md §5; schema `card` | Shipped |
+| F4.6 | No image, thumbnail, path, or score is stored in a card. | phase4.md; schema comments | Shipped |
+
+## F5 — Export
+
+| ID | Requirement | Source | Status |
+|---|---|---|---|
+| F5.1 | X0: one card exports to a protected temp Markdown/JSON file via the system share sheet; temp file is cleaned after dismissal. | capture-filter.md §10; `CardExportSheet.swift` | Shipped |
+| F5.2 | X1: multi-card export — explicit selection, cap 50, deterministic content-free names `…-NN`, all-or-nothing protected temp set, one share sheet with N URLs; N=1 routes to X0. | phase3.md; governance C-EXPORT-1…14 | Shipped |
+| F5.3 | No automatic upload; the share sheet is the only egress and the user initiates it. | AGENTS.md | Shipped |
+| F5.4 | Failure half of cleanup is runtime-tested; real N>1 share/cancel and airplane-mode identity are NOT INSPECTABLE by bots. | AGENTS.md; Vera reports | Partial / NOT INSPECTABLE |
+
+## F6 — Cleanup and reviewed deletion
+
+Canonical text: `docs/specs/phase4.md` §6, C-DEL-1…7 (amended by R1). Code conditions C4-1…C4-10
+are closed. R1 conditions R1-1…R1-9 bind the current implementation.
+
+| ID | Requirement | Status |
+|---|---|---|
+| F6.1 | **C-DEL-1 — confirmed selection only.** Eligible = indexed screenshots with reviewable content (non-whitespace OCR line or non-empty saved card; tolerant damaged-card path). Decision and score are never gates. Zero-content is unselectable, counted, and reachable via a **No text to review** filter. Cap 50 at selection and execution. Select All is the bounded §3.3 action. | Two-class version shipped; **R1 ruled, implementation in progress (unmerged)** |
+| F6.2 | **C-DEL-2 — per-item text review.** Every selected item shows its own OCR/card content and requires **I reviewed this** (off by default) before Delete enables. | Shipped; R1 extends to all reviewable assets and Kept items |
+| F6.3 | **C-DEL-3 — aggregate-only evidence.** No deletion log, no identifiers; gate stays at 20 keys. | Shipped |
+| F6.4 | **C-DEL-4 — one confirm, Recently Deleted only.** Exact approved copy; one `performChanges` with `deleteAssets` per confirmed batch; no purge, no undo, no in-app restore; no control labeled "Restore". | Shipped |
+| F6.5 | **C-DEL-5 / access.** `.authorized` only; `.limited` is blocked; no new permission, entitlement, background mode, or network. | Shipped |
+| F6.6 | **C-DEL-6 — marker and reconciliation.** A protected, backup-excluded identifiers-only marker is written before PhotoKit and cleared only after complete row removal; launch reconciliation is marker-scoped. | Shipped |
+| F6.7 | **C-DEL-7 — row removal, no tombstones.** On absence evidence, delete the asset's FTS and asset rows; cards survive; no tombstone. | Shipped |
+| F6.8 | **R1 grid.** Photos-like newest-first grid with filters/badges; Select mode with N Selected / Done; Keep · Select All/Deselect All · Review N…; paging 200. | Ruled `18c8af7`; implementation in progress |
+| F6.9 | **R1 Keep rail.** Kept tile selectable only by explicit tap; never bulk-selected; exact T1 line "You marked this Keep. Deleting it removes it anyway." before and independent of the ack. Strict exclusion is the fallback. | Ruled; in progress |
+| F6.10 | **R1 Select All.** In-memory only: 0 PhotoKit, 0 vault writes, 0 marker writes, no T1/T2/alert, no identifier persistence; exact filter count/order; ≤50 including existing Kept selections; 51st manual check refused; no silent growth; disabled in no-content/empty/loading/failed/blocked states. | Ruled; in progress |
+| F6.11 | **R1 filter change** in select mode clears selection and acks with the list-changed notice; no hidden off-filter selections. | Ruled; in progress |
+
+## F7 — Semantic search (parked)
+
+| ID | Requirement | Source | Status |
+|---|---|---|---|
+| F7.1 | No implementation, index, or toggle until the OS model is proven present on a fresh, never-networked supported device with a clean iOS load trace; chunk-256 fixed stride within a 20 MB pilot budget; paraphrase and label thresholds met. | `docs/specs/phase3.md`; governance `csem6-ruling-2026-12-13.md` | **Parked — NO-GO** |
+
+## F8 — Governance and evidence (continuous)
+
+| ID | Requirement | Source | Status |
+|---|---|---|---|
+| F8.1 | No PII leaves the machine; reports carry counts, booleans, fixed copy, closed codes only. | AGENTS.md data governance | Enforced |
+| F8.2 | `gate.json` has exactly 20 aggregate keys, no filenames, no identifiers. | AGENTS.md; `RootView.writeGateReport` | Enforced |
+| F8.3 | Any new permission, entitlement, background mode, network API, schema index, or gate key requires Sentinel review before integration. | AGENTS.md | Enforced |
+| F8.4 | Nothing is deleted automatically; no scheduled, launch, scan, capture, or score-driven deletion. | phase4.md C-DEL-1 | Enforced |
+
+## Non-goals
+
+- Automatic deletion, in-app undo/restore, purge of Recently Deleted, per-asset deletion from
+  Library/Search/detail, a per-asset deletion log, tombstones, a hidden per-day limit.
+- Copying screenshots or thumbnails into the vault; uploading anything; analytics.
+- A fifth tab for Cleanup; a bulk-delete shortcut that skips per-item review.
+- Semantic search, Core ML classifiers, CloudKit sync, or a Python runtime in the app — all
+  need their own review before code.
+
+## Acceptance evidence
+
+Every shipped row above cites a gate report or command output in `reports/` (aggregate-only)
+or `AGENTS.md`. Rows marked **Ruled, not implemented** have no evidence until Iris's build,
+Sentinel's code review, and Vera's D1–D13 gate land. NOT INSPECTABLE checks are never reported
+as passes.
