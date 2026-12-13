@@ -802,10 +802,13 @@ final class VaultDatabase: @unchecked Sendable {
     func reviewRows(limit: Int = 5_000) throws -> [ReviewRow] {
         try queue.sync {
             let rules = try appRuleMapLocked()
+            let cardAssets = try contentCardAssetsLocked()
             let statement = try prepare(
                 """
                 SELECT a.id, a.created_at, a.usefulness_score, a.usefulness_reason,
-                  d.decision, a.source_guess, a.source_confidence, a.source_override
+                  d.decision, a.source_guess, a.source_confidence, a.source_override,
+                  (SELECT COUNT(*) FROM ocr_line l WHERE l.asset_id = a.id),
+                  \(cleanupHasOCRTextSQL)
                 FROM asset a
                 LEFT JOIN asset_decision d ON d.asset_id = a.id
                 WHERE a.state = 'indexed'
@@ -825,14 +828,18 @@ final class VaultDatabase: @unchecked Sendable {
                     override: optionalText(statement, 7),
                     appRule: SourceAppLabel.ruleKey(forGuess: guess).flatMap { rules[$0] }
                 )
+                let assetID = text(statement, 0)
                 rows.append(
                     ReviewRow(
-                        assetID: text(statement, 0),
+                        assetID: assetID,
                         createdAt: date(statement, 1),
                         score: optionalDouble(statement, 2),
                         reason: optionalText(statement, 3),
                         decision: optionalText(statement, 4).flatMap { ReviewDecision(rawValue: $0) },
-                        sourceApp: label
+                        sourceApp: label,
+                        ocrLineCount: Int(sqlite3_column_int(statement, 8)),
+                        hasOCRText: sqlite3_column_int(statement, 9) != 0,
+                        cardCount: cardAssets[assetID]?.cardCount ?? 0
                     )
                 )
             }
@@ -846,7 +853,10 @@ final class VaultDatabase: @unchecked Sendable {
             let statement = try prepare(
                 """
                 SELECT a.created_at, a.usefulness_score, a.usefulness_reason,
-                  d.decision, a.source_guess, a.source_confidence, a.source_override
+                  d.decision, a.source_guess, a.source_confidence, a.source_override,
+                  (SELECT COUNT(*) FROM ocr_line l WHERE l.asset_id = a.id),
+                  \(cleanupHasOCRTextSQL),
+                  \(cleanupHasCardRowSQL)
                 FROM asset a
                 LEFT JOIN asset_decision d ON d.asset_id = a.id
                 WHERE a.id = ?
@@ -856,6 +866,9 @@ final class VaultDatabase: @unchecked Sendable {
             bind(statement, 1, assetID)
             guard sqlite3_step(statement) == SQLITE_ROW else { return nil }
             let guess = optionalText(statement, 4)
+            let cardCount = sqlite3_column_int(statement, 9) != 0
+                ? try contentCardCountLocked(assetID: assetID)
+                : 0
             return ReviewRow(
                 assetID: assetID,
                 createdAt: date(statement, 0),
@@ -867,7 +880,10 @@ final class VaultDatabase: @unchecked Sendable {
                     confidence: optionalDouble(statement, 5),
                     override: optionalText(statement, 6),
                     appRule: SourceAppLabel.ruleKey(forGuess: guess).flatMap { rules[$0] }
-                )
+                ),
+                ocrLineCount: Int(sqlite3_column_int(statement, 7)),
+                hasOCRText: sqlite3_column_int(statement, 8) != 0,
+                cardCount: cardCount
             )
         }
     }
@@ -1278,6 +1294,56 @@ final class VaultDatabase: @unchecked Sendable {
         }
     }
 
+    /// R2 exact per-chip reviewable counts for Review's Select All. Same
+    /// content rule and the same bounded card decode as `cleanupCounts`; the
+    /// chip counts the label shows are `decisionCounts()` (all stored
+    /// decisions), these are the content-filtered ones.
+    func reviewSelectionCounts() throws -> ReviewSelectionCounts {
+        try queue.sync {
+            var counts = ReviewSelectionCounts()
+            let statement = try prepare(
+                """
+                SELECT
+                  SUM(CASE WHEN \(cleanupHasOCRTextSQL) THEN 1 ELSE 0 END),
+                  SUM(CASE WHEN \(cleanupHasOCRTextSQL)
+                    AND d.decision IS NULL THEN 1 ELSE 0 END),
+                  SUM(CASE WHEN \(cleanupHasOCRTextSQL)
+                    AND d.decision = 'keep' THEN 1 ELSE 0 END),
+                  SUM(CASE WHEN \(cleanupHasOCRTextSQL)
+                    AND d.decision = 'review' THEN 1 ELSE 0 END),
+                  SUM(CASE WHEN \(cleanupHasOCRTextSQL)
+                    AND d.decision = 'discard' THEN 1 ELSE 0 END)
+                FROM asset a
+                LEFT JOIN asset_decision d ON d.asset_id = a.id
+                WHERE a.state = 'indexed'
+                """
+            )
+            defer { sqlite3_finalize(statement) }
+            if sqlite3_step(statement) == SQLITE_ROW {
+                counts.reviewable = Int(sqlite3_column_int(statement, 0))
+                counts.reviewableUnreviewed = Int(sqlite3_column_int(statement, 1))
+                counts.reviewableKeep = Int(sqlite3_column_int(statement, 2))
+                counts.reviewableReview = Int(sqlite3_column_int(statement, 3))
+                counts.reviewableNotUseful = Int(sqlite3_column_int(statement, 4))
+            }
+
+            // Card-only rows: one bounded decode of the card table, exactly as
+            // the R1 counts do it. A failed read throws rather than reporting
+            // zero content.
+            for info in try contentCardAssetsLocked().values
+            where !info.hasOCRText {
+                counts.reviewable += 1
+                switch info.decision {
+                case .keep: counts.reviewableKeep += 1
+                case .review: counts.reviewableReview += 1
+                case .discard: counts.reviewableNotUseful += 1
+                case nil: counts.reviewableUnreviewed += 1
+                }
+            }
+            return counts
+        }
+    }
+
     /// One page, newest first, with keyset paging on `(created_at, id)`.
     ///
     /// The SQL narrows to indexed rows with OCR content or a card row, then the
@@ -1289,44 +1355,77 @@ final class VaultDatabase: @unchecked Sendable {
         after cursor: CleanupPageCursor? = nil,
         limit: Int = Cleanup.pageSize
     ) throws -> CleanupPage {
-        let limit = min(max(1, limit), Cleanup.pageSize)
-        return try queue.sync {
-            var collected: [CleanupCandidate] = []
-            var lastRow: CleanupBroadRow?
-            var nextCursor = cursor
-            var hasMore = false
-            var exhausted = false
-
-            while collected.count <= limit {
-                let remaining = limit - collected.count + 1
-                let rows = try cleanupBroadRowsLocked(
-                    filter: filter, after: nextCursor, limit: remaining
-                )
-                if rows.isEmpty { exhausted = true; break }
-                for row in rows {
-                    nextCursor = row.cursor
-                    guard let candidate = try cleanupCandidate(from: row, filter: filter)
-                    else { continue }
-                    collected.append(candidate)
-                    if collected.count <= limit { lastRow = row }
-                    if collected.count > limit { break }
-                }
-                if collected.count > limit { break }
-                if rows.count < remaining { exhausted = true; break }
-            }
-
-            if collected.count > limit {
-                collected.removeLast()
-                hasMore = true
-            }
-            if exhausted { hasMore = false }
-            let pageCursor = hasMore ? lastRow?.cursor : nil
-            return CleanupPage(
-                candidates: collected,
-                nextCursor: pageCursor,
-                hasMore: hasMore && pageCursor != nil
-            )
+        try queue.sync {
+            try pageLocked(
+                predicate: cleanupPredicate(filter),
+                after: cursor,
+                limit: limit
+            ) { try self.cleanupCandidate(from: $0, filter: filter) }
         }
+    }
+
+    /// One keyset page for a Review tag chip (R2, F6.12/F6.14). Same shipped
+    /// order, same eligibility SQL, same 200-tile page cap as the cleanup grid,
+    /// so per-chip Select All is the R1 walk over a predicate rather than a
+    /// second implementation. Card decoding is bounded by the page.
+    func reviewChipPage(
+        chip: ReviewChip,
+        after cursor: CleanupPageCursor? = nil,
+        limit: Int = Cleanup.pageSize
+    ) throws -> CleanupPage {
+        try queue.sync {
+            try pageLocked(
+                predicate: reviewChipPredicate(chip),
+                after: cursor,
+                limit: limit
+            ) { try self.cleanupCandidate(from: $0, filter: .all) }
+        }
+    }
+
+    /// Shared page fill. The caller supplies the SQL predicate (eligibility) and
+    /// the Swift mapper (content rule + candidate); the keyset, page cap, and
+    /// budget are identical for the grid and the Review chips.
+    private func pageLocked(
+        predicate: String,
+        after cursor: CleanupPageCursor?,
+        limit: Int,
+        candidate: (CleanupBroadRow) throws -> CleanupCandidate?
+    ) throws -> CleanupPage {
+        let limit = min(max(1, limit), Cleanup.pageSize)
+        var collected: [CleanupCandidate] = []
+        var lastRow: CleanupBroadRow?
+        var nextCursor = cursor
+        var hasMore = false
+        var exhausted = false
+
+        while collected.count <= limit {
+            let remaining = limit - collected.count + 1
+            let rows = try broadRowsLocked(
+                predicate: predicate, after: nextCursor, limit: remaining
+            )
+            if rows.isEmpty { exhausted = true; break }
+            for row in rows {
+                nextCursor = row.cursor
+                guard let mapped = try candidate(row) else { continue }
+                collected.append(mapped)
+                if collected.count <= limit { lastRow = row }
+                if collected.count > limit { break }
+            }
+            if collected.count > limit { break }
+            if rows.count < remaining { exhausted = true; break }
+        }
+
+        if collected.count > limit {
+            collected.removeLast()
+            hasMore = true
+        }
+        if exhausted { hasMore = false }
+        let pageCursor = hasMore ? lastRow?.cursor : nil
+        return CleanupPage(
+            candidates: collected,
+            nextCursor: pageCursor,
+            hasMore: hasMore && pageCursor != nil
+        )
     }
 
     /// One live candidate for T1 preparation and snapshot verification.
@@ -1351,23 +1450,43 @@ final class VaultDatabase: @unchecked Sendable {
         }
     }
 
-    private func cleanupBroadRowsLocked(
-        filter: CleanupFilter,
+    private func cleanupPredicate(_ filter: CleanupFilter) -> String {
+        switch filter {
+        case .all:
+            "(\(cleanupHasOCRTextSQL) OR \(cleanupHasCardRowSQL))"
+        case .notUseful:
+            "(d.decision = 'discard' AND (\(cleanupHasOCRTextSQL) OR \(cleanupHasCardRowSQL)))"
+        case .inCard:
+            cleanupHasCardRowSQL
+        case .noContent:
+            "(NOT \(cleanupHasOCRTextSQL))"
+        }
+    }
+
+    /// The same eligibility rule for the Review tag chips. The tag is the
+    /// stored decision, so chip membership is one SQL predicate and the Swift
+    /// content rule still runs in the mapper.
+    private func reviewChipPredicate(_ chip: ReviewChip) -> String {
+        let content = "(\(cleanupHasOCRTextSQL) OR \(cleanupHasCardRowSQL))"
+        switch chip {
+        case .all:
+            return content
+        case .unreviewed:
+            return "(d.decision IS NULL AND \(content))"
+        case .keep:
+            return "(d.decision = 'keep' AND \(content))"
+        case .review:
+            return "(d.decision = 'review' AND \(content))"
+        case .notUseful:
+            return "(d.decision = 'discard' AND \(content))"
+        }
+    }
+
+    private func broadRowsLocked(
+        predicate: String,
         after cursor: CleanupPageCursor?,
         limit: Int
     ) throws -> [CleanupBroadRow] {
-        let predicate: String
-        switch filter {
-        case .all:
-            predicate = "(\(cleanupHasOCRTextSQL) OR \(cleanupHasCardRowSQL))"
-        case .notUseful:
-            predicate =
-                "(d.decision = 'discard' AND (\(cleanupHasOCRTextSQL) OR \(cleanupHasCardRowSQL)))"
-        case .inCard:
-            predicate = cleanupHasCardRowSQL
-        case .noContent:
-            predicate = "(NOT \(cleanupHasOCRTextSQL))"
-        }
         var keyset = ""
         if let cursor {
             if cursor.createdAtRaw != nil {
@@ -1492,6 +1611,8 @@ final class VaultDatabase: @unchecked Sendable {
     private struct CardAssetInfo {
         let decision: ReviewDecision?
         let hasOCRText: Bool
+        /// Readable, content-carrying cards for this asset (R2 review rows).
+        let cardCount: Int
     }
 
     /// Decodes the card table once, through the tolerant path. Returns only
@@ -1519,11 +1640,20 @@ final class VaultDatabase: @unchecked Sendable {
             guard let card = try? captureCard(from: statement),
                   Cleanup.cardHasContent(card) else { continue }
             let assetID = text(statement, 1)
-            guard assets[assetID] == nil else { continue }
+            if var existing = assets[assetID] {
+                existing = CardAssetInfo(
+                    decision: existing.decision,
+                    hasOCRText: existing.hasOCRText,
+                    cardCount: existing.cardCount + 1
+                )
+                assets[assetID] = existing
+                continue
+            }
             assets[assetID] = CardAssetInfo(
                 decision: optionalText(statement, 13)
                     .flatMap { ReviewDecision(rawValue: $0) },
-                hasOCRText: sqlite3_column_int(statement, 14) != 0
+                hasOCRText: sqlite3_column_int(statement, 14) != 0,
+                cardCount: 1
             )
         }
         return assets

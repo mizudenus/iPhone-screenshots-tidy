@@ -4504,6 +4504,510 @@ checkEqual(
     "You marked this Keep. Deleting it removes it anyway."
 )
 
+// MARK: R2 tag chips, per-chip Select All, and Cleanup as a selection action
+// (F6.12–F6.15)
+
+// Pure model first: titles, the tag predicate, exact chip copy, and the row
+// content rule. No PhotoKit, SQLite, or marker is involved here.
+do {
+    checkEqual("R2: five chips in order", ReviewChip.allCases,
+               [.all, .unreviewed, .keep, .review, .notUseful])
+    checkEqual("R2: the default chip is Unreviewed", ReviewChip.default, .unreviewed)
+    checkEqual("R2: All title", ReviewChip.all.title, "All")
+    checkEqual("R2: Unreviewed title", ReviewChip.unreviewed.title, "Unreviewed")
+    checkEqual("R2: Keep title", ReviewChip.keep.title, "Keep")
+    checkEqual("R2: Needs a look title", ReviewChip.review.title, "Needs a look")
+    checkEqual("R2: Not useful title", ReviewChip.notUseful.title, "Not useful")
+    checkEqual("R2: chip label carries the exact count",
+               ReviewCopy.chipLabel(ReviewChip.unreviewed.title, count: 12),
+               "Unreviewed 12")
+    checkEqual("R2: cleanup action carries the count",
+               ReviewCopy.cleanupAction(3), "Review 3…")
+    checkEqual("R2: tab identifiers", ReviewChip.notUseful.identifier,
+               "review.chip.notuseful")
+
+    for chip in ReviewChip.allCases {
+        let tag: ReviewDecision? = switch chip {
+        case .all, .unreviewed: nil
+        case .keep: .keep
+        case .review: .review
+        case .notUseful: .discard
+        }
+        check("R2: \(chip.rawValue) includes its own tag", chip.includes(tag))
+    }
+    check("R2: All includes a decision", ReviewChip.all.includes(.keep))
+    check("R2: All includes no decision", ReviewChip.all.includes(nil))
+    check("R2: Unreviewed excludes Keep", !ReviewChip.unreviewed.includes(.keep))
+    check("R2: Keep excludes Review", !ReviewChip.keep.includes(.review))
+    check("R2: Needs a look excludes discard", !ReviewChip.review.includes(.discard))
+    check("R2: Not useful excludes review", !ReviewChip.notUseful.includes(.review))
+
+    // Counts come from stored decisions and always integrate to the total.
+    let queueCounts = VaultDatabase.ReviewQueueCounts(
+        keep: 4, review: 3, discard: 2, undecided: 11
+    )
+    let counts = ReviewChipCounts(queue: queueCounts)
+    checkEqual("R2: All count is every indexed screenshot", counts.count(for: .all), 20)
+    checkEqual("R2: Unreviewed count is undecided",
+               counts.count(for: .unreviewed), 11)
+    checkEqual("R2: Keep count", counts.count(for: .keep), 4)
+    checkEqual("R2: Needs a look count", counts.count(for: .review), 3)
+    checkEqual("R2: Not useful count", counts.count(for: .notUseful), 2)
+    checkEqual("R2: chip counts integrate to the total", counts.indexed, 20)
+
+    // Exact reviewable counts: the label count may include zero-content rows,
+    // the Select All count never does.
+    let visible = ReviewSelectionCounts(
+        reviewable: 7, reviewableUnreviewed: 3, reviewableKeep: 2,
+        reviewableReview: 1, reviewableNotUseful: 1
+    )
+    checkEqual("R2: All reviewable", visible.reviewable(for: .all), 7)
+    checkEqual("R2: Unreviewed reviewable", visible.reviewable(for: .unreviewed), 3)
+    checkEqual("R2: All Kept rows", visible.kept(for: .all), 2)
+    checkEqual("R2: Unreviewed has no Kept rows", visible.kept(for: .unreviewed), 0)
+    checkEqual("R2: All eligible non-Kept", visible.eligibleNonKept(for: .all), 5)
+    checkEqual("R2: Keep chip eligible non-Kept",
+               visible.eligibleNonKept(for: .keep), 0)
+    checkEqual("R2: Needs a look eligible non-Kept",
+               visible.eligibleNonKept(for: .review), 1)
+
+    // F6.15 cleanup action: enabled only with at least one selection.
+    check("R2: cleanup action is disabled at zero", !ReviewCleanupAction.isEnabled(0))
+    check("R2: cleanup action is enabled at one", ReviewCleanupAction.isEnabled(1))
+    check("R2: cleanup action is enabled at the cap",
+          ReviewCleanupAction.isEnabled(Cleanup.maxSelectionCount))
+    checkEqual("R2: cleanup action title at zero",
+               ReviewCleanupAction.title(0), "Review 0…")
+    checkEqual("R2: cleanup action title at N",
+               ReviewCleanupAction.title(50), "Review 50…")
+
+    // A chip change clears the selection only in select mode, and says so with
+    // the existing list-changed notice.
+    checkEqual("R2: chip change in select mode shows the list-changed notice",
+               ReviewChipChange.notice(wasSelecting: true),
+               CleanupCopy.listChangedNotice)
+    check("R2: chip change outside select mode is silent",
+          ReviewChipChange.notice(wasSelecting: false) == nil)
+    checkEqual("R2: list-changed copy is unchanged",
+               CleanupCopy.listChangedNotice,
+               "This list changed. Review the screenshots again.")
+
+    // The reviewable rule is content only; a zero-content row is listed but
+    // never selectable.
+    let ocrRow = ReviewRow(
+        assetID: "r2-row-ocr", createdAt: nil, score: 0.5, reason: "dense text",
+        decision: nil, sourceApp: .none, ocrLineCount: 4, hasOCRText: true,
+        cardCount: 0
+    )
+    let cardRow = ReviewRow(
+        assetID: "r2-row-card", createdAt: nil, score: 0.5, reason: "contains a link",
+        decision: nil, sourceApp: .none, ocrLineCount: 0, hasOCRText: false,
+        cardCount: 2
+    )
+    let zeroRow = ReviewRow(
+        assetID: "r2-row-zero", createdAt: nil, score: 0.5,
+        reason: "looks like a status bar", decision: nil, sourceApp: .none,
+        ocrLineCount: 0, hasOCRText: false, cardCount: 0
+    )
+    check("R2: OCR text is reviewable", ocrRow.isReviewable)
+    check("R2: card content is reviewable", cardRow.isReviewable)
+    check("R2: zero content is not reviewable", !zeroRow.isReviewable)
+    check("R2: a review row maps to the same R1 candidate",
+          ocrRow.cleanupCandidate.hasContent
+            && cardRow.cleanupCandidate.hasContent
+            && !zeroRow.cleanupCandidate.hasContent)
+    checkEqual("R2: the R1 candidate keeps the card count",
+               cardRow.cleanupCandidate.cardCount, 2)
+    checkEqual("R2: the default sort is newest", ReviewSort.default, .newest)
+
+    // Chip membership: a row belongs to exactly its tag's chip.
+    let sample = [ocrRow, cardRow, zeroRow,
+                  ocrRow.with(decision: .keep),
+                  ocrRow.with(decision: .review),
+                  ocrRow.with(decision: .discard)]
+    checkEqual("R2: All keeps every row",
+               ReviewChipFiltering.rows(sample, chip: .all).count, 6)
+    checkEqual("R2: Unreviewed keeps only untagged rows",
+               ReviewChipFiltering.rows(sample, chip: .unreviewed).count, 3)
+    checkEqual("R2: Keep keeps only keep rows",
+               ReviewChipFiltering.rows(sample, chip: .keep).map(\.assetID),
+               [ocrRow.assetID])
+    checkEqual("R2: Needs a look keeps only review rows",
+               ReviewChipFiltering.rows(sample, chip: .review).count, 1)
+    checkEqual("R2: Not useful keeps only discard rows",
+               ReviewChipFiltering.rows(sample, chip: .notUseful).count, 1)
+    check("R2: a current snapshot excludes the old chip",
+          !ReviewChipFiltering.rows(
+              [ocrRow.with(decision: .keep)], chip: .unreviewed
+          ).contains { $0.assetID == ocrRow.assetID })
+    check("R2: a current snapshot includes the new chip",
+          ReviewChipFiltering.rows(
+              [ocrRow.with(decision: .keep)], chip: .keep
+          ).contains { $0.assetID == ocrRow.assetID })
+}
+
+// Per-chip Select All over the R1 machinery: same cap, same Kept rule, same
+// notices, and a failed or stalled walk never changes the selection.
+do {
+    func chipCandidate(
+        _ id: String, decision: ReviewDecision? = nil,
+        ocr: Bool = true, card: Bool = false
+    ) -> CleanupCandidate {
+        syntheticSelectionCandidate(id, decision: decision, ocr: ocr, card: card)
+    }
+    func page(
+        _ candidates: [CleanupCandidate], cursor: String?, hasMore: Bool
+    ) -> CleanupPage {
+        CleanupPage(
+            candidates: candidates,
+            nextCursor: cursor.map { CleanupPageCursor(createdAtRaw: 0, assetID: $0) },
+            hasMore: hasMore
+        )
+    }
+
+    // Unreviewed chip: three reviewable and one zero-content row on one page.
+    let untagged = [
+        chipCandidate("r2-cs-a"), chipCandidate("r2-cs-b"),
+        chipCandidate("r2-cs-c", card: true),
+        chipCandidate("r2-cs-zero", ocr: false),
+    ]
+    let untaggedCounts = ReviewSelectionCounts(
+        reviewable: 3, reviewableUnreviewed: 3, reviewableKeep: 0,
+        reviewableReview: 0, reviewableNotUseful: 0
+    )
+    let untaggedWalk = await CleanupSelectAll.walk(
+        exactFilterCount: 3,
+        room: Cleanup.maxSelectionCount,
+        alreadySelected: [],
+        scope: { ReviewChip.unreviewed.includes($0.decision) }
+    ) { _ in page(untagged, cursor: nil, hasMore: false) }
+    checkEqual("R2: Unreviewed walk takes every eligible row",
+               untaggedWalk.candidates.count, 3)
+    checkEqual("R2: Unreviewed walk reads one page", untaggedWalk.pagesRead, 1)
+    checkEqual("R2: Unreviewed walk ends exhausted", untaggedWalk.stop, .exhausted)
+    check("R2: Unreviewed walk never takes the zero-content row",
+          untaggedWalk.candidates.allSatisfy { $0.hasContent })
+
+    var chipSelection = CleanupSelection()
+    let untaggedChange = ReviewChipSelectAll.apply(
+        plan: untaggedWalk, chip: .unreviewed, counts: untaggedCounts,
+        selection: &chipSelection
+    )
+    checkEqual("R2: per-chip Select All selects the exact rows", chipSelection.count, 3)
+    check("R2: an exhausted chip raises no cap notice", untaggedChange.notices.isEmpty)
+    check("R2: a complete chip is complete", chipSelection.isComplete(
+        filterCount: 3, filterKeptCount: 0
+    ))
+    checkEqual("R2: a complete chip offers Deselect All",
+               ReviewChipSelectAll.title(
+                   chip: .unreviewed, counts: untaggedCounts, selection: chipSelection
+               ), CleanupCopy.deselectAll)
+    check("R2: a complete chip keeps Select All enabled",
+          ReviewChipSelectAll.isEnabled(
+              chip: .unreviewed, counts: untaggedCounts, selection: chipSelection
+          ))
+    _ = chipSelection.deselectAll()
+    check("R2: Deselect All clears the chip selection", chipSelection.isEmpty)
+
+    // Keep chip: nothing is bulk-selected, but the Kept rule is explained.
+    let keptPlan = CleanupSelectAll.Plan(
+        candidates: [], stop: .exhausted, pagesRead: 1
+    )
+    let keepCounts = ReviewSelectionCounts(
+        reviewable: 2, reviewableUnreviewed: 0, reviewableKeep: 2,
+        reviewableReview: 0, reviewableNotUseful: 0
+    )
+    let keptChange = ReviewChipSelectAll.apply(
+        plan: keptPlan, chip: .keep, counts: keepCounts, selection: &chipSelection
+    )
+    check("R2: the Keep chip selects nothing in bulk", chipSelection.isEmpty)
+    checkEqual("R2: the Keep chip explains the Kept rule",
+               keptChange.notices, [.keptSkipped])
+    checkEqual("R2: the Keep chip uses the existing Kept copy",
+               keptChange.noticeText, CleanupCopy.keptNotice)
+    check("R2: the Keep chip keeps Select All enabled to explain",
+          ReviewChipSelectAll.isEnabled(
+              chip: .keep, counts: keepCounts, selection: chipSelection
+          ))
+    check("R2: an empty chip disables Select All",
+          !ReviewChipSelectAll.isEnabled(
+              chip: .notUseful,
+              counts: ReviewSelectionCounts(),
+              selection: CleanupSelection()
+          ))
+    checkEqual("R2: an empty chip still reads Select All",
+               ReviewChipSelectAll.title(
+                   chip: .notUseful, counts: ReviewSelectionCounts(),
+                   selection: CleanupSelection()
+               ), CleanupCopy.selectAll)
+
+    // Not useful chip: only the discard rows, newest-first from the reader.
+    let discardRows = [
+        chipCandidate("r2-cs-d1", decision: .discard),
+        chipCandidate("r2-cs-d2", decision: .discard),
+        chipCandidate("r2-cs-keep", decision: .keep),
+    ]
+    var discardSelection = CleanupSelection()
+    let discardWalk = await CleanupSelectAll.walk(
+        exactFilterCount: 2,
+        room: Cleanup.maxSelectionCount,
+        alreadySelected: [],
+        scope: { ReviewChip.notUseful.includes($0.decision) }
+    ) { _ in page(discardRows, cursor: nil, hasMore: false) }
+    _ = ReviewChipSelectAll.apply(
+        plan: discardWalk, chip: .notUseful,
+        counts: ReviewSelectionCounts(
+            reviewable: 3, reviewableUnreviewed: 0, reviewableKeep: 1,
+            reviewableReview: 0, reviewableNotUseful: 2
+        ),
+        selection: &discardSelection
+    )
+    checkEqual("R2: Not useful selects only discard rows",
+               discardSelection.identifiers, ["r2-cs-d1", "r2-cs-d2"])
+
+    // 50-cap per chip: 51 eligible untagged rows, the click caps and says so.
+    let fiftyOne = (0..<51).map { chipCandidate("r2-cs-cap-\($0)") }
+    let capWalk = await CleanupSelectAll.walk(
+        exactFilterCount: 51,
+        room: Cleanup.maxSelectionCount,
+        alreadySelected: [],
+        scope: { ReviewChip.unreviewed.includes($0.decision) }
+    ) { _ in page(fiftyOne, cursor: nil, hasMore: false) }
+    checkEqual("R2: the per-chip walk stops at the cap", capWalk.candidates.count, 50)
+    checkEqual("R2: the per-chip walk reports the cap", capWalk.stop, .cap)
+    let capCounts = ReviewSelectionCounts(
+        reviewable: 51, reviewableUnreviewed: 51, reviewableKeep: 0,
+        reviewableReview: 0, reviewableNotUseful: 0
+    )
+    var capSelection = CleanupSelection()
+    let capChange = ReviewChipSelectAll.apply(
+        plan: capWalk, chip: .unreviewed, counts: capCounts,
+        selection: &capSelection
+    )
+    checkEqual("R2: per-chip Select All caps at 50", capSelection.count, 50)
+    checkEqual("R2: the cap notice is shown once", capChange.notices, [.cap])
+    checkEqual("R2: the cap notice is the existing copy",
+               capChange.noticeText, CleanupCopy.capNotice)
+    check("R2: a capped chip stays incomplete", !capSelection.isComplete(
+        filterCount: 51, filterKeptCount: 0
+    ))
+    let fiftyFirst = capSelection.toggle(chipCandidate("r2-cs-cap-extra"))
+    check("R2: the 51st manual check is refused", fiftyFirst.refused)
+    checkEqual("R2: the 51st refusal shows the cap notice",
+               fiftyFirst.notices, [.cap])
+    checkEqual("R2: the 51st refusal leaves 50 selected", capSelection.count, 50)
+    let repeatChange = ReviewChipSelectAll.apply(
+        plan: capWalk, chip: .unreviewed, counts: capCounts,
+        selection: &capSelection
+    )
+    checkEqual("R2: a repeated per-chip Select All adds nothing",
+               repeatChange.notices, [.cap])
+    checkEqual("R2: a full chip still reads Select All",
+               ReviewChipSelectAll.title(
+                   chip: .unreviewed, counts: capCounts, selection: capSelection
+               ), CleanupCopy.selectAll)
+
+    // A failed or stalled walk applies nothing and keeps the selection.
+    var stableSelection = CleanupSelection()
+    _ = stableSelection.toggle(chipCandidate("r2-cs-stable"))
+    let failedPlan = CleanupSelectAll.Plan(stop: .failed)
+    let failedChange = ReviewChipSelectAll.apply(
+        plan: failedPlan, chip: .unreviewed, counts: capCounts,
+        selection: &stableSelection
+    )
+    check("R2: a failed walk applies nothing", !failedChange.changed)
+    checkEqual("R2: a failed walk keeps the selection", stableSelection.count, 1)
+    let stalledPlan = CleanupSelectAll.Plan(stop: .stalled)
+    let stalledChange = ReviewChipSelectAll.apply(
+        plan: stalledPlan, chip: .unreviewed, counts: capCounts,
+        selection: &stableSelection
+    )
+    check("R2: a stalled walk applies nothing", !stalledChange.changed)
+    checkEqual("R2: a stalled walk keeps the selection", stableSelection.count, 1)
+}
+
+// Real vault: exact chip counts, chip paging with no stale row, the reviewable
+// selection counts, and consistency after a tag change.
+do {
+    let chipURL = tempDirectory.appendingPathComponent("review-chips.sqlite")
+    let chipDB = try VaultDatabase(url: chipURL)
+    let chipBase = Date(timeIntervalSince1970: 1_767_369_600)
+    let ids = ["r2-db-a", "r2-db-b", "r2-db-c", "r2-db-d",
+               "r2-db-e", "r2-db-f", "r2-db-g", "r2-db-h"]
+    for (offset, id) in ids.enumerated() {
+        try register(
+            chipDB, id: id, created: chipBase.addingTimeInterval(-Double(offset) * 60)
+        )
+    }
+    for id in ["r2-db-a", "r2-db-b", "r2-db-e", "r2-db-f", "r2-db-g", "r2-db-h"] {
+        _ = try chipDB.saveOCR(
+            assetID: id,
+            lines: [("Synthetic chip line", 0.9, 0.05, 0.04, 0.90, 0.05)],
+            engine: "synthetic",
+            languages: "synthetic"
+        )
+    }
+    for (offset, id) in ids.enumerated() {
+        try chipDB.markIndexed(
+            id, sourceGuess: nil, sourceConfidence: nil,
+            usefulnessScore: 0.5 - Double(offset) * 0.01,
+            usefulnessReason: "mixed signals"
+        )
+    }
+    check(
+        "R2: a card-only screenshot is seeded",
+        insertRawCard(
+            chipURL, assetID: "r2-db-c", cardID: "r2-db-c-card",
+            body: "Synthetic card body", fieldsJSON: "{}"
+        )
+    )
+    try chipDB.setDecision(.keep, forAsset: "r2-db-e")
+    try chipDB.setDecision(.review, forAsset: "r2-db-f")
+    try chipDB.setDecision(.discard, forAsset: "r2-db-g")
+    try chipDB.setDecision(.discard, forAsset: "r2-db-h")
+
+    let stored = try chipDB.decisionCounts()
+    checkEqual("R2: stored Keep count", stored.keep, 1)
+    checkEqual("R2: stored Needs a look count", stored.review, 1)
+    checkEqual("R2: stored Not useful count", stored.discard, 2)
+    checkEqual("R2: stored Unreviewed count", stored.undecided, 4)
+    let chips = ReviewChipCounts(queue: stored)
+    checkEqual("R2: All chip count is the indexed total", chips.count(for: .all), 8)
+    checkEqual("R2: Unreviewed chip count", chips.count(for: .unreviewed), 4)
+
+    let selectionCounts = try chipDB.reviewSelectionCounts()
+    checkEqual("R2: exact reviewable total", selectionCounts.reviewable, 7)
+    checkEqual("R2: exact unreviewed reviewable",
+               selectionCounts.reviewableUnreviewed, 3)
+    checkEqual("R2: exact Kept reviewable", selectionCounts.reviewableKeep, 1)
+    checkEqual("R2: exact Needs a look reviewable",
+               selectionCounts.reviewableReview, 1)
+    checkEqual("R2: exact Not useful reviewable",
+               selectionCounts.reviewableNotUseful, 2)
+    check("R2: a zero-content row is not selectable",
+          selectionCounts.eligibleNonKept(for: .unreviewed) == 3)
+
+    let allPage = try chipDB.reviewChipPage(chip: .all)
+    checkEqual("R2: All chip page holds every reviewable row",
+               allPage.candidates.count, 7)
+    check("R2: All chip page hides the zero-content row",
+          !allPage.candidates.contains { $0.assetID == "r2-db-d" })
+    check("R2: All chip page is exhausted", !allPage.hasMore)
+    let unreviewedPage = try chipDB.reviewChipPage(chip: .unreviewed)
+    checkEqual("R2: Unreviewed chip page holds three rows",
+               unreviewedPage.candidates.count, 3)
+    checkEqual("R2: Unreviewed chip page is newest-first",
+               unreviewedPage.candidates.map(\.assetID),
+               ["r2-db-a", "r2-db-b", "r2-db-c"])
+    check("R2: the card-only row carries its card count",
+          unreviewedPage.candidates.first { $0.assetID == "r2-db-c" }?.cardCount == 1)
+    let keepPage = try chipDB.reviewChipPage(chip: .keep)
+    checkEqual("R2: Keep chip page holds the Kept row",
+               keepPage.candidates.map(\.assetID), ["r2-db-e"])
+    let reviewPage = try chipDB.reviewChipPage(chip: .review)
+    checkEqual("R2: Needs a look chip page holds the review row",
+               reviewPage.candidates.map(\.assetID), ["r2-db-f"])
+    let notUsefulPage = try chipDB.reviewChipPage(chip: .notUseful)
+    checkEqual("R2: Not useful chip page holds both discard rows",
+               notUsefulPage.candidates.map(\.assetID), ["r2-db-g", "r2-db-h"])
+
+    // Keyset paging inside one chip: no overlap, no gap, no stale row.
+    let pageOne = try chipDB.reviewChipPage(chip: .unreviewed, limit: 2)
+    checkEqual("R2: chip page one", pageOne.candidates.map(\.assetID),
+               ["r2-db-a", "r2-db-b"])
+    checkEqual("R2: chip page one continues", pageOne.hasMore, true)
+    let pageTwo = try chipDB.reviewChipPage(
+        chip: .unreviewed, after: pageOne.nextCursor, limit: 2
+    )
+    checkEqual("R2: chip page two", pageTwo.candidates.map(\.assetID), ["r2-db-c"])
+    checkEqual("R2: chip page two ends", pageTwo.hasMore, false)
+    check("R2: a finished chip page returns no cursor", pageTwo.nextCursor == nil)
+
+    // A tag change is reflected by both the counts and the next chip page; a
+    // row can never linger in the chip it just left.
+    let reviewRows = try chipDB.reviewRows()
+    checkEqual("R2: review snapshot covers every indexed row", reviewRows.count, 8)
+    check("R2: review snapshot marks OCR content",
+          reviewRows.first { $0.assetID == "r2-db-a" }?.isReviewable == true)
+    check("R2: review snapshot marks card-only content",
+          reviewRows.first { $0.assetID == "r2-db-c" }?.isReviewable == true)
+    check("R2: review snapshot marks the zero-content row",
+          reviewRows.first { $0.assetID == "r2-db-d" }?.isReviewable == false)
+    var unreviewedSelection = CleanupSelection()
+    unreviewedSelection.replaceSelection(
+        unreviewedPage.candidates.filter { $0.assetID != "r2-db-c" }
+    )
+    try chipDB.setDecision(.keep, forAsset: "r2-db-a")
+    let retagged = try chipDB.reviewRows()
+    let reconcileChange = unreviewedSelection.reconcile(
+        loaded: retagged.map(\.cleanupCandidate)
+    )
+    check("R2: a retagged selected row is unchecked", reconcileChange.changed)
+    check("R2: a retagged row leaves the selection",
+          !unreviewedSelection.contains("r2-db-a"))
+    checkEqual("R2: the rest of the selection survives",
+               unreviewedSelection.count, 1)
+    let retaggedCounts = try chipDB.decisionCounts()
+    checkEqual("R2: Unreviewed count drops after a tag change",
+               retaggedCounts.undecided, 3)
+    checkEqual("R2: Keep count rises after a tag change", retaggedCounts.keep, 2)
+    let refreshedUnreviewed = try chipDB.reviewChipPage(chip: .unreviewed)
+    check("R2: no stale row in the chip after a tag change",
+          !refreshedUnreviewed.candidates.contains { $0.assetID == "r2-db-a" })
+    let refreshedKeep = try chipDB.reviewChipPage(chip: .keep)
+    check("R2: the retagged row appears in its new chip",
+          refreshedKeep.candidates.contains { $0.assetID == "r2-db-a" })
+    let refreshedSelectionCounts = try chipDB.reviewSelectionCounts()
+    checkEqual("R2: exact unreviewed count follows the tag change",
+               refreshedSelectionCounts.reviewableUnreviewed, 2)
+    checkEqual("R2: exact Kept count follows the tag change",
+               refreshedSelectionCounts.reviewableKeep, 2)
+
+    // Undo of a tag change restores both chips and counts.
+    try chipDB.clearDecision(forAsset: "r2-db-a")
+    let revertedCounts = try chipDB.decisionCounts()
+    checkEqual("R2: clearing a tag returns the row to Unreviewed",
+               revertedCounts.undecided, 4)
+    let revertedPage = try chipDB.reviewChipPage(chip: .unreviewed)
+    check("R2: the row returns to the Unreviewed chip",
+          revertedPage.candidates.contains { $0.assetID == "r2-db-a" })
+
+    // Cleanup seeding: every selected identifier resolves to a live reviewable
+    // candidate, and a zero-content identifier is refused rather than dropped.
+    for id in ["r2-db-a", "r2-db-b", "r2-db-c"] {
+        let candidate = try chipDB.cleanupCandidate(assetID: id)
+        check("R2: a seeded identifier resolves to a live candidate",
+              candidate?.assetID == id && candidate?.hasContent == true)
+    }
+    let zeroContentSeed = try chipDB.cleanupCandidate(assetID: "r2-db-d")
+    check("R2: a zero-content identifier is never a seedable candidate",
+          zeroContentSeed == nil)
+    let vanishedSeed = try chipDB.cleanupCandidate(assetID: "r2-db-missing")
+    check("R2: a vanished seeded identifier resolves to nil", vanishedSeed == nil)
+
+    // The per-chip walk driven by the real database reader fills the chip in
+    // shipped order without reading past the end.
+    var realSelection = CleanupSelection()
+    let realWalk = await CleanupSelectAll.walk(
+        exactFilterCount: try chipDB.reviewSelectionCounts()
+            .reviewable(for: .unreviewed),
+        room: Cleanup.maxSelectionCount,
+        alreadySelected: [],
+        scope: { ReviewChip.unreviewed.includes($0.decision) }
+    ) { cursor in
+        try? chipDB.reviewChipPage(chip: .unreviewed, after: cursor)
+    }
+    checkEqual("R2: the real walk reads the Unreviewed chip in one page",
+               realWalk.pagesRead, 1)
+    let realChange = ReviewChipSelectAll.apply(
+        plan: realWalk, chip: .unreviewed,
+        counts: try chipDB.reviewSelectionCounts(), selection: &realSelection
+    )
+    checkEqual("R2: the real walk selects exactly the chip",
+               realSelection.identifiers, ["r2-db-a", "r2-db-b", "r2-db-c"])
+    check("R2: the real walk raises no cap notice", realChange.notices.isEmpty)
+}
+
 // MARK: v2 re-derivation cost (synthetic; aggregate timing only)
 
 // C-REDERIVE-5a: the pass-specific byte floor, tested at its boundary. Strictly

@@ -15,6 +15,10 @@ struct RootView: View {
     /// (`-cleanup-preview` and its per-state variants). Synthetic fixtures
     /// only: no PhotoKit read, no vault row, no real OCR text.
     @State private var previewCleanup: CleanupPreview?
+    /// UI-evidence helper for the R2 review states (`-review-preview`,
+    /// `-review-select-preview`, `-review-cleanup-preview`). Synthetic rows
+    /// only: no PhotoKit read, no vault row, no real OCR or card content.
+    @State private var previewReview: ReviewPreview?
     #endif
 
     var body: some View {
@@ -43,6 +47,7 @@ struct RootView: View {
         .task { await presentExportPreviewIfRequested() }
         .task { await presentCardsPreviewIfRequested() }
         .task { presentCleanupPreviewIfRequested() }
+        .task { presentReviewPreviewIfRequested() }
         .fullScreenCover(item: $previewCard) { item in
             NavigationStack {
                 CardScreenView(cardID: item.id)
@@ -57,6 +62,9 @@ struct RootView: View {
             NavigationStack {
                 CleanupView(preview: item)
             }
+        }
+        .fullScreenCover(item: $previewReview) { item in
+            ReviewView(preview: item)
         }
         #endif
     }
@@ -209,6 +217,22 @@ struct RootView: View {
             return
         }
         previewCleanup = CleanupPreview(screen: route.screen)
+    }
+
+    /// `simctl launch ... -review-preview|-review-select-preview|
+    /// -review-cleanup-preview` opens the matching R2 Review state on synthetic
+    /// rows. No PhotoKit read, no vault row, no real OCR or card content.
+    private func presentReviewPreviewIfRequested() {
+        let arguments = ProcessInfo.processInfo.arguments
+        let routes: [(argument: String, screen: ReviewPreview.Screen)] = [
+            ("-review-preview", .list),
+            ("-review-select-preview", .select),
+            ("-review-cleanup-preview", .cleanup),
+        ]
+        guard let route = routes.first(where: { arguments.contains($0.argument) }) else {
+            return
+        }
+        previewReview = ReviewPreview(screen: route.screen)
     }
     #endif
 
