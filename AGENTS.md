@@ -121,9 +121,18 @@ Duolingo case), so this app owns its OCR and its own full-text index.
 - Phase 3 workstream B (semantic search) is scoped in `docs/specs/phase3.md` and gated by
   Sentinel's C-SEM-6…10 (`reports/governance/phase3-scope-review-2026-12-13.md`): no
   implementation until the OS model's offline behavior is proven with a static and
-  runtime network check; a NOT INSPECTABLE trace means no ship. Echo's offline-proof
-  memo is in flight. Human usefulness labels and VoiceOver remain human tasks;
-  thresholds stay frozen until then.
+  runtime network check; a NOT INSPECTABLE trace means no ship. Echo's proof
+  (`benchmarks/semantic/OFFLINE-PROOF-2026-12-13.md`, merged `022d01b`) is **NOT
+  INSPECTABLE / NO-GO on iOS**: `NLEmbedding.sentenceEmbedding` has no assets in the
+  iOS 18.6 or iOS 27.2 simulators (absent, so nothing to trace there); a clean
+  zero-socket trace with a working positive control exists only on macOS (en 512, zh-Hans
+  640, ja absent). The model is an OS-delivered MobileAsset (`sentence.dat`), so "ships
+  with iOS, no download" holds only after the OS installed the asset. Measured storage
+  also breaks §4.3's one-row-per-asset assumption (Float16 512-dim = 20.50 MB, over the
+  20 MB ceiling; chunked 15.63/19.47 MB passes and needs a spec amendment), and the
+  synthetic paraphrase set hit 11/20 at top-10 against the 12/20 threshold. Semantic
+  search is parked unshipped; no production code, index, or toggle exists. Human
+  usefulness labels and VoiceOver remain human tasks; thresholds stay frozen until then.
 
 ## Team roster
 

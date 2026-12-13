@@ -1177,8 +1177,24 @@ locally; it outputs a report without uploading anything.
   tree identical to `09f5b6c` post-merge; 649/649 re-run; both gate files exactly 20 keys;
   no DB artifacts retained; the four phone/date limitation wording corrections are in;
   mid-pass resume NOT INSPECTABLE (not a bar item); phone recall below reference remains
-  Echo's retrieval-fidelity lane. Workstream B's C-SEM-6 offline proof is in flight
-  (Echo): static surface, per-language availability/dimension on iOS 18, runtime network
-  trace with positive control, offline result equality, frozen content-line filter,
-  Float16 ≤ 20 MB check, synthetic paraphrase set. No semantic implementation until the
-  trace is clean; NOT INSPECTABLE means no ship.
+  Echo's retrieval-fidelity lane.
+- **C-SEM-6 offline proof merged (2026-12-13, `022d01b`, Echo)**: verdict **NOT
+  INSPECTABLE / NO-GO on iOS**. Static: `sentenceEmbedding` ios 14.0+, NaturalLanguage has
+  no CFNetwork/URLSession linkage, weights are an OS MobileAsset (`sentence.dat`,
+  2,634,568 B) outside the framework bundle. Runtime: model **absent** on iOS 18.6 (22G86)
+  and iOS 27.2 sims (0 `AssetsV2` dirs); macOS 27.2 loads en 512/rev 1, zh-Hans 640, ja
+  absent. Trace (`lsof -a -i -p`, 20 ms, with a working positive control: 36 sockets on
+  loopback vs 0 for the embeds) is clean only on macOS — host ≠ device, so no iOS claim.
+  Equality: Float16 byte-identical across processes, 200 embeddings 345 ms. Storage at
+  N = 14,979: row-per-asset f16 **20.50 MB FAIL** (SQLite spills > ~1,004 B); chunk-256
+  passes 15.63 en / 19.47 zh; Int8 7.96/9.88 — §4.3 must be amended before any
+  implementation. S3-3 synthetic paraphrase hit@10 **11/20** vs the 12/20 threshold
+  (wording-sensitive; failures are abstract nominal pairs). Content-line filter R1–R7
+  frozen; R4 (normalized length < 2) is an addition needing Sentinel sign-off.
+  Disclosed residuals: MobileAsset delivery is OS-controlled; a revision bump can change
+  vectors; `sentenceEmbedding` returns nil rather than throwing on iOS 18.6; CoreAnalytics
+  is linked privately (no socket seen); the trace observes the app process, not daemons.
+  **Semantic search is parked**: no production code, index, or toggle exists. Thresholds
+  and human labels stay frozen. Workstream B resumes only on a Sentinel ruling that an
+  OS-delivered asset meets the offline bar plus a signed device probe; otherwise it stays
+  unshipped. Phase 3 delivery is therefore X1 + entity v3.
