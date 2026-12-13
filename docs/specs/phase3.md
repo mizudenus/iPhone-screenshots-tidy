@@ -61,13 +61,13 @@ screenshots without regressing exact search, latency, or privacy? This draft pro
 
 ### 3.5 C-EXPORT extension (Sentinel: 10…16 accepted; 17…20 conditions)
 
-Amend C-EXPORT-1: "One card, one file, one item" applies to single-card export. Batch mode is
-governed by C-EXPORT-10…16 and still permits exactly one share action per batch. C-EXPORT-4
-(allowlist) and -5 (no egress) remain in force per file; -6 and -7 need batch wording (15–16).
+C-EXPORT-1 ("One card, one file, one item") applies to single-card export (X0). Batch export is
+governed by C-EXPORT-10…20 and permits one user-initiated share action carrying N file items
+(N ≤ 50) in a single presentation. C-EXPORT-4 (allowlist) and -5 (no egress) remain in force per
+file; -6 and -7 need batch wording (15–16).
 C-EXPORT-10…16 are accepted as written; 17…20 are added by title only (canonical text in
 `reports/governance/phase3-scope-review-2026-12-13.md`): **17** Preflight, cap, and serializer
-reuse; **18** Batch temp set integrity and content-free names; **19** Batch lifecycle and egress;
-**20** Batch evidence.
+reuse; **18** Batch temp set integrity and content-free names; **19** Batch lifecycle and egress; **20** Batch evidence.
 
 - **C-EXPORT-10 — Batch scope and cap.** 1–50 cards selected explicitly; no select-all,
   export-all, background, or timed export; Share disabled when empty or a card is empty.

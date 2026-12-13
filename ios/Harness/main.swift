@@ -864,6 +864,382 @@ do {
     check("export documents build", false)
 }
 
+// MARK: Export (X1) — batch builder, synthetic fixtures only
+// C-EXPORT-12/16/18/20: assertions inspect counts, content-free names, parsed
+// key names, byte sizes, and redaction booleans. No card value, title, body, or
+// asset id is printed, and no file is written by this harness.
+
+let batchNamePrefix = "screenshot-vault-card-2026-12-13-"
+
+/// Content-free batch shape: prefix, two ASCII digits, one extension, and
+/// exactly the six hyphens of the fixed segments (so no UUID or path fits).
+func isBatchShaped(_ name: String, extension ext: String) -> Bool {
+    let suffix = "." + ext
+    guard name.hasPrefix(batchNamePrefix), name.hasSuffix(suffix) else { return false }
+    let middle = name.dropFirst(batchNamePrefix.count).dropLast(suffix.count)
+    let digits: Set<Character> = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
+    guard middle.count == 2, middle.allSatisfy({ digits.contains($0) }) else { return false }
+    guard name.filter({ $0 == "-" }).count == 6 else { return false }
+    let allowed = Set("abcdefghijklmnopqrstuvwxyz0123456789.-")
+    return name.allSatisfy { allowed.contains($0) }
+}
+
+func makeBatchContent(_ index: Int) -> CardExportContent {
+    makeExportContent(
+        kind: .note,
+        title: "SENTINELTITLE\(index)",
+        body: "SENTINELBODY\(index)",
+        fields: [:]
+    )
+}
+
+func batchError(
+    _ contents: [CardExportContent], _ format: CardExportFormat
+) -> CardExportError? {
+    do {
+        _ = try CardExport.batch(
+            for: contents, format: format, exportedAt: exportNow, timeZone: exportTimeZone
+        )
+        return nil
+    } catch let error as CardExportError {
+        return error
+    } catch {
+        return nil
+    }
+}
+
+do {
+    // The UI cap and the builder cap are the same constant (C-EXPORT-17).
+    checkEqual("batch cap constant", CardExport.maxBatchCount, 50)
+    checkEqual("batch index zero padded", CardExport.paddedSelectionIndex(1), "01")
+    checkEqual("batch index two digits", CardExport.paddedSelectionIndex(9), "09")
+    checkEqual("batch index ten", CardExport.paddedSelectionIndex(10), "10")
+    checkEqual("batch index fifty", CardExport.paddedSelectionIndex(50), "50")
+
+    let contents = (1...3).map(makeBatchContent)
+    let md = try CardExport.batch(
+        for: contents, format: .markdown, exportedAt: exportNow, timeZone: exportTimeZone
+    )
+    checkEqual("batch md count", md.count, 3)
+    checkEqual("batch md format", md.format, .markdown)
+    checkEqual(
+        "batch md names in selection order",
+        md.documents.map(\.filename),
+        ["01", "02", "03"].map { batchNamePrefix + $0 + ".md" }
+    )
+    checkEqual(
+        "batch names unique in batch",
+        Set(md.documents.map(\.filename)).count,
+        md.count
+    )
+    check(
+        "batch md names shaped",
+        md.documents.allSatisfy { isBatchShaped($0.filename, extension: "md") }
+    )
+    check(
+        "batch names carry no card text",
+        md.documents.allSatisfy {
+            let name = $0.filename.lowercased()
+            return !name.contains("sentinel") && !name.contains("synthetic")
+                && !name.contains("example")
+        }
+    )
+    check(
+        "batch names use export date only",
+        md.documents.allSatisfy { !$0.filename.contains("2026-12-03") }
+    )
+    check(
+        "batch names fixed length",
+        md.documents.allSatisfy { $0.filename.count == 38 }
+    )
+    check(
+        "batch md keeps selection order in text",
+        md.documents[0].text.contains("SENTINELTITLE1")
+            && md.documents[1].text.contains("SENTINELTITLE2")
+            && !md.documents[0].text.contains("SENTINELTITLE2")
+    )
+    check("batch md documents nonempty", md.documents.allSatisfy { !$0.text.isEmpty })
+    checkEqual(
+        "batch md total bytes",
+        md.totalByteCount,
+        md.documents.reduce(0) { $0 + $1.byteCount }
+    )
+    checkEqual(
+        "batch md total caption",
+        md.totalByteCountText,
+        md.totalByteCount == 1 ? "1 byte" : "\(md.totalByteCount) bytes"
+    )
+
+    let json = try CardExport.batch(
+        for: contents, format: .json, exportedAt: exportNow, timeZone: exportTimeZone
+    )
+    checkEqual("batch json count", json.count, 3)
+    checkEqual("batch json format", json.format, .json)
+    check(
+        "batch json names shaped",
+        json.documents.allSatisfy { isBatchShaped($0.filename, extension: "json") }
+    )
+    checkEqual(
+        "batch json names differ only by extension",
+        json.documents.map { $0.filename.replacingOccurrences(of: ".json", with: "") },
+        md.documents.map { $0.filename.replacingOccurrences(of: ".md", with: "") }
+    )
+    // Every file must be valid JSON with the reviewed allowlist and no new keys.
+    let allowedTop: Set<String> = [
+        "schema", "kind", "title", "body", "fields", "source",
+        "createdAt", "updatedAt", "exportedAt",
+    ]
+    let allowedSource: Set<String> = ["capturedFrom", "capturedDate", "sourceApp"]
+    let allowedSourceApp: Set<String> = ["label", "confidence", "corrected"]
+    let forbiddenKeys: Set<String> = [
+        "id", "asset_id", "assetID", "path", "filename", "score", "bbox",
+        "boundingBox", "localIdentifier", "ocrLine", "lineIndex",
+    ]
+    var parsedAll = true
+    var schemaAll = true
+    var allowlistAll = true
+    var forbiddenFree = true
+    for document in json.documents {
+        guard let root = (try? JSONSerialization.jsonObject(with: document.data))
+            as? [String: Any] else {
+            parsedAll = false
+            continue
+        }
+        schemaAll = schemaAll && (root["schema"] as? String) == "screenshot-vault.card/v1"
+        let source = root["source"] as? [String: Any] ?? [:]
+        let sourceApp = source["sourceApp"] as? [String: Any] ?? [:]
+        let fields = root["fields"] as? [String: String] ?? [:]
+        var keys = Set(root.keys)
+        keys.formUnion(source.keys)
+        keys.formUnion(sourceApp.keys)
+        keys.formUnion(fields.keys)
+        allowlistAll = allowlistAll
+            && Set(root.keys).isSubset(of: allowedTop)
+            && Set(source.keys).isSubset(of: allowedSource)
+            && Set(sourceApp.keys).isSubset(of: allowedSourceApp)
+        forbiddenFree = forbiddenFree && keys.isDisjoint(with: forbiddenKeys)
+    }
+    check("batch json every file parses", parsedAll)
+    check("batch json every schema", schemaAll)
+    check("batch json no new keys", allowlistAll)
+    check("batch json no forbidden keys", forbiddenFree)
+    checkEqual(
+        "batch json total bytes",
+        json.totalByteCount,
+        json.documents.reduce(0) { $0 + $1.data.count }
+    )
+
+    // Identical cards still get unique fixed-width names.
+    let duplicates = try CardExport.batch(
+        for: [makeBatchContent(1), makeBatchContent(1)],
+        format: .markdown,
+        exportedAt: exportNow,
+        timeZone: exportTimeZone
+    )
+    checkEqual(
+        "batch duplicate cards unique names",
+        duplicates.documents.map(\.filename),
+        [batchNamePrefix + "01.md", batchNamePrefix + "02.md"]
+    )
+
+    // Reversing the selection reverses the numbering, never the names' shape.
+    let reversed = try CardExport.batch(
+        for: Array(contents.reversed()), format: .markdown, exportedAt: exportNow,
+        timeZone: exportTimeZone
+    )
+    check(
+        "batch reservation follows snapshot order",
+        reversed.documents[0].text.contains("SENTINELTITLE3")
+            && reversed.documents[0].filename == batchNamePrefix + "01.md"
+    )
+
+    // X0 single-card naming stays byte-identical: no batch suffix.
+    let single = try CardExport.document(
+        for: contents[0], format: .markdown, exportedAt: exportNow, timeZone: exportTimeZone
+    )
+    checkEqual(
+        "single filename unchanged",
+        single.filename,
+        "screenshot-vault-card-2026-12-13.md"
+    )
+    check("single filename has no batch index", !single.filename.contains("-01"))
+    checkEqual("batch does not rename single", CardExport.filename(
+        for: .markdown, exportedAt: exportNow, timeZone: exportTimeZone
+    ), single.filename)
+
+    // The direct [CardExportDocument] builder is the same in-memory path.
+    let directDocuments = try CardExport.documents(
+        for: Array(contents.prefix(2)), format: .json, exportedAt: exportNow,
+        timeZone: exportTimeZone
+    )
+    checkEqual("batch documents builder count", directDocuments.count, 2)
+    checkEqual(
+        "batch documents builder names",
+        directDocuments.map(\.filename),
+        [batchNamePrefix + "01.json", batchNamePrefix + "02.json"]
+    )
+    check(
+        "batch documents builder json parses",
+        directDocuments.allSatisfy {
+            (try? JSONSerialization.jsonObject(with: $0.data)) != nil
+        }
+    )
+
+    // Cap boundary: exactly 50 builds; 51 is rejected before any file exists.
+    let atCap = (1...50).map(makeBatchContent)
+    let capped = try CardExport.batch(
+        for: atCap, format: .markdown, exportedAt: exportNow, timeZone: exportTimeZone
+    )
+    checkEqual("batch 50 allowed", capped.count, 50)
+    checkEqual(
+        "batch 50 last name",
+        capped.documents.last?.filename,
+        batchNamePrefix + "50.md"
+    )
+    checkEqual(
+        "batch 50 first name",
+        capped.documents.first?.filename,
+        batchNamePrefix + "01.md"
+    )
+    checkEqual(
+        "batch 50 names unique",
+        Set(capped.documents.map(\.filename)).count,
+        50
+    )
+    checkEqual("batch 51 rejected", batchError((1...51).map(makeBatchContent), .markdown), .tooManyCards(51))
+    checkEqual("batch empty selection rejected", batchError([], .markdown), .noCards)
+
+    // A batch is 2…50 by definition; X0 owns the one-card route, so N=1 is
+    // rejected even though the UI routes it to the single-card sheet
+    // (C-EXPORT-17). A one-card selection that is also empty still reports the
+    // empty card first, so the sheet's existing empty-copy path is unchanged.
+    checkEqual(
+        "batch one card rejected",
+        batchError([makeBatchContent(1)], .markdown),
+        .singleCard
+    )
+    checkEqual(
+        "batch one card rejected json",
+        batchError([makeBatchContent(1)], .json),
+        .singleCard
+    )
+    checkEqual(
+        "batch two contents build two documents",
+        try CardExport.documents(
+            for: (1...2).map(makeBatchContent), format: .markdown,
+            exportedAt: exportNow, timeZone: exportTimeZone
+        ).count,
+        2
+    )
+    check("batch 50 still builds", batchError(atCap, .json) == nil)
+    checkEqual(
+        "batch 51 still rejected json",
+        batchError((1...51).map(makeBatchContent), .json),
+        .tooManyCards(51)
+    )
+
+    // Empty card blocks before preparation (spec §3.1, C-EXPORT-10).
+    let empty = makeExportContent(title: "  ", body: "\n\n", fields: ["merchant": " "])
+    checkEqual("batch empty card rejected", batchError([empty], .markdown), .emptyCard)
+    checkEqual(
+        "batch empty card anywhere rejected",
+        batchError([makeBatchContent(1), empty, makeBatchContent(3)], .json),
+        .emptyCard
+    )
+    checkEqual(
+        "batch empty json rejected",
+        batchError([empty], .json),
+        .emptyCard
+    )
+} catch {
+    check("batch documents build", false)
+}
+
+// MARK: Export (X1) — batch writes are all-or-nothing (C-EXPORT-13, X1-4)
+// Exercises the app's own temporary export directory through CardExportFile.
+// Output is counts and booleans only: no filename, path, or document text is
+// printed, and the full export-prefix sweep runs before and after.
+
+/// Number of `screenshot-vault-card-*` files currently in the export directory.
+/// -1 means the directory could not be listed.
+func exportPrefixFileCount() -> Int {
+    guard let dir = try? CardExportFile.directory(),
+          let entries = try? FileManager.default.contentsOfDirectory(
+              at: dir, includingPropertiesForKeys: nil
+          ) else {
+        return -1
+    }
+    return entries.filter {
+        $0.lastPathComponent.hasPrefix(CardExport.filenamePrefix)
+    }.count
+}
+
+do {
+    defer { CardExportFile.removeStaleFiles() }
+    CardExportFile.removeStaleFiles()
+    checkEqual("export write starts clean", exportPrefixFileCount(), 0)
+
+    let valid = try CardExport.documents(
+        for: [makeBatchContent(1), makeBatchContent(2)],
+        format: .markdown, exportedAt: exportNow, timeZone: exportTimeZone
+    )
+    let urls = try CardExportFile.writeBatch(valid)
+    checkEqual("export write batch returns every url", urls.count, 2)
+    check(
+        "export write batch files exist",
+        urls.allSatisfy { FileManager.default.fileExists(atPath: $0.path) }
+    )
+    checkEqual(
+        "export write batch names match documents",
+        urls.map(\.lastPathComponent),
+        valid.map(\.filename)
+    )
+    checkEqual(
+        "export write batch files in export directory",
+        urls.filter {
+            $0.deletingLastPathComponent().standardizedFileURL
+                == (try? CardExportFile.directory())?.standardizedFileURL
+        }.count,
+        2
+    )
+    checkEqual("export write batch landed on disk", exportPrefixFileCount(), 2)
+
+    for url in urls { CardExportFile.remove(url) }
+    CardExportFile.removeStaleFiles()
+    checkEqual("export write cleanup leaves no prefix files", exportPrefixFileCount(), 0)
+    check(
+        "export write cleanup removed every file",
+        urls.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) }
+    )
+
+    // The second document's path-like name has a parent directory that does not
+    // exist, so its write throws after the first file is already on disk. The
+    // error code proves the loop reached that second write; writeBatch must then
+    // delete the first file, sweep the prefix, and rethrow.
+    let first = valid[0]
+    let second = CardExportDocument(
+        format: .markdown,
+        filename: "screenshot-vault-card-2026-12-13-02/nested.md",
+        text: "Synthetic body."
+    )
+    var failure: NSError?
+    do {
+        _ = try CardExportFile.writeBatch([first, second])
+        failure = nil
+    } catch {
+        failure = error as NSError
+    }
+    check("export write batch failure throws", failure != nil)
+    checkEqual("export write batch failure domain", failure?.domain, NSCocoaErrorDomain)
+    check(
+        "export write batch failure is a missing-parent file error",
+        failure?.code == NSFileNoSuchFileError
+    )
+    checkEqual("export write batch failure leaves no prefix files", exportPrefixFileCount(), 0)
+} catch {
+    check("export write batch scratch directory", false)
+}
+
 // MARK: DEBUG -mark-pending evidence hook (forced-failure retry test)
 
 do {
@@ -888,7 +1264,7 @@ do {
     check("mark-pending scratch database", false)
 }
 
-// MARK: Entity extraction v2 — calendar dates and structured phones only
+// MARK: Entity extraction v3 — reference candidate generation
 // Synthetic strings only. The reserved 555 numbers and fixed 2026 dates are
 // obvious fixtures, and no extracted value is printed.
 
@@ -906,7 +1282,11 @@ func entityValues(_ kind: EntityKind, in text: String) -> [String] {
 
 // Dates: only a match whose text carries a calendar component counts.
 check("date rejects time of day", !hasEntity(.date, in: "Status 9:41"))
-check("date rejects datetime", !hasEntity(.date, in: "2026-12-13 09:41"))
+checkEqual(
+    "date stores the span before a clock",
+    entityValues(.date, in: "2026-12-13 09:41"),
+    ["2026-12-13"]
+)
 check("date rejects ISO datetime", !hasEntity(.date, in: "2026-12-13T09:41"))
 check("date rejects clock with am/pm", !hasEntity(.date, in: "9:41 PM"))
 check("date rejects weekday only", !hasEntity(.date, in: "Monday"))
@@ -951,7 +1331,15 @@ check("phone rejects currency amount", !hasEntity(.phone, in: "$12,345.67"))
 check("phone accepts plus prefix", hasEntity(.phone, in: "+1 415 555 0100"))
 check("phone accepts parentheses", hasEntity(.phone, in: "(415) 555-0100"))
 check("phone accepts dots", hasEntity(.phone, in: "Call 415.555.0100 now"))
-check("phone accepts seven digits with structure", hasEntity(.phone, in: "555-0100"))
+// v3 generation: a 7–9 digit group without `+` is an order number or code in a
+// screenshot, and the reference cannot generate one either (its national branch
+// needs 10+ digits, its international branch needs `+`). The validator is
+// unchanged: only which spans reach it moved.
+check("phone rejects seven digits without plus", !hasEntity(.phone, in: "555-0100"))
+check(
+    "phone validator still accepts a structured seven-digit number",
+    EntityExtractor.validatedPhone("555-0100") != nil
+)
 checkEqual(
     "phone keeps matched value",
     entityValues(.phone, in: "+1 415 555 0100"),
@@ -970,7 +1358,200 @@ check("amount still detected", hasEntity(.amount, in: "$12,345.67"))
 check("link still detected", hasEntity(.link, in: "Visit https://example.com/offer now"))
 check("email still detected", hasEntity(.email, in: "Write to team@example.com"))
 
-// MARK: v2 entity/score re-derivation (scratch database, synthetic lines)
+// MARK: Entity extraction v3 — fixture-as-contract with the Python reference
+// The 47 synthetic lines from benchmarks/usefulness/probe_lines.json (copied to
+// ios/Harness/entity_probe_lines.json) and the literal expected table derived by
+// running benchmarks/usefulness/entities.py over those lines are the contract:
+// candidate generation must return exactly the reference spans, per line. Every
+// string is authored fiction (555-01xx / +44 20 7946 0xxx fiction ranges or
+// plainly constructed digit groups). Pass/fail and counts only; no value printed.
+
+struct ProbeLine: Decodable {
+    let group: String
+    let text: String
+}
+
+struct ProbeFixture: Decodable {
+    let lines: [ProbeLine]
+}
+
+struct ProbeExpectation: Decodable {
+    let group: String
+    let text: String
+    let dates: [String]
+    let phones: [String]
+}
+
+struct ProbeExpectations: Decodable {
+    let lines: [ProbeExpectation]
+}
+
+do {
+    // The fixtures live next to this source file, so the harness reads them from
+    // the checkout it was compiled from rather than from a working directory.
+    let fixtureDirectory = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+
+    func decodeFixture<T: Decodable>(_ name: String, as type: T.Type) -> T? {
+        let url = fixtureDirectory.appendingPathComponent(name)
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONDecoder().decode(T.self, from: data)
+    }
+
+    let fixture = decodeFixture("entity_probe_lines.json", as: ProbeFixture.self)
+    let expected = decodeFixture("entity_reference_expected.json", as: ProbeExpectations.self)
+    check("probe line fixture loads", fixture != nil)
+    check("probe expectation fixture loads", expected != nil)
+
+    if let fixture, let expected {
+        checkEqual("probe fixture line count", fixture.lines.count, 47)
+        checkEqual("probe expectation line count", expected.lines.count, 47)
+
+        var dateLines = 0
+        var phoneLines = 0
+        var negativeFalsePositives = 0
+        var mismatchedLines = 0
+        var clockRows = 0
+        var currencyRows = 0
+        for (index, line) in fixture.lines.enumerated() where index < expected.lines.count {
+            let want = expected.lines[index]
+            checkEqual("probe line \(index) text matches the expectation",
+                       line.text, want.text)
+            let entities = EntityExtractor.extract(
+                from: [EntityExtractor.Line(text: line.text, lineID: Int64(index + 1))]
+            )
+            let dates = entities.filter { $0.kind == .date }.map(\.value)
+            let phones = entities.filter { $0.kind == .phone }.map(\.value)
+            checkEqual("probe line \(index) dates", dates, want.dates)
+            checkEqual("probe line \(index) phones", phones, want.phones)
+            if dates != want.dates || phones != want.phones { mismatchedLines += 1 }
+            if line.group == "date" && !dates.isEmpty { dateLines += 1 }
+            if line.group == "phone" && !phones.isEmpty { phoneLines += 1 }
+            if line.group == "negative" && !(dates.isEmpty && phones.isEmpty) {
+                negativeFalsePositives += 1
+            }
+            clockRows += dates.filter { $0.contains(":") }.count
+            currencyRows += phones.filter { $0.contains("$") }.count
+        }
+        checkEqual("probe mismatched lines", mismatchedLines, 0)
+        checkEqual("probe date lines with a date", dateLines, 20)
+        checkEqual("probe phone lines with a phone", phoneLines, 5)
+        checkEqual("probe negative line false positives", negativeFalsePositives, 0)
+        checkEqual("probe clock rows", clockRows, 0)
+        checkEqual("probe currency rows", currencyRows, 0)
+    }
+}
+
+// The exact spans the residual memo names: a leading word, a trailing clock, and
+// a leading weekday must not be part of the stored date.
+checkEqual(
+    "date span drops leading words",
+    entityValues(.date, in: "Due 2026-12-13"),
+    ["2026-12-13"]
+)
+checkEqual(
+    "date span drops a trailing clock",
+    entityValues(.date, in: "Dec 25 at 10:30"),
+    ["Dec 25"]
+)
+checkEqual(
+    "date span drops a leading weekday",
+    entityValues(.date, in: "Fri, Dec 25"),
+    ["Dec 25"]
+)
+
+// Rejected phone shapes: 7–9 digit order numbers and codes, plus the shapes the
+// reference never generates (the 3-4-4 national-trunk form, `1-800-…`, 4-3-3,
+// bare ten-digit runs).
+let rejectedPhoneShapes: [(String, String)] = [
+    ("seven digit order number", "Order 555-0142"),
+    ("seven digit grouped code", "PIN 123-45-67"),
+    ("eight digit grouped code", "1234 5678"),
+    ("nine digit grouped code", "12345-678"),
+    ("ten digit national trunk", "020 7946 0958"),
+    ("eleven digit toll free", "1-800-555-0100"),
+    ("ten digit 4-3-3 grouping", "1234-567-890"),
+    ("bare ten digit run", "1234567890"),
+]
+for (name, text) in rejectedPhoneShapes {
+    checkEqual("phone rejects \(name)", entityValues(.phone, in: text), [])
+}
+
+// The reference shapes survive: 10, 11, and 12 digits with separators.
+checkEqual(
+    "phone keeps ten digit national",
+    entityValues(.phone, in: "(415) 555-0100"),
+    ["(415) 555-0100"]
+)
+checkEqual(
+    "phone keeps eleven digit international",
+    entityValues(.phone, in: "+1 415 555 0100"),
+    ["+1 415 555 0100"]
+)
+checkEqual(
+    "phone keeps twelve digit international",
+    entityValues(.phone, in: "+44 20 7946 0958"),
+    ["+44 20 7946 0958"]
+)
+
+// MARK: Entity extraction v3 — overlap and duplicate safety
+
+let repeatedDateLine = EntityExtractor.extract(
+    from: [EntityExtractor.Line(text: "Fri, Dec 25 — Dec 25", lineID: 4_242)]
+)
+checkEqual(
+    "overlap yields one distinct date row",
+    repeatedDateLine.filter { $0.kind == .date }.count,
+    1
+)
+checkEqual(
+    "overlap keeps the matched span",
+    repeatedDateLine.filter { $0.kind == .date }.map(\.value),
+    ["Dec 25"]
+)
+checkEqual(
+    "overlap keeps the line id",
+    repeatedDateLine.filter { $0.kind == .date }.map(\.lineID),
+    [4_242]
+)
+checkEqual("overlap adds no other row", repeatedDateLine.count, 1)
+
+let repeatedMonthLine = EntityExtractor.extract(
+    from: [EntityExtractor.Line(text: "Dec 25, 2026 — Dec 25, 2026", lineID: 4_243)]
+)
+checkEqual("overlap yields one distinct month date row", repeatedMonthLine.count, 1)
+
+// A rejected candidate still reserves its span, so an overlapping valid
+// candidate cannot be stored. The synthetic 16-digit `+` group fails
+// `isPhoneCandidate` (the reference's 15-digit cap) and its span covers the
+// numeric date inside it; that date is valid in isolation but is blocked here.
+// Only the independent date after "due" survives, with the line id. With
+// reservation disabled this line would yield two date rows.
+let reservedRejectedSpan = EntityExtractor.extract(
+    from: [EntityExtractor.Line(
+        text: "+123 2026-12-13 12345 and due 2026-12-14", lineID: 4_244
+    )]
+)
+check(
+    "rejected span is over the phone digit cap",
+    EntityExtractor.validatedPhone("+123 2026-12-13 12345") == nil
+)
+check(
+    "overlapped date is valid in isolation",
+    EntityExtractor.isCalendarDate("2026-12-13")
+)
+checkEqual("reserved rejected span yields one row", reservedRejectedSpan.count, 1)
+checkEqual(
+    "reserved span blocks only the overlapped date",
+    reservedRejectedSpan.map(\.value),
+    ["2026-12-14"]
+)
+checkEqual(
+    "reserved span keeps the line id",
+    reservedRejectedSpan.map(\.lineID),
+    [4_244]
+)
+
+// MARK: v2 entity/score re-derivation (v2 generation, scratch database, synthetic lines)
 
 /// Value-free read of one asset, straight from the scratch file. Used to prove
 /// columns the app never displays (ocr_at, override) are untouched. Counts only:
@@ -1107,15 +1688,21 @@ do {
     check("rescore seeds no phone row", beforeRescored?.entityKinds["phone"] == nil)
     let unscoredBefore = try rescore.reviewRow(assetID: rescored)?.score
     check("rescore starts unscored", unscoredBefore == nil)
-    checkEqual("rescore done marker absent", try rescore.metaValue(EntityRescore.doneKey), nil)
+    checkEqual(
+        "rescore done marker absent",
+        try rescore.metaValue(EntityRescore.v2Keys.done),
+        nil
+    )
 
-    let candidates = try rescore.entityRescoreCandidates(limit: 10)
+    let candidates = try rescore.entityRescoreCandidates(
+        keys: EntityRescore.v2Keys, limit: 10
+    )
     checkEqual("rescore selects indexed assets", candidates, [rescored, scored])
     check("rescore never selects failed", !candidates.contains(failed))
     check("rescore never selects pending", !candidates.contains(pending))
     checkEqual(
         "rescore selection respects limit",
-        try rescore.entityRescoreCandidates(limit: 1),
+        try rescore.entityRescoreCandidates(keys: EntityRescore.v2Keys, limit: 1),
         [rescored]
     )
 
@@ -1154,7 +1741,7 @@ do {
         entityKinds: [.date]
     )
 
-    let firstBatch = try EntityRescore.runBatch(database: rescore)
+    let firstBatch = try EntityRescore.runBatch(database: rescore, keys: EntityRescore.v2Keys)
     checkEqual("rescore batch selected", firstBatch.selected, 2)
     checkEqual("rescore batch applied", firstBatch.applied, 2)
     check("rescore batch is not the last", !firstBatch.finished)
@@ -1194,21 +1781,26 @@ do {
     checkClose("rescore rebuilds a stale score", scoredRow?.score ?? -1, expectedScored.score)
     checkEqual("rescore rebuilds a stale reason", scoredRow?.reason, expectedScored.primaryReason)
 
-    let lastBatch = try EntityRescore.runBatch(database: rescore)
+    let lastBatch = try EntityRescore.runBatch(database: rescore, keys: EntityRescore.v2Keys)
     checkEqual("rescore finds nothing on the next batch", lastBatch.selected, 0)
     checkEqual("rescore applies nothing on the next batch", lastBatch.applied, 0)
     check("rescore records the done marker", lastBatch.finished)
     checkEqual(
         "rescore done marker stored",
-        try rescore.metaValue(EntityRescore.doneKey),
+        try rescore.metaValue(EntityRescore.v2Keys.done),
         "1"
     )
     checkEqual(
         "rescore selects nothing once recorded",
-        try rescore.entityRescoreCandidates(limit: 10),
+        try rescore.entityRescoreCandidates(keys: EntityRescore.v2Keys, limit: 10),
         []
     )
-    let repeatBatch = try EntityRescore.runBatch(database: rescore)
+    checkEqual(
+        "rescore cursor stops at the last id",
+        try rescore.metaValue(EntityRescore.v2Keys.cursor),
+        scored
+    )
+    let repeatBatch = try EntityRescore.runBatch(database: rescore, keys: EntityRescore.v2Keys)
     checkEqual("rescore pass is idempotent", repeatBatch.selected, 0)
     checkEqual("rescore pass stays at zero applied", repeatBatch.applied, 0)
 
@@ -1359,15 +1951,17 @@ do {
         return EntityRescore.rescore(input)
     }
 
-    let forward = try EntityRescore.advance(database: db, prepare: brokenPrepare)
+    let forward = try EntityRescore.advance(
+        database: db, keys: EntityRescore.v2Keys, prepare: brokenPrepare
+    )
     checkEqual("retry forward considers both assets", forward.selected, 2)
     checkEqual("retry forward applies the healthy asset", forward.applied, 1)
     check("retry forward is not finished", !forward.finished)
-    let retryListStored = try db.metaValue(EntityRescore.retryKey)
+    let retryListStored = try db.metaValue(EntityRescore.v2Keys.retry)
     check("retry remembers the constraint failure", retryListStored != nil)
     checkEqual(
         "retry cursor advances past the failed asset",
-        try db.entityRescoreCandidates(limit: 10),
+        try db.entityRescoreCandidates(keys: EntityRescore.v2Keys, limit: 10),
         []
     )
     checkClose(
@@ -1378,12 +1972,20 @@ do {
 
     // A relaunch with the leftover retry list sweeps it again.
     let relaunched = try VaultDatabase(url: retryURL)
-    let swept = try EntityRescore.runBatch(database: relaunched)
+    let swept = try EntityRescore.runBatch(database: relaunched, keys: EntityRescore.v2Keys)
     checkEqual("retry sweep applies the failed asset", swept.applied, 1)
     checkEqual("retry sweep attempts one id", swept.retries, 1)
     check("retry sweep finishes the pass", swept.finished)
-    checkEqual("retry sweep clears the retry list", try relaunched.metaValue(EntityRescore.retryKey), "{}")
-    checkEqual("retry sweep records the done marker", try relaunched.metaValue(EntityRescore.doneKey), "1")
+    checkEqual(
+        "retry sweep clears the retry list",
+        try relaunched.metaValue(EntityRescore.v2Keys.retry),
+        "{}"
+    )
+    checkEqual(
+        "retry sweep records the done marker",
+        try relaunched.metaValue(EntityRescore.v2Keys.done),
+        "1"
+    )
     let healedRow = try relaunched.reviewRow(assetID: broken)
     check("retry sweep writes a score", healedRow?.score != nil)
     checkEqual(
@@ -1393,7 +1995,7 @@ do {
     )
     checkEqual(
         "retry pass is idempotent",
-        try EntityRescore.runBatch(database: relaunched).applied,
+        try EntityRescore.runBatch(database: relaunched, keys: EntityRescore.v2Keys).applied,
         0
     )
 } catch {
@@ -1429,23 +2031,23 @@ do {
         )
     }
 
-    let first = try EntityRescore.advance(database: db, prepare: neverApplies)
+    let first = try EntityRescore.advance(database: db, keys: EntityRescore.v2Keys, prepare: neverApplies)
     checkEqual("cap forward attempts the asset", first.selected, 1)
     checkEqual("cap forward applies nothing", first.applied, 0)
     check("cap after one failure is not finished", !first.finished)
 
-    let second = try EntityRescore.advance(database: db, prepare: neverApplies)
+    let second = try EntityRescore.advance(database: db, keys: EntityRescore.v2Keys, prepare: neverApplies)
     checkEqual("cap sweep retries the asset", second.retries, 1)
     checkEqual("cap second attempt applies nothing", second.applied, 0)
     checkEqual("cap second attempt counts no final failure", second.failed, 0)
     check("cap after two failures is not finished", !second.finished)
 
-    let third = try EntityRescore.advance(database: db, prepare: neverApplies)
+    let third = try EntityRescore.advance(database: db, keys: EntityRescore.v2Keys, prepare: neverApplies)
     checkEqual("cap third attempt applies nothing", third.applied, 0)
     checkEqual("cap records the final failure", third.failed, 1)
     check("cap stops after the attempt cap", third.finished)
-    checkEqual("cap clears the retry list", try db.metaValue(EntityRescore.retryKey), "{}")
-    checkEqual("cap records the done marker", try db.metaValue(EntityRescore.doneKey), "1")
+    checkEqual("cap clears the retry list", try db.metaValue(EntityRescore.v2Keys.retry), "{}")
+    checkEqual("cap records the done marker", try db.metaValue(EntityRescore.v2Keys.done), "1")
     let stuckRow = try db.reviewRow(assetID: stuck)
     check("cap leaves the asset unscored", stuckRow?.score == nil)
     check(
@@ -1453,7 +2055,7 @@ do {
         rescoreSnapshot(capURL, assetID: stuck)?.entityKinds.isEmpty == true
     )
 
-    let fourth = try EntityRescore.advance(database: db, prepare: neverApplies)
+    let fourth = try EntityRescore.advance(database: db, keys: EntityRescore.v2Keys, prepare: neverApplies)
     checkEqual("cap pass stays idempotent", fourth.applied, 0)
     check("cap pass stays finished", fourth.finished)
 } catch {
@@ -1493,13 +2095,13 @@ do {
         )
     }
 
-    let forwardBatch = try EntityRescore.advance(database: db, prepare: forceConstraint)
+    let forwardBatch = try EntityRescore.advance(database: db, keys: EntityRescore.v2Keys, prepare: forceConstraint)
     checkEqual("batch forward considers every asset", forwardBatch.selected, 5)
     checkEqual("batch forward applies nothing", forwardBatch.applied, 0)
     check("batch forward is not finished", !forwardBatch.finished)
 
     func queuedRetries() throws -> Int {
-        guard let raw = try db.metaValue(EntityRescore.retryKey),
+        guard let raw = try db.metaValue(EntityRescore.v2Keys.retry),
               let data = raw.data(using: .utf8),
               let decoded = try? JSONDecoder().decode([String: Int].self, from: data) else {
             return -1
@@ -1508,7 +2110,7 @@ do {
     }
 
     let firstSweep = try EntityRescore.advance(
-        database: db, limit: 2, prepare: EntityRescore.rescore
+        database: db, limit: 2, keys: EntityRescore.v2Keys, prepare: EntityRescore.rescore
     )
     checkEqual("batch first sweep attempts the limit", firstSweep.retries, 2)
     checkEqual("batch first sweep applies the limit", firstSweep.applied, 2)
@@ -1516,7 +2118,7 @@ do {
     check("batch first sweep is not finished", !firstSweep.finished)
 
     let secondSweep = try EntityRescore.advance(
-        database: db, limit: 2, prepare: EntityRescore.rescore
+        database: db, limit: 2, keys: EntityRescore.v2Keys, prepare: EntityRescore.rescore
     )
     checkEqual("batch second sweep attempts the limit", secondSweep.retries, 2)
     checkEqual("batch second sweep applies the limit", secondSweep.applied, 2)
@@ -1524,7 +2126,7 @@ do {
     check("batch second sweep is not finished", !secondSweep.finished)
 
     let thirdSweep = try EntityRescore.advance(
-        database: db, limit: 2, prepare: EntityRescore.rescore
+        database: db, limit: 2, keys: EntityRescore.v2Keys, prepare: EntityRescore.rescore
     )
     checkEqual("batch third sweep attempts the remainder", thirdSweep.retries, 1)
     checkEqual("batch third sweep applies the remainder", thirdSweep.applied, 1)
@@ -1532,7 +2134,7 @@ do {
     check("batch third sweep finishes the pass", thirdSweep.finished)
     checkEqual(
         "batch records the done marker after the last sweep",
-        try db.metaValue(EntityRescore.doneKey),
+        try db.metaValue(EntityRescore.v2Keys.done),
         "1"
     )
     checkEqual(
@@ -1547,6 +2149,122 @@ do {
     checkEqual("batch sweep scores every asset", scoredEveryAsset, 5)
 } catch {
     check("rescore batch scratch database", false)
+}
+
+// MARK: v3 key isolation (versioned re-derivation)
+// A completed v2 pass must not hide the stale rows v3 exists to rewrite, and v3
+// must never reset, rewrite, or delete the v2 record. Scratch database,
+// synthetic lines, counts and booleans only.
+
+do {
+    checkEqual("v2 done key pinned", EntityRescore.v2Keys.done, "entities_rescored_v2")
+    checkEqual(
+        "v2 cursor key pinned",
+        EntityRescore.v2Keys.cursor,
+        "entities_rescored_v2_cursor"
+    )
+    checkEqual("v2 retry key pinned", EntityRescore.v2Keys.retry, "entities_rescored_v2_retry")
+    checkEqual("v3 done key pinned", EntityRescore.v3Keys.done, "entities_rescored_v3")
+    checkEqual(
+        "v3 cursor key pinned",
+        EntityRescore.v3Keys.cursor,
+        "entities_rescored_v3_cursor"
+    )
+    checkEqual("v3 retry key pinned", EntityRescore.v3Keys.retry, "entities_rescored_v3_retry")
+    checkEqual("active generation is v3", EntityRescore.activeKeys, EntityRescore.v3Keys)
+
+    let versionURL = tempDirectory.appendingPathComponent("rescore-version.sqlite")
+    let db = try VaultDatabase(url: versionURL)
+    let versionA = "synthetic-version-a"
+    let versionB = "synthetic-version-b"
+    try register(db, id: versionA, created: createdA)
+    try register(db, id: versionB, created: createdB)
+    for id in [versionA, versionB] {
+        let lines = try db.saveOCR(
+            assetID: id,
+            lines: [
+                ("Due 2026-12-13", 0.9, 0.05, 0.04, 0.90, 0.05),
+                ("Status 9:41", 0.9, 0.05, 0.10, 0.40, 0.05),
+            ],
+            engine: "synthetic",
+            languages: "synthetic"
+        )
+        // What the v2 pass stored for these lines: two detector spans, one of
+        // them a clock that v3 generation cannot produce.
+        try db.markIndexed(
+            id,
+            entities: [
+                ExtractedEntity(kind: .date, value: "Due 2026-12-13", lineID: lines[0].lineID),
+                ExtractedEntity(kind: .date, value: "9:41", lineID: lines[1].lineID),
+            ],
+            sourceGuess: nil,
+            sourceConfidence: nil,
+            usefulnessScore: nil,
+            usefulnessReason: nil
+        )
+    }
+    checkEqual(
+        "version fixture seeds two stale date rows",
+        rescoreSnapshot(versionURL, assetID: versionA)?.entityKinds["date"],
+        2
+    )
+
+    // A completed v2 pass: done marker, cursor at the last id, drained retry list.
+    try db.setMetaValue(EntityRescore.v2Keys.done, "1")
+    try db.setMetaValue(EntityRescore.v2Keys.cursor, versionB)
+    try db.setMetaValue(EntityRescore.v2Keys.retry, "{}")
+
+    checkEqual(
+        "v2 done marker does not short-circuit v3",
+        try db.entityRescoreCandidates(limit: 10),
+        [versionA, versionB]
+    )
+    checkEqual(
+        "v3 selection ignores the v2 marker",
+        try db.entityRescoreCandidates(keys: EntityRescore.v3Keys, limit: 10),
+        [versionA, versionB]
+    )
+
+    let v3Forward = try EntityRescore.runBatch(database: db)
+    checkEqual("v3 forward selects both assets", v3Forward.selected, 2)
+    checkEqual("v3 forward applies both assets", v3Forward.applied, 2)
+    let v3Sweep = try EntityRescore.runBatch(database: db)
+    check("v3 records its done marker", v3Sweep.finished)
+    checkEqual("v3 done marker stored", try db.metaValue(EntityRescore.v3Keys.done), "1")
+    checkEqual(
+        "v3 cursor stops at the last id",
+        try db.metaValue(EntityRescore.v3Keys.cursor),
+        versionB
+    )
+    checkEqual("v3 retry list drained", try db.metaValue(EntityRescore.v3Keys.retry), "{}")
+    checkEqual(
+        "v3 rewrites the stale rows with one date",
+        rescoreSnapshot(versionURL, assetID: versionA)?.entityKinds["date"],
+        1
+    )
+
+    // The v2 record is readable and untouched after the v3 pass.
+    checkEqual("v3 leaves the v2 done marker", try db.metaValue(EntityRescore.v2Keys.done), "1")
+    checkEqual("v3 leaves the v2 cursor", try db.metaValue(EntityRescore.v2Keys.cursor), versionB)
+    checkEqual("v3 leaves the v2 retry list", try db.metaValue(EntityRescore.v2Keys.retry), "{}")
+    checkEqual(
+        "v2 marker still short-circuits v2",
+        try db.entityRescoreCandidates(keys: EntityRescore.v2Keys, limit: 10),
+        []
+    )
+
+    // Re-running the completed v3 pass is a no-op.
+    let v3Repeat = try EntityRescore.runBatch(database: db)
+    checkEqual("v3 pass is idempotent", v3Repeat.selected, 0)
+    checkEqual("v3 pass stays at zero applied", v3Repeat.applied, 0)
+    check("v3 pass stays finished", v3Repeat.finished)
+    checkEqual(
+        "v3 rerun leaves the v3 cursor",
+        try db.metaValue(EntityRescore.v3Keys.cursor),
+        versionB
+    )
+} catch {
+    check("rescore version scratch database", false)
 }
 
 // MARK: v2 re-derivation cost (synthetic; aggregate timing only)
@@ -1596,7 +2314,7 @@ print(String(
     rescoreTimingMs
 ))
 
-print("Stage B1 + C1 + C2 + v2 harness: \(passed) checks passed, \(failures.count) failed")
+print("Stage B1 + C1 + C2 + v2/v3 harness: \(passed) checks passed, \(failures.count) failed")
 
 for failure in failures {
     print("FAIL: \(failure)")

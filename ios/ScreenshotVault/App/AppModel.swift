@@ -74,9 +74,10 @@ final class AppModel: ObservableObject {
     /// Set by the one-tap continue on the low-disk warning. Re-armed whenever
     /// free space recovers past the threshold so a new low disk warns again.
     @Published private(set) var diskWarningAcknowledged = false
-    /// Aggregate-only progress of the one-time v2 re-derivation (C-REDERIVE-5):
-    /// considered / applied / skipped / failed / retries. Counts only; never an
-    /// asset id, text, or per-asset output, and never a gate key.
+    /// Aggregate-only progress of the one-time entity/score re-derivation
+    /// (C-REDERIVE-5): considered / applied / skipped / failed / retries.
+    /// Counts only; never an asset id, text, or per-asset output, and never a
+    /// gate key.
     @Published private(set) var entityRescoreStats = EntityRescore.Stats()
 
     /// Below this much free space, PhotoKit's iCloud-original fetches fail with
@@ -102,7 +103,9 @@ final class AppModel: ObservableObject {
     private var scanTask: Task<Void, Never>?
     private var searchTask: Task<Void, Never>?
     private var searchProgressTask: Task<Void, Never>?
-    /// One-time v2 entity/score re-derivation over already-indexed assets.
+    /// One-time entity/score re-derivation over already-indexed assets. Runs
+    /// the active (v3) generation on every launch; a completed generation is a
+    /// no-op.
     private var entityRescoreTask: Task<Void, Never>?
 
     #if DEBUG
@@ -344,13 +347,14 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// Kicks the one-time v2 entity/score re-derivation (EntityRescore) after
-    /// the vault opens. Detached at utility priority; it pauses while a scan
-    /// runs and while free space is tight (C-REDERIVE-5), so indexing and
-    /// search keep the database queue. Aggregate counts are published as each
-    /// batch lands. A kill mid-pass resumes from the stored cursor and retry
-    /// list on the next launch and the pass is idempotent, so this is started
-    /// unconditionally at launch.
+    /// Kicks the one-time entity/score re-derivation (EntityRescore) after the
+    /// vault opens, on the active generation's keys (v3 today). Detached at
+    /// utility priority; it pauses while a scan runs and while free space is
+    /// tight (C-REDERIVE-5), so indexing and search keep the database queue.
+    /// Aggregate counts are published as each batch lands. A kill mid-pass
+    /// resumes from the stored cursor and retry list on the next launch and the
+    /// pass is idempotent, so this is started unconditionally at launch. The
+    /// completed v2 keys are left in `meta` untouched.
     private func startEntityRescore() {
         guard let database else { return }
         let scanActivity = self.scanActivity
@@ -599,6 +603,18 @@ final class AppModel: ObservableObject {
     func cards(assetID: String) -> [CaptureCard] {
         guard let database else { return [] }
         return (try? database.cards(assetID: assetID)) ?? []
+    }
+
+    /// Every saved card, newest first, for the Cards screen (X1). A high bound
+    /// keeps this one query; cards are small and the screen scrolls the result.
+    /// Queried off the main actor so opening Cards never blocks the UI.
+    nonisolated static let recentCardsLimit = 5_000
+
+    func recentCards() async -> [CaptureCard]? {
+        guard let database else { return nil }
+        return await Task.detached(priority: .userInitiated) {
+            try? database.recentCards(limit: AppModel.recentCardsLimit)
+        }.value
     }
 
     func card(id: String) -> CaptureCard? {
