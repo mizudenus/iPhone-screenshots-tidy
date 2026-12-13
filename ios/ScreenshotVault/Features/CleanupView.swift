@@ -325,116 +325,21 @@ struct CleanupView: View {
         .scrollIndicators(.hidden)
     }
 
+    /// The R1 tile is shared chrome (`CleanupChrome.swift`) so Review's tag
+    /// chips render the same square, badges, and 44 pt checkmark overlay.
     private func gridTile(_ candidate: CleanupCandidate) -> some View {
-        let selected = selection.contains(candidate.assetID)
-        let isNoContent = !candidate.hasContent
-        return ZStack(alignment: .topTrailing) {
-            Button {
-                tapTile(candidate)
-            } label: {
-                Color.clear
-                    .aspectRatio(1, contentMode: .fit)
-                    .overlay {
-                        GeometryReader { proxy in
-                            thumbnail(candidate.assetID, size: proxy.size)
-                                .frame(width: proxy.size.width, height: proxy.size.height)
-                        }
-                    }
-                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .overlay(alignment: .bottomLeading) {
-                        tileBadges(candidate, isNoContent: isNoContent)
-                            .padding(6)
-                            .allowsHitTesting(false)
-                    }
-            }
-            .buttonStyle(.plain)
-            .disabled(isNoContent)
-            .accessibilityIdentifier(
-                isNoContent ? "cleanup.grid.tile.nocontent" : "cleanup.grid.tile"
-            )
-            .accessibilityLabel(tileLabel(candidate, isNoContent: isNoContent))
-            .accessibilityValue(
-                selectMode && !isNoContent
-                    ? (selected ? "Selected" : "Not selected")
-                    : ""
-            )
-            .accessibilityHint(
-                isNoContent
-                    ? ""
-                    : (selectMode
-                        ? "Double-tap to select or deselect."
-                        : "Double-tap to review.")
-            )
-
-            if selectMode && !isNoContent {
-                Button {
-                    toggleTile(candidate)
-                } label: {
-                    Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                        .font(.title2)
-                        .symbolRenderingMode(.palette)
-                        .foregroundStyle(
-                            Color.white,
-                            selected ? Color.accentColor : Color.black.opacity(0.4)
-                        )
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .padding(2)
-                .accessibilityIdentifier("cleanup.grid.tile.select")
-                .accessibilityLabel(selected ? "Deselect screenshot" : "Select screenshot")
-                .accessibilityValue(selected ? "Selected" : "Not selected")
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func tileBadges(
-        _ candidate: CleanupCandidate, isNoContent: Bool
-    ) -> some View {
-        HStack(spacing: 4) {
-            if isNoContent {
-                badge(CleanupCopy.noContentBadge)
-            } else {
-                if candidate.hasCardContent {
-                    badge(CleanupCopy.cardBadge)
-                }
-                if candidate.isKept {
-                    badge(CleanupCopy.keptBadge)
-                }
-            }
-        }
-    }
-
-    private func badge(_ text: String) -> some View {
-        Text(text)
-            .font(.caption2.weight(.semibold))
-            .lineLimit(1)
-            .padding(.horizontal, 5)
-            .padding(.vertical, 2)
-            .background(.thinMaterial, in: Capsule())
-    }
-
-    private func tileLabel(
-        _ candidate: CleanupCandidate, isNoContent: Bool
-    ) -> String {
-        if isNoContent {
-            return "\(dateText(candidate.createdAt)). No text to review. Not available."
-        }
-        var parts = ["\(dateText(candidate.createdAt)).", candidate.decisionLabel + "."]
-        if candidate.hasCardContent {
-            parts.append(CleanupCopy.cardBadge + ".")
-        }
-        if candidate.isKept {
-            parts.append(CleanupCopy.keptBadge + ".")
-        }
-        parts.append(selectMode ? "Reviewable." : "Reviewable. Double-tap to review.")
-        return parts.joined(separator: " ")
+        CleanupGridTile(
+            candidate: candidate,
+            selectMode: selectMode,
+            selected: selection.contains(candidate.assetID),
+            usesPreviewThumbnail: usesPreviewFixtures,
+            onTap: { tapTile(candidate) },
+            onToggle: { toggleTile(candidate) }
+        )
     }
 
     private func dateText(_ date: Date?) -> String {
-        date?.formatted(.dateTime.day().month(.abbreviated).year()) ?? "No date"
+        CleanupChrome.dateText(date)
     }
 
     @ViewBuilder
@@ -457,66 +362,19 @@ struct CleanupView: View {
 
     // MARK: - Bottom action bar
 
+    /// Shared three-slot chrome (Keep / Select All / Cleanup action). The
+    /// actions, enablement, and hints are still Cleanup's own.
     private var bottomBar: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(CleanupCopy.selectionCount(selection.count))
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .accessibilityIdentifier("cleanup.selectionCount")
-
-            if dynamicTypeSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: 8) {
-                    keepButton
-                    middleButton
-                    reviewButton
-                }
-            } else {
-                HStack(spacing: 12) {
-                    keepButton
-                    Spacer(minLength: 4)
-                    middleButton
-                    Spacer(minLength: 4)
-                    reviewButton
-                }
-            }
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 8)
-        .background(.bar)
-        .accessibilityIdentifier("cleanup.bottombar")
-    }
-
-    private var keepButton: some View {
-        Button(CleanupCopy.keep) {
-            backOut()
-        }
-        .frame(minHeight: 44)
-        .accessibilityIdentifier("cleanup.bottombar.keep")
-        .accessibilityHint("Clears the selection. Nothing is deleted.")
-    }
-
-    private var middleButton: some View {
-        Button(middleButtonTitle) {
-            middleAction()
-        }
-        .frame(minHeight: 44)
-        .disabled(!canUseMiddleButton)
-        .accessibilityIdentifier("cleanup.bottombar.selectAll")
-        .accessibilityHint(middleButtonHint)
-    }
-
-    private var reviewButton: some View {
-        Button {
-            Task { await openReview() }
-        } label: {
-            Text(CleanupCopy.reviewButton(selection.count))
-                .font(.headline)
-                .frame(minHeight: 44)
-                .padding(.horizontal, 6)
-        }
-        .buttonStyle(.borderedProminent)
-        .disabled(selection.isEmpty || preparingReview)
-        .accessibilityIdentifier("cleanup.bottombar.review")
+        CleanupActionBar(
+            selectionCount: selection.count,
+            middleTitle: middleButtonTitle,
+            middleEnabled: canUseMiddleButton,
+            middleHint: middleButtonHint,
+            reviewEnabled: !selection.isEmpty && !preparingReview,
+            onKeep: { backOut() },
+            onMiddle: { middleAction() },
+            onReview: { Task { await openReview() } }
+        )
     }
 
     private var middleButtonTitle: String {

@@ -205,6 +205,12 @@ enum ReviewCopy {
         "\(title) \(count)"
     }
 
+    /// Chip VoiceOver label (spec §3.3): "{label}, filter, {N} screenshots"
+    /// plus ", selected" on the active chip. Pure so QA can pin the wording.
+    static func chipVoiceOver(_ title: String, count: Int, selected: Bool) -> String {
+        "\(title), filter, \(count) screenshots" + (selected ? ", selected" : "")
+    }
+
     /// The select-mode Cleanup action, e.g. "Review 3…" (N = 0 stays visible
     /// and disabled). Never labeled "Delete".
     static func cleanupAction(_ count: Int) -> String {
