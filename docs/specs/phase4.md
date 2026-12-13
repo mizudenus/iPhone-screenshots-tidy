@@ -1,19 +1,20 @@
 # Phase 4 scoping — reviewed deletion of screenshot originals
 
 Owner: Nova · Status: shipped Phase 4 flow (C-DEL-1…7 at `f844cce`, merged `1c90ee3`);
-revision R1 proposed 2026-12-14 — **C-DEL-1 amendment request pending Sentinel** · Date:
-2026-12-13, revised 2026-12-14
+revision R1 **ruled** 2026-12-14 — C-DEL-1 amended; A-1…A-5 approved subject to R1-1…R1-9 ·
+Date: 2026-12-13, revised 2026-12-14
 Scope: cleanup of screenshot originals only. This is a **spec**. The canonical C-DEL-1…7
-text is recorded verbatim in §6 and stays in force until Sentinel rules on the change
-requested in §6.8. Sentinel's scope review is APPROVED WITH CONDITIONS (scope only):
-`reports/governance/phase4-scope-review-2026-12-13.md`.
+text is recorded in §6; C-DEL-1 is amended verbatim by Sentinel's R1 ruling at `18c8af7`, and
+C-DEL-2…7 are unchanged. Sentinel's scope reviews: APPROVED WITH CONDITIONS
+(`reports/governance/phase4-scope-review-2026-12-13.md` and
+`reports/governance/phase4-r1-scope-review-2026-12-14.md`).
 
 Revision R1 (2026-12-14, product-owner feedback on the shipped flow): C0 stops being a
 two-section list of pre-labeled candidates and becomes a Photos-style grid where **any**
 indexed screenshot with reviewable content can be selected, with **Select All** and a clear
 two-way choice between **Review N…** and **Keep**. Text review per item (C-DEL-2), the single
 destructive alert (C-DEL-4), Recently Deleted only, the 50-cap, the marker, and the
-aggregate-only evidence rule are unchanged. Sections marked **[R1]** are the proposal;
+aggregate-only evidence rule are unchanged. Sections marked **[R1]** are ruled;
 everything else describes the approved behavior.
 
 ## 1. Purpose and evidence base
@@ -138,18 +139,14 @@ deleted, no alert, no vault write). "Restore" is not an in-app action before con
 before confirmation it means Keep, deselect, or leaving the screen. After confirmation the only
 recovery is Photos → Recently Deleted (§3.6).
 
-### 3.2 Candidate classes and exclusions — [R1] reviewed, pending Sentinel
+### 3.2 Candidate classes and exclusions — [R1] ruled
 
-**R1 rule (proposed; the shipped rule and the canonical C-DEL-1 text remain authoritative
-until Sentinel rules — see §6.8).** A screenshot is a **candidate** when it is indexed **and
-has reviewable content**, meaning at least one OCR line **or** a non-empty saved card. Its
-user decision (`keep`, `review`, `discard`, or none) and its usefulness score are **not**
-eligibility gates; they are badges and filters inside C0.
+**R1 rule (ruled by Sentinel 2026-12-14, `reports/governance/phase4-r1-scope-review-2026-12-14.md`).** A screenshot is a **candidate** when it is indexed **and has reviewable content**: at least one OCR line containing non-whitespace text, or a saved card with a non-whitespace title/body or at least one non-empty field. Its user decision (`keep`, `review`, `discard`, or none) and its usefulness score are **not** eligibility gates; they are badges and filters inside C0. The canonical C-DEL-1 in §6 now carries this rule.
 
 | Class | Eligibility [R1] | How it reads in C0 |
 |---|---|---|
-| **Any reviewable screenshot** | Indexed and (OCR lines ≥ 1 or a non-empty saved card exists) | Selectable tile; filter chips and badges show the decision and card state |
-| **No text to review** | Indexed and 0 OCR lines and no non-empty saved card | **Excluded from selection.** Visible only under the **No text to review** filter, as an unselectable tile |
+| **Any reviewable screenshot** | Indexed and (≥ 1 OCR line with non-whitespace text, or a card with non-whitespace title/body or a non-empty field) | Selectable tile; filter chips and badges show the decision and card state |
+| **No text to review** | Indexed and no non-whitespace OCR line and no non-empty saved card | **Excluded from selection.** Visible only under the **No text to review** filter, as an unselectable tile |
 
 Rules:
 
@@ -157,12 +154,25 @@ Rules:
   the user has read that item's own text and saved card and switched **I reviewed this**.
   Broadening eligibility does not relax it; it only stops the label from hiding a screenshot
   the user can already see in Photos.
-- **Keep-marked screenshots are selectable individually but never in bulk.** Tapping a
-  **Kept** tile by hand can select it. **Select All** and any future bulk fill skip it. This is
-  how Atlas's "Keep wins" ruling survives as a bulk-action rail (§8 ruling 4, §6.8 A-3).
-- **No-content screenshots cannot be selected or deleted.** A filename-only or
-  thumbnail-only basis is still prohibited (C-DEL-1, C-DEL-2). They are never a candidate,
-  not even by Select All, and T1 still blocks a legacy row that reaches it (§3.4).
+- **One content rule, non-whitespace only.** The SQL candidate/content count and the Swift
+  eligibility/content read express the same rule (C4-6). Use the C4-9 tolerant readable-card
+  path: a damaged card never aborts the candidate read or its count, never by itself creates
+  eligibility, and never hides OCR content. An OCR-plus-damaged-card asset stays eligible
+  through its OCR; an asset whose only card is damaged is zero-content. The strict card screen
+  may still surface damage.
+- **Keep-marked screenshots are selectable individually but never in bulk.** A Kept tile is
+  selectable **only** by an explicit tile tap: never preselected, never by Select All or any
+  bulk fill, never by entering select mode or applying a filter, and never restored from prior
+  state. It counts toward the 50 cap and toward the T2 count. T1 shows the exact line **You
+  marked this Keep. Deleting it removes it anyway.** before and independent of the
+  acknowledgement, and **I reviewed this** starts off. If any Kept-rail condition cannot be
+  implemented and proven, the fallback is strict exclusion — Kept stays entirely unselectable
+  (§6.8 A-3, R1-3).
+- **No-content screenshots cannot be selected or deleted.** They have no non-whitespace OCR
+  line and no non-empty saved card, are unselectable in every state and by every route
+  (including Select All), are surfaced with an aggregate count and the **No text to review**
+  filter, and are blocked in T1 if a legacy row reaches it (§3.4). A filename-only or
+  thumbnail-only basis is still prohibited (C-DEL-1, C-DEL-2).
 - **Unscored assets are ordinary candidates.** Scoring is a retrieval ranking aid, not a
   deletion gate; a card-linked asset no longer waits for a score because its card supplies the
   review content (§6.8 A-2).
@@ -170,11 +180,10 @@ Rules:
   decision it has. Badges, not sections, carry the reason.
 - **Assets that vanish after the grid loads** are not silently dropped; they are classified at
   execution time (§4).
-- **Cap: 50, unchanged** (Atlas ruling, §8 ruling 2). It is enforced at selection and again
+- **Cap: 50, ruled and unchanged** (Atlas ruling 16). It is enforced at selection and again
   before execution, is visible in the bar, and is never a hidden limit. If the grid holds more
-  than 50 selectable screenshots, **Select All** fills the cap and says so (§3.3). A different
-  cap is not adopted here; §8 ruling 16 records the proposal and leaves the decision with
-  Atlas.
+  than 50 selectable screenshots, **Select All** fills the cap and says so (§3.3). Existing
+  Kept selections consume cap room; Select All fills only the remaining room.
 - **Ordering: newest first**, by screenshot creation date descending, tie-broken by the stable
   local identifier. This is the shipped query order (`created_at DESC, id`) and matches Photos.
   Usefulness, decision, and card state never reorder the grid; they only filter it.
@@ -225,19 +234,36 @@ Select mode (entered by **Select** or by tapping a tile):
 
 **Select All semantics (exact):**
 
-1. Select All fills the selection with reviewable, **non-Kept** tiles in current display order
-   (newest first, filtered view applied) until the total reaches **50**.
-2. If the filtered view has **more than 50** reviewable non-Kept tiles, the first 50 newest are
+1. Select All fills the selection with eligible, **non-Kept** tiles in the active filter's
+   display order (newest first) until the total reaches **50**. Existing Kept selections count
+   toward the 50; Select All fills only the remaining room and never exceeds 50.
+2. If the filtered view has **more than 50** eligible non-Kept tiles, the first 50 newest are
    selected, the rest stay unselected, and the notice **You can review up to 50 screenshots at
-   a time.** is shown once. The button stays **Select All**.
-3. If the filtered view has **50 or fewer** reviewable non-Kept tiles, all of them are selected
-   and the button becomes **Deselect All**, which clears the whole selection.
+   a time.** is shown once per attempt. The button stays **Select All**.
+3. If every eligible non-Kept tile in the filtered view is checked and the selection is
+   complete, the button becomes **Deselect All**, which clears the whole selection (including
+   any Kept selection — it is non-destructive). Otherwise it stays **Select All**.
 4. If Kept tiles were skipped, the notice **Kept screenshots aren't selected in bulk. Tap one
    to review it.** is shown once, in addition to the cap notice when both apply.
-5. Select All is **disabled** under the **No text to review** filter and when the filtered view
-   holds no reviewable non-Kept tile.
-6. Select All checks tiles only. It never opens T1, never opens T2, never calls PhotoKit, and
-   never writes the marker.
+5. Select All is **disabled** under the **No text to review** filter, when the active filter
+   holds no eligible non-Kept tile, while loading/scanning, in the failed/blocked states, and
+   while an interrupted marker is present. It is driven by an exact filter-specific eligible
+   count and ordered set; if that count/order is stale, unavailable, or the page read failed,
+   Select All is disabled and the failure state is shown — never a partial or guessed set
+   called complete.
+6. Select All is **in-memory selection only**: it performs **0 PhotoKit calls, 0 vault writes,
+   0 marker writes**, opens no T1/T2, shows no destructive alert, triggers no new PhotoKit
+   request, permission prompt, or thumbnail export, and persists or logs no identifiers or
+   content. Existing visible-tile thumbnail loading may continue.
+7. **No silent growth.** Loading a later page after Select All does not add selections
+   silently. If tiles become ineligible, disappear, or change content, uncheck them, clear
+   their acknowledgements, and show the shipped list-changed notice.
+8. **Selected items must be reviewable.** Every selected item must load for T1 before
+   **Review N…** is enabled. If one cannot load, remove it from the selection or fail visibly;
+   never carry an unreadable item into T2.
+9. The fill algorithm is a pure, unit-testable function over ordered tile descriptors (content,
+   decision, display order). The accessibility tree should expose each tile's selected state
+   and the selected count so D9's assertions are not purely visual (R1-4, R1-5).
 
 **Filters** (view only; the count caption and Select All follow the active filter):
 
@@ -246,7 +272,12 @@ Select mode (entered by **Select** or by tapping a tile):
 | **All** (default) | Every reviewable screenshot, plus Kept ones | All selectable |
 | **Not useful** | Reviewable screenshots whose decision is `discard` | Selectable |
 | **In a card** | Reviewable screenshots with at least one non-empty saved card | Selectable |
-| **No text to review** | Indexed screenshots with no OCR line and no non-empty card | **Never selectable** |
+| **No text to review** | Indexed screenshots with no non-whitespace OCR line and no non-empty card | **Never selectable** |
+
+**Filter change while in select mode.** Changing chips clears the whole selection and every
+in-memory acknowledgement, and shows the shipped list-changed notice. This is the ruled
+preferred branch (R1-6): no off-filter selected item is carried into T1/T2 and none is hidden
+from review.
 
 Under **No text to review**, the grid replaces the normal tile overlay with the badge **No
 text to review** and the caption **These have no text, so they can't be deleted here.** No
@@ -292,8 +323,9 @@ T1 contents, per item:
 
 1. Date and band/decision label. **[R1]** The label is a badge: **Not useful**, **Kept**, or
    **Not labeled**; a **Card** badge when a non-empty saved card exists. When the badge is
-   **Kept**, one extra status line appears: **You marked this Keep. Deleting it removes it
-   anyway.** It is informative only; the **I reviewed this** toggle is still required.
+   **Kept**, one extra status line appears for every Kept item in the batch, before and
+   independent of the acknowledgement: **You marked this Keep. Deleting it removes it
+   anyway.** It is informative only; **I reviewed this** starts off and is still required.
 2. Thumbnail when PhotoKit can supply it; otherwise a neutral placeholder with **Preview
    unavailable** — the text review still proceeds. The thumbnail is never the only evidence.
 3. **Recognized text** — the full OCR lines in reading order, scrollable. No confidence
@@ -622,29 +654,31 @@ network API, no analytics, and no third-party SDK**. No image bytes are copied, 
 exported; the review thumbnail is the existing on-demand PhotoKit fetch, not a stored copy. The
 only new PhotoKit mutation is the confirmed delete.
 
-**Canonical text — Sentinel, `reports/governance/phase4-scope-review-2026-12-13.md`.** These
-seven conditions replace the earlier title-only placeholders and may not be weakened by
-implementation. The §3.2/§3.3 [R1] revision is a **request to amend C-DEL-1's candidate
-classes and its "no Select All" clause**; it is recorded in §6.8 and is **not in force**.
-Until Sentinel rules, the canonical text below is authoritative and the shipped two-class
-flow is the only approved behavior.
+**Canonical text — Sentinel, `reports/governance/phase4-scope-review-2026-12-13.md`, with C-DEL-1 amended by `reports/governance/phase4-r1-scope-review-2026-12-14.md`.** These seven conditions replace the earlier title-only placeholders and may not be weakened by implementation. The §3.2/§3.3 [R1] revision is **ruled** (2026-12-14): A-1…A-5 are approved subject to R1-1…R1-9, and A-3 is approved in the individually selectable with Kept bulk rail form. The amended C-DEL-1 below is the canonical paragraph; the ruling report is canonical for R1-1…R1-9.
 
 ### C-DEL-1 — Confirmed selection only
 
-Deletion is user-initiated and batch-confirmed only. Eligible assets are only:
-
-- **(A)** indexed `discard` assets with at least one OCR line or a non-empty saved card; or
-- **(B)** indexed assets with a non-empty saved card and decision null/discard. A card-linked
-  asset without a score is held until scoring; the §3.2 table must be amended to match this
-  ruling.
-
-Keep/Review, empty-card, no-text/no-card, unscored-only, and no-content assets are excluded;
-Keep wins over card linkage. Cap 50 at selection and execution; no Select All, no hidden per-day
-limit, and no per-asset delete from Library, Search, or detail. One destructive batch at a time;
-C0 is not dismissible while a batch exists; no automatic, scheduled, background, timer, launch,
-scan, capture, or score-driven deletion. One explicit destructive confirmation; exactly one
-`PHPhotoLibrary.performChanges` with `deleteAssets` per confirmed batch. A user-initiated Try
-Again for stayed items is a new confirmed batch; it is never automatic.
+Deletion is user-initiated and batch-confirmed only. Eligible assets are indexed screenshots
+with reviewable content: at least one OCR line containing non-whitespace text, or a saved card
+with a non-whitespace title or body or at least one non-empty field, using the tolerant
+readable-card path so a damaged card never aborts the candidate read and never by itself
+creates eligibility. Decision (`keep`, `review`, `discard`, or none) and usefulness score are
+never eligibility gates; they are filters and badges only. Zero-content assets — no OCR line
+with non-whitespace text and no non-empty saved card — are never eligible or selectable, are
+surfaced with an aggregate count and a **No text to review** filter, and are blocked in T1 if a
+legacy row reaches it. A Kept asset is selectable only by an explicit tile tap; Select All and
+every bulk fill skip it; T1 shows the Kept status line and still requires the per-item **I
+reviewed this** acknowledgement. Cap 50 at selection and execution. **Select All** is permitted
+only as the bounded UI action in §3.3: it selects at most the 50 newest eligible non-Kept tiles
+in the active filter's display order, shows the cap notice once, is disabled under the **No
+text to review** filter and when no eligible non-Kept tile exists, never opens T1/T2, never
+calls PhotoKit, never writes the marker, and never persists identifiers. The next manual check
+past 50 is refused. No hidden per-day limit and no per-asset delete from Library, Search, or
+detail. One destructive batch at a time; C0 is not dismissible while a batch exists; no
+automatic, scheduled, background, timer, launch, scan, capture, or score-driven deletion. One
+explicit destructive confirmation; exactly one `PHPhotoLibrary.performChanges` with
+`deleteAssets` per confirmed batch. A user-initiated Try Again for stayed items is a new
+confirmed batch; it is never automatic.
 
 ### C-DEL-2 — Text review before delete
 
@@ -719,11 +753,9 @@ transaction per asset or a bounded batch; on failure keep the C-DEL-6 marker and
 update only. A dangling `card.asset_id` is expected after deletion; it is never displayed, logged,
 or surfaced as an error.
 
-### 6.8 Amendment request — C-DEL-1 candidate classes and Select All (PENDING Sentinel)
+### 6.8 Amendment — C-DEL-1 candidate classes and Select All (RULED)
 
-Status: **requested 2026-12-14, not ruled.** The canonical C-DEL-1 text above is unedited and
-remains the binding rule. This section states exactly what R1 asks to change, why, and what it
-does not touch, so Sentinel can rule on a closed list.
+Status: **ruled by Sentinel 2026-12-14** (`reports/governance/phase4-r1-scope-review-2026-12-14.md`, `18c8af7`): A-1…A-5 are approved subject to R1-1…R1-9; A-3 is approved in the individually selectable with Kept bulk rail form, with strict exclusion as the fallback if any Kept-rail condition cannot be implemented and proven. C-DEL-1 above now carries the ruled paragraph. This section records the closed list and conditions; the ruling report is canonical for R1-1…R1-9.
 
 Why: product-owner feedback on the shipped flow says Cleanup should behave like Photos' delete —
 any screenshot can be chosen — not only screenshots the user already labeled or captured. The
@@ -732,39 +764,51 @@ single destructive confirm (C-DEL-4). The label gate hid screenshots the user ca
 delete in Photos, which made Cleanup feel narrower than the OS and left no way to remove an
 ordinary screenshot through this app.
 
-Requested changes, all inside C-DEL-1:
+Ruled changes, all inside C-DEL-1:
 
-- **A-1 (candidate classes).** Replace classes (A) and (B) with one rule: **indexed and
-  reviewable** (≥ 1 OCR line or a non-empty saved card). Decision label and score are not
-  gates. Zero-content screenshots stay excluded and unselectable; they are surfaced with a
-  count and a **No text to review** filter so they are never silently missing.
-- **A-2 (unscored and card-linked-unscored).** The unscored-only exclusion and the
-  "held until scoring" hold are retired: scoring is a retrieval ranking aid, and a saved card
-  already supplies the review content. No scored asset gains eligibility it lacked; unscored
-  assets stop being artificially ineligible.
-- **A-3 (Keep).** Keep-marked screenshots become individually selectable but are **never**
-  selected by Select All or any bulk fill, and T1 shows the **Kept** status line. This keeps
-  Atlas's "Keep wins over card linkage" ruling as a bulk-action rail rather than a label gate.
-  If Sentinel prefers, the stricter alternative — Kept stays entirely excluded — is a one-line
-  change and does not affect any other clause; Nova's recommendation is A-3 as written,
-  because the user's ask is Photos parity and the per-item review is unchanged.
-- **A-4 (Select All).** Replace "no Select All" with the bounded **Select All** of §3.3: it
-  checks at most 50 tiles, fills in display order, skips Kept tiles, is disabled under the
-  no-content filter, shows the existing cap notice, and never opens T1, T2, PhotoKit, or the
-  marker. The 50-cap itself is unchanged (Atlas ruling) and still enforced at selection and
-  before execution.
-- **A-5 (ordering).** No canonical clause changes; newest-first with a stable tie-break is the
-  shipped order and stays.
+- **A-1 (candidate classes).** Ruled: one rule — **indexed and reviewable** (at least one
+  non-whitespace OCR line, or a saved card with a non-whitespace title/body or at least one
+  non-empty field), using the C4-9 tolerant readable-card path. A damaged card never aborts the
+  read or its count, never by itself creates eligibility, and an OCR-plus-damaged-card asset
+  stays eligible through OCR; a damaged-card-only asset is zero-content. SQL and Swift apply the
+  same rule. Decision label and score are not gates. Zero-content screenshots stay excluded and
+  unselectable; they are surfaced with a count and a **No text to review** filter so they are
+  never silently missing.
+- **A-2 (unscored and card-linked-unscored).** Ruled: the unscored-only exclusion and the
+  "held until scoring" hold are retired. Scoring is a retrieval ranking aid, and a saved card
+  already supplies the review content. No score-based eligibility, auto-selection, bulk fill,
+  ordering, or destructive action; a missing or stale score never blocks a reviewable
+  screenshot and never enables a non-reviewable one.
+- **A-3 (Keep).** Ruled in the individually selectable with Kept bulk rail form. A Kept tile is
+  selectable only by an explicit tile tap; it is never preselected, bulk-selected, selected by
+  entering select mode or applying a filter, or restored from prior state. It counts toward the
+  50 cap and T2 count. T1 shows **You marked this Keep. Deleting it removes it anyway.** before
+  and independent of the acknowledgement; the acknowledgement starts off. A decision change to
+  or from `keep` unchecks the item, clears its acknowledgement, shows the list-changed notice,
+  and rebuilds the batch. No bulk action sweeps a Kept item; **Deselect All** may clear one.
+  If any condition cannot be implemented and proven, Kept stays entirely excluded — strict
+  exclusion is the approved fallback.
+- **A-4 (Select All).** Ruled: the bounded **Select All** of §3.3 — in-memory only, 0 PhotoKit/
+  vault/marker actions, no T1/T2/alert, no new fetch trigger, no identifier persistence or
+  logging; exact filter-specific count and order; at most 50 total including existing Kept
+  selections; newest-first fill; Kept skipped; disabled under the no-content filter, empty,
+  loading, failed, blocked, and interrupted-marker states; the 51st manual check refused; no
+  silent growth on later pages; every selected item loadable for T1; pure unit-testable fill;
+  accessibility state exposed if possible. The 50-cap itself is unchanged (Atlas ruling 16) and
+  still enforced at selection and before execution.
+- **A-5 (ordering).** Ruled: newest-first by creation date descending with a stable local-
+  identifier tie-break, under every filter; the key is internal and never displayed, logged,
+  evidenced, or used as a filename. No canonical clause changes.
 
-Explicitly unchanged by this request: text review per item (C-DEL-2), the one alert and its
+Explicitly unchanged by this amendment: text review per item (C-DEL-2), the one alert and its
 exact copy (C-DEL-4), Recently Deleted only with no purge/undo/restore (C-DEL-4), the marker and
 reconciliation (C-DEL-6), row removal (C-DEL-7), aggregate-only evidence and the 20-key gate
 (C-DEL-3), `.authorized`-only access and no new permission/entitlement/background/network
 (C-DEL-5), one `performChanges` per batch, and no automatic/scheduled deletion.
 
-If Sentinel rejects any item, R1 degrades by that item alone: A-4 off restores manual-only
-selection; A-3 off restores the Kept exclusion; A-1 off restores the two-class gate. No other
-section depends on the outcome.
+If any Kept-rail condition cannot be implemented and proven, A-3 falls back to strict
+exclusion before ship; nothing else in R1 changes. The remaining rulings stand. Implementation
+must satisfy R1-1…R1-9 in the ruling report; conditions live there, not in this summary.
 
 Evidence rules (confirmed by Sentinel's review):
 
@@ -804,33 +848,35 @@ reported as a pass. A human-run simulator or device check is required for those.
 | **D6** | Zero selection / empty card cannot delete | 0 selected; empty-card asset; DEBUG invocation with 0 | Delete is disabled; no alert opens; no `performChanges`; empty card is excluded and cannot be forced | Simulator |
 | **D7** | Airplane-mode identity and no network | Device in airplane mode; local synthetic assets; one iCloud-only asset | No network API is called; local-asset deletion produces the same copy and result as online; an iCloud-only failure is reported and stays in Photos; no network error string or retry loop | Device-only; NOT INSPECTABLE by bot |
 | **D8** | Evidence hygiene and static audit | Gate JSON, logs, report, screenshots; repository scan | No filename, OCR text, card content, asset/PhotoKit identifier, path, or exported thumbnail file in evidence; UI screenshots use synthetic fixtures; exactly one `performChanges` call site, `deleteAssets` only; no expunge/purge, no other PhotoKit mutation, no `URLSession`/socket/analytics | Simulator + static scan |
-| **D9** | Select All and cap semantics | Synthetic vault with more than 50 selectable screenshots plus Kept and no-content tiles; repeat with 7 selectable | With more than 50 available, Select All checks exactly the 50 newest selectable non-Kept tiles, shows the cap notice once, and stops; with 7 it checks all 7 and the button becomes **Deselect All**; Kept tiles are never bulk-checked and the skipped-Kept notice appears once; Select All is disabled under **No text to review**; Select All performs 0 PhotoKit calls and 0 vault writes; the 51st manual check is refused | Simulator (checkmark and notice assertions are tap-dependent → NOT INSPECTABLE by bot unless the state is readable from the accessibility tree) |
-| **D10** | Grid paging, ordering, and first-page budget | Synthetic 14,979-row vault; scroll the grid; compare order against creation dates; measure the first page plus counts | Tiles are newest first with a stable tie-break under **All** and each filter; the first page renders at most 200 tiles; counts are correct; scrolling pages without duplicating or skipping a tile; the first page plus counts meets p95 ≤ 500 ms and p50 ≤ 250 ms on the realistic profile; a forced page-read failure shows the failure line with the loaded tiles intact and never an empty grid | Simulator benchmark + static review |
-| **D11** | Keep/back-out leaves no trace | Select 3, ack 2, tap **Keep**; repeat with **Done** and with T1 **Cancel** | Selection and acks clear (T1 **Cancel** keeps them for the session) exactly as specified; 0 `performChanges`, 0 vault writes, 0 marker writes, no alert, no Photos change; no control is labeled "Restore" | Simulator (tap-dependent → NOT INSPECTABLE by bot) |
-| **D12** | Zero-content disclosure and states | Vault with no-content screenshots; empty vault; a filter with no matches; `.limited` access; an unreconciled marker | The no-content caption shows the correct count; the no-content filter renders unselectable tiles with the badge and caption; empty, filter-empty, no-content-only, failed, blocked-scan, blocked-access, and blocked-interrupted render their distinct copy with the grid or toolbar hidden as specified; no state ever reads as "nothing to clean up" for a failed read | Simulator + static review |
+| **D9** | Select All and cap semantics | Pure selection-model fixtures for 0, 1, 49, 50, and 51 eligible items, Kept mixed in, no-content mixed in, a selection that already contains Kept items consuming cap room, each filter, a filter change while selected, and a later page load | At most 50 total; exact newest-first fill in the active filter's display order; no Kept bulk selection; no silent growth on a later page; exact notice counts; **Deselect All** only when complete; 51st manual refusal; 0 PhotoKit calls, 0 vault writes, 0 marker writes. The UI checkmark/notice half is tap-dependent → **NOT INSPECTABLE** by a bot unless the state is readable from the accessibility tree | Simulator (pure model tests) + human pass for the UI half |
+| **D10** | Grid paging, ordering, and first-page budget | Synthetic 14,979-row vault; scroll the grid; compare order against creation dates; force a page-read and a count-read failure; measure the first page plus counts | Exact filter-specific counts are correct; the first page renders at most 200 tiles; stable total order with equal creation dates; no duplicate or skipped tile across pages; a failed page or failed count read preserves loaded tiles and selection and disables Select All rather than rendering an empty grid; the first page plus counts meets p95 ≤ 500 ms and p50 ≤ 250 ms on the realistic profile | Simulator benchmark + static review |
+| **D11** | Keep/back-out leaves no trace | Select 3, ack 2, tap **Keep**; repeat with **Done** and with T1 **Cancel**; select a Kept tile by explicit tap and complete T1 | Selection and acks clear (T1 **Cancel** keeps them for the session); 0 `performChanges`, 0 vault writes, 0 marker writes, no alert, no Photos change; no control is labeled "Restore". Kept path: explicit tap selects it; T1 shows the exact Kept line; the ack is required and Delete stays disabled until it is on | Simulator (tap-dependent → **NOT INSPECTABLE** by bot) |
+| **D12** | Zero-content disclosure and states | Vault with no-content screenshots; empty vault; a filter with no matches; a failed content read; `.limited` access; an unreconciled marker | The no-content caption shows the correct count; the no-content filter renders unselectable tiles with the badge and caption; empty, filter-empty, no-content-only, failed, blocked-scan, blocked-access, and blocked-interrupted render seven distinct states with the grid or toolbar hidden as specified; a failed read is never mislabeled as zero-content; no state reads as "nothing to clean up" for a failed read; a legacy zero-content row is blocked in T1 | Simulator + static review |
+| **D13** | Damaged-card candidate parity | Synthetic fixtures with malformed `fields_json`, an unknown card kind, and an unreadable timestamp | A damaged card alone is zero-content and unselectable; OCR plus a damaged card is eligible through OCR; the candidate count and the Swift content rule agree; the candidate read does not abort; the strict card screen still throws; no damaged row is counted as content. Aggregate counts only | Simulator + static review |
 
 If a host cannot perform a tap-dependent check, record **NOT INSPECTABLE** with the reason; do
 not substitute a code inspection for a runtime pass.
 
-## 8. Rulings — resolved and [R1] proposed
+## 8. Rulings — resolved
 
-The draft's open questions are resolved below. Each answer is a ruling, not a proposal, except
-where marked **[R1] proposed**: those need Sentinel (governance) or Atlas (cap) and are
-**not in force** yet. R1 proposes them so the implementation brief has a closed list.
+The draft's open questions are resolved below. Each answer is a ruling, not a proposal. The
+R1 items are **ruled**: Sentinel's 2026-12-14 review approved A-1…A-5 subject to R1-1…R1-9,
+with A-3 in the individually selectable with Kept bulk rail form, and Atlas confirmed the cap.
+Conditions live in the ruling report and §3.2/§3.3.
 
 1. **Entry placement (Atlas).** Resolved: **Cleanup** action in the Review footer; no fifth tab,
    and the DEBUG `-initial-tab` contract is untouched.
 2. **Batch cap (Atlas).** Resolved: **50**, matching export, enforced at selection and again
    before execution; the cap is visible and never a hidden limit.
 3. **"Not useful" with no text and no card; card-linked unscored (Atlas, C-DEL-1).** Resolved:
-   excluded, because there is nothing to review; a card-linked asset **without a score is held
-   until scoring**, and class B in §3.2 now requires a score. **[R1] supersedes the scoring
-   half**: the unscored hold is retired by §6.8 A-2 (ruling 15), pending Sentinel. The
-   no-content exclusion stands.
-4. **Card-linked asset that also has a Keep decision (Atlas).** Resolved: **Keep wins**;
-   excluded until the user changes the label. **[R1] keeps the ruling as a bulk rail, not a
-   label gate**: a Kept screenshot is individually selectable and is never bulk-selected
-   (§6.8 A-3, ruling 19), pending Sentinel.
+   a screenshot with no non-whitespace OCR line and no non-empty card is excluded, because there
+   is nothing to review. **R1 ruled and retires the scoring half**: a card or OCR content
+   supplies the review content, and score is not a gate (A-2, ruling 15). The no-content
+   exclusion stands.
+4. **Card-linked asset that also has a Keep decision (Atlas).** Resolved: **Keep wins** as a
+   bulk rail, not a hidden label gate. **R1 ruled**: a Kept screenshot is individually
+   selectable by explicit tap only and is never bulk-selected (A-3, ruling 19); strict
+   exclusion is the fallback if any Kept-rail condition cannot be proven.
 5. **Undo affordance (Atlas).** Resolved: **none in-app**; Recently Deleted is the explanation
    and the only recovery path. The app cannot restore a PhotoKit asset.
 6. **Durable audit versus no record (Sentinel C-DEL-3).** Resolved: **no per-asset log, history,
@@ -896,27 +942,35 @@ where marked **[R1] proposed**: those need Sentinel (governance) or Atlas (cap) 
     scans) so a paraphrase cannot reappear. No screenshot of the replacement copy exists yet,
     so none of it is described as visually verified.
 
-15. **[R1] proposed (Sentinel, C-DEL-1 A-1).** C0 is a Photos-style grid of **all indexed,
-    reviewable** screenshots, not a two-section list of pre-labeled candidates. Any screenshot
-    whose own text or saved card can be read is selectable; the decision label and the score
-    are filters and badges only. Zero-content screenshots stay unselectable and are surfaced
-    with a count and a **No text to review** filter. Rationale: the product owner asked for
-    Photos parity, and the safety property is the mandatory per-item review (C-DEL-2), not the
-    label. The two-section chrome is retired.
+15. **[R1] ruled (Sentinel, C-DEL-1 A-1; R1-1/R1-2).** C0 is a Photos-style grid of **all
+    indexed, reviewable** screenshots, not a two-section list of pre-labeled candidates. Any
+    screenshot with at least one non-whitespace OCR line, or a saved card with a non-whitespace
+    title/body or at least one non-empty field, is selectable; the decision label and the score
+    are filters and badges only. The C4-9 tolerant readable-card path applies: a damaged card
+    never aborts the read or count and never by itself creates eligibility; OCR plus a damaged
+    card stays eligible through OCR. SQL and Swift use the same non-whitespace rule. Zero-content
+    screenshots stay unselectable and are surfaced with a count and a **No text to review**
+    filter. Rationale: the product owner asked for Photos parity, and the safety property is the
+    mandatory per-item review (C-DEL-2), not the label. The two-section chrome is retired.
 
-16. **[R1] proposed (Atlas).** The cap stays **50** and **Select All** fills it rather than
-    replacing it: Select All checks the newest 50 selectable non-Kept tiles in the active
-    filter, shows the shipped cap notice once, and changes nothing else. Atlas's alternatives,
-    both rejected by Nova for this release: keep 50 but hide Select All (the owner explicitly
-    asked for it), or raise the cap to 200 (weakens the blast radius for no measured benefit;
-    export's 50 stays the house number). If Atlas raises the cap, only the number and the
-    notice change; the fill order, the Kept skip, and the refusal of the next check stay.
+16. **[R1] ruled (Atlas).** The cap stays **50** and **Select All** fills it rather than
+    replacing it: Select All checks the newest 50 eligible non-Kept tiles in the active filter,
+    shows the shipped cap notice once, and changes nothing else. Existing Kept selections
+    consume cap room. Atlas's alternatives, both rejected by Nova for this release: keep 50 but
+    hide Select All (the owner explicitly asked for it), or raise the cap to 200 (weakens the
+    blast radius for no measured benefit; export's 50 stays the house number). The cap is
+    confirmed at 50; the fill order, Kept skip, and refusal of the next check stay.
 
-17. **[R1] proposed (Sentinel, C-DEL-1 A-4).** **Select All** checks tiles only. It never opens
-    T1, never opens T2, never calls PhotoKit, and never writes the marker. It is disabled under
-    the **No text to review** filter and whenever the filter holds no selectable non-Kept tile.
-    It flips to **Deselect All** only when every selectable non-Kept tile in the filter is
-    already checked.
+17. **[R1] ruled (Sentinel, C-DEL-1 A-4; R1-4/R1-5).** **Select All** checks tiles only: in-memory
+    selection and acknowledgements, 0 PhotoKit calls, 0 vault writes, 0 marker writes, no
+    T1/T2, no destructive alert, no new PhotoKit request or thumbnail export, and no identifier
+    or content persistence or logging. It is disabled under the **No text to review** filter,
+    when the filter holds no eligible non-Kept tile, while loading/scanning, in failed/blocked
+    states, and with an interrupted marker present. It is driven by an exact filter-specific
+    count and ordered set; a stale, unavailable, or failed read disables it and shows the
+    failure state. It flips to **Deselect All** only when every eligible non-Kept tile in the
+    filter is checked and the selection is complete; otherwise it stays **Select All**. No
+    silent growth on later pages; every selected item must load for T1.
 
 18. **[R1] (Nova, UX; no governance clause).** The pre-confirm back-out is **Keep** (plus
     **Done** and the tile checkmark), and it always performs 0 PhotoKit calls and 0 vault
@@ -925,11 +979,15 @@ where marked **[R1] proposed**: those need Sentinel (governance) or Atlas (cap) 
     no in-app recovery: the only path is Photos → Recently Deleted (ruling 5, C-DEL-4). A
     no-content or filtered-out screenshot is never deletable "anyway".
 
-19. **[R1] proposed (Atlas + Sentinel, C-DEL-1 A-3).** A screenshot marked **Keep** is
-    selectable by an explicit tile tap and shows the **Kept** line in T1, but is **never**
-    selected by Select All or any bulk fill. Atlas's "Keep wins over card linkage" ruling is
-    preserved as a bulk-action rail instead of a label gate. Stricter fallback, if Sentinel
-    prefers: Kept stays entirely excluded; nothing else in R1 changes.
+19. **[R1] ruled (Atlas + Sentinel, C-DEL-1 A-3; R1-3).** A screenshot marked **Keep** is
+    selectable by an explicit tile tap only — never preselected, bulk-selected, selected by
+    entering select mode or applying a filter, or restored from prior state. It counts toward
+    the 50 cap and T2 count; T1 shows the exact Kept line before and independent of the
+    acknowledgement, and the acknowledgement starts off. A decision change to or from `keep`
+    unchecks the item, clears its acknowledgement, shows the list-changed notice, and rebuilds
+    the batch. Atlas's "Keep wins over card linkage" ruling is preserved as a bulk-action rail
+    instead of a label gate. Strict exclusion is the approved fallback if any Kept-rail
+    condition cannot be implemented and proven; nothing else in R1 changes.
 
 20. **[R1] (Nova, UX).** Order is newest first by creation date with a stable local-identifier
     tie-break, under every filter. No sort control, no search field, no date picker, no album
@@ -948,13 +1006,13 @@ where marked **[R1] proposed**: those need Sentinel (governance) or Atlas (cap) 
 
 | Item | State | Authority |
 |---|---|---|
-| Phase 4 scope, C-DEL-1…7 | **APPROVED WITH CONDITIONS** at `f844cce`; recorded verbatim in §6 | Sentinel |
+| Phase 4 scope, C-DEL-1…7 | **APPROVED WITH CONDITIONS** at `f844cce`; C-DEL-1 amended verbatim by the R1 ruling at `18c8af7` (§6) | Sentinel |
 | Phase 4 code, C4-1…C4-10 | **APPROVED**, merged `1c90ee3`; harness 895/895 at `6ecdaff` | Sentinel |
-| Shipped C0 (two-class list) | Implemented and gated; **this revision changes its model** | Iris / Vera |
-| R1 §3.2 candidate rule (C-DEL-1 A-1/A-2) | **PENDING Sentinel** — §6.8 | Sentinel |
-| R1 Keep rail (A-3), Select All (A-4) | **PENDING Sentinel + Atlas** — rulings 16, 19 | Sentinel / Atlas |
-| R1 grid chrome, copy, states, identifiers | Nova ruling, not a governance change; copy is authoritative for Iris once A-1/A-4 are ruled | Nova |
-| Cap value (50) | Unchanged Atlas ruling; the fill semantics are pending ruling 16 | Atlas |
+| Shipped C0 (two-class list) | Implemented and gated; this revision changes its model | Iris / Vera |
+| R1 amendment (C-DEL-1 A-1…A-5) | **RULED**: APPROVED WITH CONDITIONS at `18c8af7`; A-3 in the individually selectable with Kept bulk rail form; R1-1…R1-9 bind implementation; request `b1b5cc1`, ruled text folded into §6/§3.2/§3.3/§7 | Sentinel |
+| R1 Keep rail (A-3), Select All (A-4) | **RULED**: A-3 explicit-tap-only Kept rail with strict-exclusion fallback; A-4 bounded Select All (R1-3…R1-5) | Sentinel / Atlas |
+| R1 grid chrome, copy, states, identifiers | Nova ruling, not a governance change; copy is authoritative for Iris | Nova |
+| Cap value (50) | **Confirmed by Atlas**; fill semantics ruled (16) | Atlas |
 
 **Evidence**
 
@@ -967,9 +1025,9 @@ where marked **[R1] proposed**: those need Sentinel (governance) or Atlas (cap) 
   library, so the first page plus counts must be measured against Vera's ratified budget —
   p95 ≤ 500 ms, p50 ≤ 250 ms on the synthetic 14,979-row vault (realistic profile; dense is
   diagnostic). Treat the existing number as **not transferable** to R1 until re-measured.
-- Tap-dependent checks (D4, D7, D9, D11, and every checkmark/notice assertion) are **NOT
-  INSPECTABLE** by bots on this host; they need a human-run simulator or device pass. Do not
-  report them as passes.
+- Tap-dependent checks (D4, D7, D9's UI half, D11, and every checkmark/notice assertion) are
+  **NOT INSPECTABLE** by bots on this host; they need a human-run simulator or device pass. Do
+  not report them as passes.
 - No PhotoKit deletion has been run. Any device deletion still needs explicit user approval on a
   synthetic library (C-DEL-5/C-DEL-6 evidence rules), independent of this revision.
 
@@ -981,7 +1039,7 @@ no in-app undo, no background or automatic action, aggregate-only evidence, one
 has read its text". The 50-cap, the Kept bulk skip, and the mandatory ack are what keep a
 Photos-like grid from becoming a mass-delete surface.
 
-**Next owner:** Sentinel for the §6.8 ruling (A-1/A-2/A-3/A-4) and Atlas for ruling 16 (cap
-value); then Iris for the grid under the ruled clauses; then Vera for D1–D12 with synthetic
-fixtures and aggregate-only evidence. No production code, schema change, or new gate key may
-land from this revision before those two rulings.
+**Next owner:** Iris implements the ruled grid under R1-1…R1-9; Vera runs D1–D13 with synthetic
+fixtures and aggregate-only evidence; Sentinel reviews the implementation before merge. No
+production code, schema change, or new gate key may land from this revision without that review
+and, for any device deletion, explicit user approval on a synthetic library.
