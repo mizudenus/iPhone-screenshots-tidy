@@ -10,6 +10,10 @@ entity/usefulness re-derivation is **flagged for review before integration** und
 C-REDERIVE-1…6. No production code was changed by this review; no simulator or device gate was
 run.
 
+**Amendment 2026-12-13:** C-REDERIVE-5a approved — a 512 MB write-only free-space floor for the
+one-time re-derivation only; the 2 GB PhotoKit/scan floor and all other conditions are
+unchanged.
+
 ## Evidence base
 
 - `docs/specs/phase3.md:23-93` specifies X1; `:95-177` specifies semantic search; `:179-199`
@@ -175,6 +179,42 @@ aggregate evidence for review.
 - **C-REDERIVE-6 — Change control.** Any new table, column, file, framework, permission, or
   evidence field returns to Sentinel for review before integration. The one-time pass must not
   become a recurring automatic rewrite without a version/justification.
+
+### Amendment 2026-12-13 — C-REDERIVE-5a (write-only free-space floor)
+
+C-REDERIVE-5's "check free space first" is amended for this one-time pass only. The
+re-derivation pauses while free space on the vault volume is below **512 MB**, read in bytes
+from the same `volumeAvailableCapacityForImportantUsage` source as `freeDiskGB` (not the
+whole-GB integer), and re-checked before every batch. The 2 GB floor in
+`AppModel.minimumFreeDiskGB` is unchanged and continues to govern PhotoKit fetches, scanning,
+and every image-original read; the lower floor may never justify a fetch or an index run.
+
+Reason (aggregate): the pass writes only bounded `UPDATE`/entity-row rewrites (at most 50 assets
+per `BEGIN IMMEDIATE`, no new files, no images, WAL growth of a few MB). A device reporting 1 GB
+paused before its first batch, so the one-time pass never completed. A write failure is
+non-destructive: the batch rolls back, the run counts it, and the cursor/retry state resumes.
+
+Conditions:
+
+- Pause and resume, never abort or lower the floor further; write no done marker or cursor while
+  paused.
+- Keep the scan/search pause and all other C-REDERIVE-5 behavior unchanged.
+- No new gate key, permission, entitlement, table, column, file, framework, or evidence field;
+  one pass-specific constant/predicate is within C-REDERIVE-6.
+- The DEBUG `-disk-free-gb` override may serve UI/sim tests only, never device completion
+  evidence. `0` must pause; `1` (1 GB) is above this floor and may run.
+- On `SQLITE_FULL` or another write error: roll back the batch, count it, keep resumable state;
+  no deletion, cache purge, or threshold change.
+- Post-change device evidence must show the done marker, 0 NULL scores, aggregate entity rates,
+  the unchanged 20-key gate, `backupExcluded` true, and no p95 regression. A kill/relaunch
+  resume check is required when achievable; otherwise record NOT INSPECTABLE with the reason.
+
+This amendment does not relax C-REDERIVE-1…4 or C-REDERIVE-6.
+
+**Gate-wrapper note (aggregate, no app change):** a wrapper that asserts
+`indexed + failed >= COUNT` must not supply a COUNT larger than the app's reported total. The
+20-key app gate is authoritative; a COUNT above the library size is a wrapper configuration
+error, not an app failure. Archive both runs and label the mismatched one.
 
 ## 4. Summary and next owner
 
