@@ -7,9 +7,11 @@ implementation and its evaluation harness; Iris ports the rules to Swift for
 Phase 2. See `DEV_PLAN.md` §7.1 (Stage A) and §8 (the score only sorts — it never
 deletes).
 
-Status: **needs-review**. Rules and harness are complete and measured; the label
-set is provisional (see "Labelled set" below) and thresholds need recalibration on
-the 1,100-asset device corpus.
+Status: **needs-review**. Rules and harness are complete and measured. The v1
+thresholds survived calibration against the real 14,979-asset device corpus
+(`CALIBRATION-2026-12-13.md`): keep v1, no threshold change; the open item is the
+iOS entity extractor reporting times of day as dates. The 23-sample label set below
+is provisional and still needs human review; the device corpus has no human labels.
 
 ## Privacy contract
 
@@ -199,8 +201,14 @@ Port `usefulness.py` literally; do not re-derive thresholds.
    text into a reason. Cap at 4, verdict-explaining order.
 6. Unit-test the Swift port against `entity_fixtures.py` cases and the reason
    vocabulary; add a fixture that asserts no reason contains digits or `@`.
-7. Recalibrate thresholds on the 1,100-asset device corpus before Phase 2 exit. The
-   score only sorts; deletion stays behind text review and confirmation.
+7. Recalibrate thresholds on the device corpus before Phase 2 exit; done once at
+   14,979 assets (`CALIBRATION-2026-12-13.md`, keep v1). The score only sorts;
+   deletion stays behind text review and confirmation.
+8. Entity detection must match the reference shapes: a `.date` match with no
+   calendar components is a time of day, and phones need 7–15 digits with
+   structure. The device corpus showed 72% of stored dates were times and phone
+   detection fired 12.8× more than the reference. Fix before trusting the
+   "contains a date/phone number" copy.
 
 ## Reproduce
 
@@ -225,6 +233,12 @@ From the repository root (main checkout, where `.scratch/phase0/phase0.sqlite` l
 
 # 4. Unit tests (pytest is not installed in this venv; unittest works)
 .venv/bin/python -m unittest discover -s benchmarks/usefulness -t . -q
+
+# 5. Calibrate on a local snapshot of the app's vault DB (aggregate only;
+#    see CALIBRATION-2026-12-13.md for the devicectl copy commands)
+.venv/bin/python -m benchmarks.usefulness.calibrate \
+  --db .scratch/calibration/vault.sqlite \
+  --out .scratch/calibration/calibration.json
 ```
 
 The Phase 0 gate is untouched: no `phase0/**` code changed, and
@@ -232,8 +246,10 @@ The Phase 0 gate is untouched: no `phase0/**` code changed, and
 
 ## Limitations and next steps
 
-- Human-reviewed labels on the 1,100-asset device corpus; then set thresholds from
-  the observed score distribution and publish before/after per-class metrics.
+- Human-reviewed labels on the device corpus; then set thresholds from the observed
+  score distribution and publish before/after per-class metrics. The 2026-12-13
+  calibration (`CALIBRATION-2026-12-13.md`) had no human labels and therefore
+  published proxies only.
 - Add noise archetypes (keyboard, settings, lock screen, one-time code) to the fixture
   suite; the rules fire none of them on the Phase 0 corpus.
 - Entity precision on real entity-bearing screenshots (receipts, tickets, articles)
