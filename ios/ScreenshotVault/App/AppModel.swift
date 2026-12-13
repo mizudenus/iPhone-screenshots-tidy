@@ -199,6 +199,13 @@ final class AppModel: ObservableObject {
         refresh()
 
         #if DEBUG
+        // Evidence helper: `-mark-pending <n>` returns the n newest indexed
+        // assets to pending so the forced-failure retry test can run on a small
+        // set without resetting the whole index. Never starts a scan by itself.
+        if let count = AppModel.intArgument(after: "-mark-pending"), count > 0,
+           let database {
+            try? database.markPendingNewest(limit: count)
+        }
         // Evidence helper: `-retry-failed` drives the same path as the Retry
         // Failed button so the forced-failure test can prove recovery headlessly.
         // Never starts a scan unless the argument is passed.

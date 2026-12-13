@@ -138,5 +138,34 @@ class UsefulnessTests(unittest.TestCase):
         self.assertEqual(usefulness.classify(mid), "review")
 
 
+class CalibrationTests(unittest.TestCase):
+    """The calibration tool's maths and value-shape buckets (synthetic inputs)."""
+
+    def test_auc_perfect_and_tied(self) -> None:
+        from benchmarks.usefulness import calibrate
+
+        self.assertEqual(calibrate.auc([0.9, 0.8], [0.4, 0.2]), 1.0)
+        self.assertEqual(calibrate.auc([0.5], [0.5]), 0.5)
+        self.assertEqual(calibrate.auc([], [0.5]), 0.0)
+
+    def test_verdict_bands_are_inclusive_at_thresholds(self) -> None:
+        from benchmarks.usefulness import calibrate
+
+        self.assertEqual(calibrate.verdict_at(0.75, 0.75, 0.35), "keep")
+        self.assertEqual(calibrate.verdict_at(0.35, 0.75, 0.35), "discard")
+        self.assertEqual(calibrate.verdict_at(0.50, 0.75, 0.35), "review")
+
+    def test_value_shape_buckets_are_closed_vocabulary(self) -> None:
+        from benchmarks.usefulness import calibrate
+
+        self.assertEqual(calibrate.classify_value("date", "2026-12-13"), "calendar_date")
+        self.assertEqual(calibrate.classify_value("date", "Dec 25, 2026"), "calendar_date")
+        self.assertEqual(calibrate.classify_value("date", "9:41"), "time_of_day_or_datetime")
+        self.assertEqual(calibrate.classify_value("date", "2026-12-13 09:41"), "time_of_day_or_datetime")
+        self.assertEqual(calibrate.classify_value("amount", "$42.50"), "currency_symbol")
+        shapes = {calibrate.classify_value("date", value) for value in ("9:41", "2026-12-13")}
+        self.assertTrue(shapes <= {"calendar_date", "time_of_day_or_datetime"})
+
+
 if __name__ == "__main__":
     unittest.main()

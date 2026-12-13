@@ -863,6 +863,30 @@ do {
     check("export documents build", false)
 }
 
+// MARK: DEBUG -mark-pending evidence hook (forced-failure retry test)
+
+do {
+    let scratchURL = tempDirectory.appendingPathComponent("mark-pending.sqlite")
+    let scratch = try VaultDatabase(url: scratchURL)
+    try register(scratch, id: "synthetic-old", created: createdA)
+    try register(scratch, id: "synthetic-new", created: createdB)
+    try scratch.markIndexed("synthetic-old", sourceGuess: nil, sourceConfidence: nil,
+                            usefulnessScore: nil, usefulnessReason: nil)
+    try scratch.markIndexed("synthetic-new", sourceGuess: nil, sourceConfidence: nil,
+                            usefulnessScore: nil, usefulnessReason: nil)
+    checkEqual("mark-pending zero is a no-op", try scratch.markPendingNewest(limit: 0), 0)
+    checkEqual("mark-pending selects newest one", try scratch.markPendingNewest(limit: 1), 1)
+    checkEqual("mark-pending newest only", try scratch.pendingIDs(limit: 5), ["synthetic-new"])
+    checkEqual("mark-pending saturates at indexed", try scratch.markPendingNewest(limit: 10), 1)
+    checkEqual(
+        "mark-pending both pending",
+        try scratch.pendingIDs(limit: 5),
+        ["synthetic-new", "synthetic-old"]
+    )
+} catch {
+    check("mark-pending scratch database", false)
+}
+
 print("Stage B1 + C1 + C2 export harness: \(passed) checks passed, \(failures.count) failed")
 for failure in failures {
     print("FAIL: \(failure)")
