@@ -1206,6 +1206,9 @@ locally; it outputs a report without uploading anything.
   row-per-asset, require chunk-256 fixed stride; Atlas ruled the 20 MB ceiling is a pilot
   TOTAL, so at most one language index is enabled at a time and en 15.63 + zh 19.47 cannot
   coexist; hard fail/feature-off over budget, never truncation; Float16 baseline, Int8 only
-  after C-SEM-9); S3-3 stays 11/20 and the threshold is not lowered. Workstream B resumes
+  after C-SEM-9); S3-3 stays 11/20 and the threshold is not lowered. Sentinel's tracked
+  closure addendum (`reports/governance/csem6-ruling-2026-12-13.md`, `17d28b5`) records
+  conditions 4/5 closed — filter self-test 9/9 (`dc895c6`), spec §4 amended (`3c5d235`
+  plus Atlas clarity `eaad468`), no `ios/` change in the chain. Workstream B resumes
   only under a new scoped brief; otherwise it stays unshipped. Phase 3 delivery is
   therefore X1 + entity v3.

@@ -139,8 +139,11 @@ Duolingo case), so this app owns its OCR and its own full-text index.
   semantic-only precision filter with §4.1 amended and its chrome false-drops in the
   self-test; §4.3 must move to chunk-256 fixed stride with the 20 MB budget defined as a
   pilot total (one language index at a time) before any implementation. B stays parked
-  with no device mutation. Human usefulness labels and
-  VoiceOver remain human tasks; thresholds stay frozen until then.
+  with no device mutation. Sentinel's tracked closure addendum
+  (`reports/governance/csem6-ruling-2026-12-13.md`, merged `17d28b5`) records the filter
+  and storage conditions closed: self-test 9/9 with the R2 chrome false-drops pinned, and
+  §4 amended to the measured chunked layout and pilot-total budget. Human usefulness
+  labels and VoiceOver remain human tasks; thresholds stay frozen until then.
 
 ## Team roster
 
