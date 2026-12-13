@@ -201,8 +201,8 @@ Rules:
 | R1-loading | Opening one item | Thumbnail placeholder + existing preview spinner; controls disabled |
 | R1-failed | Single item read error | **Couldn't open this screenshot.** Action: **Try Again**, **Back** |
 
-R0 always ends with the footer **Nothing here deletes a screenshot. Cleanup comes later, with
-your review.** plus **Usefulness is scored on this iPhone. Nothing is uploaded.**
+R0 always ends with the footer **Nothing here deletes a screenshot by itself. Cleanup lets you
+choose, with review first.** plus **Usefulness is scored on this iPhone. Nothing is uploaded.**
 
 ## 7. Usefulness triage presentation
 
@@ -422,8 +422,8 @@ Sorted by how useful it looks. Nothing is deleted.
 ┌──────┐  1 Dec 2026                          ● Not useful
 │thumb │  Mostly empty screen.
 └──────┘
-Nothing here deletes a screenshot. Cleanup comes later,
-with your review.
+Nothing here deletes a screenshot by itself.
+Cleanup lets you choose, with review first.
      Library        Search        Review        Scan
 ```
 
