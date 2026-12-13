@@ -1142,6 +1142,172 @@ final class VaultDatabase: @unchecked Sendable {
         )
     }
 
+    // MARK: - Cleanup (Phase 4, C-DEL-1/7)
+
+    /// Eligible cleanup candidates for C0. The query narrows to indexed assets
+    /// with no decision or a discard decision; `CleanupEligibility` decides the
+    /// two classes from the counts, so the rules stay testable and identical to
+    /// the harness. Read-only: nothing here deletes or labels anything.
+    ///
+    /// A card counts as content when it has body text or any stored field;
+    /// `CardRules.prepare` drops empty values, so `fields_json == "{}"` is an
+    /// empty card without needing JSON1.
+    func cleanupCandidates(limit: Int = Cleanup.candidateLimit) throws -> [CleanupCandidate] {
+        guard limit > 0 else { return [] }
+        return try queue.sync {
+            let statement = try prepare(
+                """
+                SELECT a.id, a.created_at, a.usefulness_score, d.decision,
+                  (SELECT COUNT(*) FROM ocr_line l WHERE l.asset_id = a.id),
+                  (SELECT COUNT(*) FROM card c WHERE c.asset_id = a.id
+                     AND (trim(c.body) <> '' OR c.fields_json <> '{}'))
+                FROM asset a
+                LEFT JOIN asset_decision d ON d.asset_id = a.id
+                WHERE a.state = 'indexed'
+                  AND (d.decision IS NULL OR d.decision = 'discard')
+                  AND (
+                    (d.decision = 'discard' AND (
+                      EXISTS (SELECT 1 FROM ocr_line l WHERE l.asset_id = a.id)
+                      OR EXISTS (
+                        SELECT 1 FROM card c WHERE c.asset_id = a.id
+                          AND (trim(c.body) <> '' OR c.fields_json <> '{}')
+                      )
+                    ))
+                    OR (
+                      d.decision IS NULL
+                      AND a.usefulness_score IS NOT NULL
+                      AND EXISTS (
+                        SELECT 1 FROM card c WHERE c.asset_id = a.id
+                          AND (trim(c.body) <> '' OR c.fields_json <> '{}')
+                      )
+                    )
+                  )
+                ORDER BY a.created_at DESC, a.id
+                LIMIT ?
+                """
+            )
+            defer { sqlite3_finalize(statement) }
+            sqlite3_bind_int64(statement, 1, Int64(limit))
+
+            var candidates: [CleanupCandidate] = []
+            while sqlite3_step(statement) == SQLITE_ROW {
+                let decision = optionalText(statement, 3)
+                    .flatMap { ReviewDecision(rawValue: $0) }
+                let input = CleanupEligibility.Input(
+                    indexed: true,
+                    decision: decision,
+                    lineCount: Int(sqlite3_column_int(statement, 4)),
+                    nonEmptyCardCount: Int(sqlite3_column_int(statement, 5)),
+                    score: optionalDouble(statement, 2)
+                )
+                let reasons = CleanupEligibility.reasons(input)
+                guard !reasons.isEmpty else { continue }
+
+                let assetID = text(statement, 0)
+                let snippet = input.lineCount > 0
+                    ? try cleanupSnippetLocked(assetID: assetID)
+                    : nil
+                candidates.append(
+                    CleanupCandidate(
+                        assetID: assetID,
+                        createdAt: date(statement, 1),
+                        score: input.score,
+                        decision: decision,
+                        lineCount: input.lineCount,
+                        cardCount: input.nonEmptyCardCount,
+                        reasons: reasons,
+                        snippet: snippet
+                    )
+                )
+            }
+            return candidates
+        }
+    }
+
+    private func cleanupSnippetLocked(assetID: String, limit: Int = 2) throws -> String? {
+        let statement = try prepare(
+            """
+            SELECT text FROM ocr_line
+            WHERE asset_id = ?
+            ORDER BY line_index
+            LIMIT ?
+            """
+        )
+        defer { sqlite3_finalize(statement) }
+        bind(statement, 1, assetID)
+        sqlite3_bind_int64(statement, 2, Int64(limit))
+        var lines: [String] = []
+        while sqlite3_step(statement) == SQLITE_ROW {
+            let line = text(statement, 0)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !line.isEmpty { lines.append(line) }
+        }
+        guard !lines.isEmpty else { return nil }
+        return lines.joined(separator: " ")
+    }
+
+    /// Removes only these screenshots' own rows: their `search_fts` and
+    /// `search_trigram` rows, then the `asset` row (cascading `ocr_line`,
+    /// `asset_entity`, and `asset_decision`). Cards and every other vault row
+    /// are untouched; a dangling `card.asset_id` is expected (C-DEL-7).
+    ///
+    /// One savepoint per asset so one failure cannot hide behind the rest; a
+    /// non-throwing result lets the caller keep the pending-batch marker and
+    /// offer an index-only retry.
+    func removeDeletedAssets(_ assetIDs: [String]) -> CleanupRowRemoval {
+        guard !assetIDs.isEmpty else { return CleanupRowRemoval() }
+        var result = CleanupRowRemoval()
+        queue.sync {
+            do {
+                try exec("BEGIN IMMEDIATE")
+            } catch {
+                result.failedIDs = assetIDs
+                return
+            }
+
+            for assetID in assetIDs {
+                do {
+                    try exec("SAVEPOINT cleanup_asset")
+                    for table in ["search_fts", "search_trigram"] {
+                        let statement = try prepare(
+                            "DELETE FROM \(table) WHERE asset_id = ?"
+                        )
+                        bind(statement, 1, assetID)
+                        guard sqlite3_step(statement) == SQLITE_DONE else {
+                            sqlite3_finalize(statement)
+                            throw lastError()
+                        }
+                        sqlite3_finalize(statement)
+                    }
+
+                    let statement = try prepare("DELETE FROM asset WHERE id = ?")
+                    bind(statement, 1, assetID)
+                    guard sqlite3_step(statement) == SQLITE_DONE else {
+                        sqlite3_finalize(statement)
+                        throw lastError()
+                    }
+                    let changed = sqlite3_changes(handle)
+                    sqlite3_finalize(statement)
+                    try exec("RELEASE cleanup_asset")
+                    if changed > 0 { result.removed += 1 }
+                } catch {
+                    try? exec("ROLLBACK TO cleanup_asset")
+                    try? exec("RELEASE cleanup_asset")
+                    result.failedIDs.append(assetID)
+                }
+            }
+
+            do {
+                try exec("COMMIT")
+            } catch {
+                try? exec("ROLLBACK")
+                result.removed = 0
+                result.failedIDs = assetIDs
+            }
+        }
+        return result
+    }
+
     // MARK: - Reading
 
     func stats() throws -> VaultStats {

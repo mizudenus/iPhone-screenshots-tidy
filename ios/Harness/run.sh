@@ -6,8 +6,11 @@
 # formatter, the X1 batch builder and its all-or-nothing temp-file writes, the
 # corrected date/phone validators, v3 candidate generation against the committed
 # 47-line reference fixture (entity_probe_lines.json / entity_reference_expected.json,
-# read from this directory), and the versioned v2/v3 entity/score re-derivation
-# including the bounded constraint retry, its attempt cap, and key isolation.
+# read from this directory), the versioned v2/v3 entity/score re-derivation
+# including the bounded constraint retry, its attempt cap, and key isolation,
+# and the Phase 4 cleanup core: eligibility, the candidate query, the review
+# snapshot, the interrupted-batch marker file, PhotoKit-result classification,
+# fixed copy, and row removal (asset + FTS in one transaction, cards kept).
 # Synthetic fixtures only; output is aggregate pass/fail plus closed-vocabulary
 # reason names and scores. No card value is printed; export checks inspect keys,
 # sizes, escaping, and parsed structure (C-EXPORT-7), and file-write checks report
@@ -30,6 +33,7 @@ swiftc -swift-version 5 -o "$WORK/harness" \
   "$REPO/ios/ScreenshotVault/Data/Review.swift" \
   "$REPO/ios/ScreenshotVault/Data/CardExport.swift" \
   "$REPO/ios/ScreenshotVault/Data/CardExportFile.swift" \
+  "$REPO/ios/ScreenshotVault/Data/Cleanup.swift" \
   "$REPO/ios/Harness/main.swift" \
   -lsqlite3
 

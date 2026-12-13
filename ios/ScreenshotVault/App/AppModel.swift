@@ -232,6 +232,9 @@ final class AppModel: ObservableObject {
         updateDiskSpace()
         refresh()
         startEntityRescore()
+        // C-DEL-6: reconcile a pending-batch marker left by a killed cleanup.
+        refreshCleanupMarkerState()
+        startCleanupReconciliation()
 
         #if DEBUG
         // Evidence helper: `-mark-pending <n>` returns the n newest indexed
@@ -670,6 +673,261 @@ final class AppModel: ObservableObject {
     func cardSourceAppDiffers(_ card: CaptureCard) -> Bool {
         guard let current = sourceLabel(assetID: card.assetID) else { return false }
         return CardSourceApp(current) != card.sourceApp
+    }
+
+    // MARK: - Cleanup (Phase 4, C-DEL-1…7)
+
+    /// A pending-batch marker exists and has not been reconciled, so a new
+    /// cleanup batch is blocked (C-DEL-6). Boolean only; the marker's
+    /// identifiers never leave the protected file.
+    @Published private(set) var cleanupMarkerPending = false
+    private(set) var cleanupReconciling = false
+    private let cleanupMarkerFile = CleanupMarkerFile(url: CleanupMarkerFile.defaultURL)
+    private var cleanupReconcileTask: Task<Void, Never>?
+
+    /// Cleanup needs full access; `.limited` cannot compare the whole library.
+    var hasFullPhotoAccess: Bool {
+        authorization == .authorized
+    }
+
+    /// Eligible candidates for C0. Nil means the vault read failed, which the
+    /// screen shows as its own state, never as "nothing to clean up".
+    func loadCleanupCandidates() async -> [CleanupCandidate]? {
+        guard let database else { return nil }
+        return await Task.detached(priority: .userInitiated) {
+            try? database.cleanupCandidates()
+        }.value
+    }
+
+    /// T1 content: full OCR lines in reading order plus non-empty saved cards.
+    func cleanupReviewContent(
+        assetID: String
+    ) async -> (lines: [OCRLine], cards: [CaptureCard])? {
+        guard let database else { return nil }
+        return await Task.detached(priority: .userInitiated) {
+            () -> (lines: [OCRLine], cards: [CaptureCard])? in
+            guard let lines = try? database.lines(assetID: assetID) else { return nil }
+            let cards = (try? database.cards(assetID: assetID)) ?? []
+            return (lines, cards.filter(Cleanup.cardHasContent))
+        }.value
+    }
+
+    /// Snapshots the reviewed batch after re-reading each item's live content.
+    /// Nil when any selected item is no longer eligible, has nothing to review,
+    /// or exceeds the cap.
+    func prepareCleanupBatch(ids: [String]) async -> CleanupBatch? {
+        guard !ids.isEmpty, ids.count <= Cleanup.maxSelectionCount else { return nil }
+        guard let candidates = await loadCleanupCandidates() else { return nil }
+        let byID = Dictionary(uniqueKeysWithValues: candidates.map { ($0.assetID, $0) })
+        var items: [CleanupBatchItem] = []
+        for id in ids {
+            guard let candidate = byID[id],
+                  let content = await cleanupReviewContent(assetID: id),
+                  let item = CleanupBatchRules.make(
+                      candidate: candidate,
+                      lines: content.lines,
+                      cards: content.cards
+                  ) else {
+                return nil
+            }
+            items.append(item)
+        }
+        let batch = CleanupBatch(items: items)
+        return batch.isWithinCap && batch.isReviewable ? batch : nil
+    }
+
+    /// Re-checks the snapshot against live data before T2 and before
+    /// `performChanges`. Any difference discards the batch instead of deleting
+    /// content the user did not review (C-DEL-2).
+    func verifyCleanupBatch(_ batch: CleanupBatch) async -> Bool {
+        guard batch.isWithinCap, !batch.items.isEmpty else { return false }
+        guard let candidates = await loadCleanupCandidates() else { return false }
+        let byID = Dictionary(uniqueKeysWithValues: candidates.map { ($0.assetID, $0) })
+        for item in batch.items {
+            guard let candidate = byID[item.assetID],
+                  let content = await cleanupReviewContent(assetID: item.assetID),
+                  CleanupBatchRules.isCurrent(
+                      item,
+                      candidate: candidate,
+                      lines: content.lines,
+                      cards: content.cards
+                  ) else {
+                return false
+            }
+        }
+        return true
+    }
+
+    /// Runs one confirmed batch. Order of operations (C-DEL-1/3/5/6/7):
+    /// re-check access, write the marker, fetch presence, delete the confirmed
+    /// present identifiers through the single PhotoKit adapter, re-fetch and
+    /// classify, remove only confirmed-absent rows, then clear the marker.
+    /// Nothing here retries, resumes, or works around a failure.
+    func runCleanupDeletion(confirmed: [String]) async -> CleanupRunSummary {
+        var summary = CleanupRunSummary(
+            selected: min(confirmed.count, Cleanup.maxSelectionCount)
+        )
+        guard !confirmed.isEmpty,
+              confirmed.count <= Cleanup.maxSelectionCount,
+              database != nil else {
+            return summary
+        }
+        guard PhotoLibrary.authorizationStatus == .authorized else {
+            summary.accessDenied = true
+            return summary
+        }
+
+        // C-DEL-6: the marker is written before any PhotoKit call; if it cannot
+        // be written, no PhotoKit call is made.
+        do {
+            try cleanupMarkerFile.save(CleanupMarker(identifiers: confirmed))
+            cleanupMarkerPending = true
+        } catch {
+            summary.markerWriteFailed = true
+            return summary
+        }
+
+        guard let presenceBefore = await cleanupPresence(confirmed) else {
+            // Access changed between the check and the read.
+            clearCleanupMarker()
+            summary.accessDenied = true
+            return summary
+        }
+        let presentBefore = Set(presenceBefore.filter { $0.value }.keys)
+        let alreadyGone = Set(confirmed).filter { !presentBefore.contains($0) }
+        let toDelete = confirmed.filter { presentBefore.contains($0) }
+
+        var requestFailed = false
+        var accessDenied = false
+        if !toDelete.isEmpty {
+            do {
+                try await PhotoLibrary.deleteConfirmedAssets(toDelete)
+            } catch CleanupPhotoError.accessDenied {
+                // Access changed between the pre-T2 check and the change. No
+                // mutation happened; treat the batch as unverified.
+                accessDenied = true
+            } catch {
+                requestFailed = true
+            }
+        }
+
+        let presenceAfter = await cleanupPresence(confirmed)
+        let presentAfter = presenceAfter.map { map in
+            Set(map.filter { $0.value }.keys)
+        }
+        summary.accessDenied = accessDenied
+        summary.requestFailed = requestFailed
+        let buckets = CleanupDeletion.classify(
+            confirmed: confirmed,
+            alreadyGone: alreadyGone,
+            presentAfter: presentAfter,
+            requestFailed: requestFailed
+        )
+        summary.buckets = buckets
+        summary.counts = CleanupCounts(buckets)
+
+        // Rows leave only where PhotoKit evidence says the asset is absent; a
+        // failed re-fetch leaves them in place (C-DEL-7).
+        let removable = CleanupDeletion.removableIdentifiers(
+            confirmed: confirmed,
+            alreadyGone: alreadyGone,
+            presentAfter: presentAfter
+        )
+        var removal = CleanupRowRemoval()
+        if !removable.isEmpty, let database {
+            removal = await Task.detached(priority: .userInitiated) {
+                database.removeDeletedAssets(removable)
+            }.value
+        }
+        summary.indexUpdateFailed = !removal.isComplete
+        summary.pendingIndexIdentifiers = summary.indexUpdateFailed ? removal.failedIDs : []
+
+        if presentAfter != nil, !summary.indexUpdateFailed {
+            clearCleanupMarker()
+        }
+        refresh()
+        await loadReview()
+        return summary
+    }
+
+    /// Index-only retry for a confirmed batch whose row removal failed. It never
+    /// re-runs PhotoKit and never touches a stayed asset.
+    func retryCleanupIndexUpdate(_ ids: [String]) async -> CleanupRowRemoval {
+        guard let database, !ids.isEmpty else {
+            return CleanupRowRemoval(failedIDs: ids)
+        }
+        let removal = await Task.detached(priority: .userInitiated) {
+            database.removeDeletedAssets(ids)
+        }.value
+        if removal.isComplete { clearCleanupMarker() }
+        refresh()
+        await loadReview()
+        return removal
+    }
+
+    /// Marker-scoped launch reconciliation (C-DEL-6). Only the confirmed
+    /// identifiers are re-fetched: absent ones lose their index rows, present
+    /// ones stay, unverified ones keep the marker. No PhotoKit deletion, no
+    /// broad PhotoKit-missing sweep, no background work, no retry loop.
+    func reconcileCleanupMarkerIfNeeded() async {
+        guard !cleanupReconciling else { return }
+        cleanupReconciling = true
+        defer { cleanupReconciling = false }
+
+        guard cleanupMarkerFile.exists else {
+            cleanupMarkerPending = false
+            return
+        }
+        let marker: CleanupMarker?
+        do {
+            marker = try cleanupMarkerFile.load()
+        } catch {
+            cleanupMarkerPending = true
+            return
+        }
+        guard let marker else {
+            cleanupMarkerPending = false
+            return
+        }
+        cleanupMarkerPending = true
+        guard PhotoLibrary.authorizationStatus == .authorized else { return }
+
+        let presence = await cleanupPresence(marker.identifiers)
+        let plan = CleanupReconcilePlan(identifiers: marker.identifiers, presence: presence)
+        if !plan.absent.isEmpty, let database {
+            let removal = await Task.detached(priority: .userInitiated) {
+                database.removeDeletedAssets(plan.absent)
+            }.value
+            guard removal.isComplete else { return }
+        }
+        guard plan.isTerminal else { return }
+        clearCleanupMarker()
+        refresh()
+        await loadReview()
+    }
+
+    /// Startup hook: reconciles a marker left by a killed batch, once.
+    func startCleanupReconciliation() {
+        guard cleanupReconcileTask == nil else { return }
+        cleanupReconcileTask = Task { [weak self] in
+            await self?.reconcileCleanupMarkerIfNeeded()
+        }
+    }
+
+    /// Reads only whether a marker file exists; its contents stay in the file.
+    func refreshCleanupMarkerState() {
+        cleanupMarkerPending = cleanupMarkerFile.exists
+    }
+
+    private func cleanupPresence(_ ids: [String]) async -> [String: Bool]? {
+        await Task.detached(priority: .userInitiated) {
+            PhotoLibrary.presenceMap(ids)
+        }.value
+    }
+
+    private func clearCleanupMarker() {
+        cleanupMarkerFile.clear()
+        cleanupMarkerPending = false
     }
 
     #if DEBUG
