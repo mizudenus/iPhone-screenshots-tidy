@@ -1264,7 +1264,7 @@ do {
     check("mark-pending scratch database", false)
 }
 
-// MARK: Entity extraction v2 — calendar dates and structured phones only
+// MARK: Entity extraction v3 — reference candidate generation
 // Synthetic strings only. The reserved 555 numbers and fixed 2026 dates are
 // obvious fixtures, and no extracted value is printed.
 
@@ -1282,7 +1282,11 @@ func entityValues(_ kind: EntityKind, in text: String) -> [String] {
 
 // Dates: only a match whose text carries a calendar component counts.
 check("date rejects time of day", !hasEntity(.date, in: "Status 9:41"))
-check("date rejects datetime", !hasEntity(.date, in: "2026-12-13 09:41"))
+checkEqual(
+    "date stores the span before a clock",
+    entityValues(.date, in: "2026-12-13 09:41"),
+    ["2026-12-13"]
+)
 check("date rejects ISO datetime", !hasEntity(.date, in: "2026-12-13T09:41"))
 check("date rejects clock with am/pm", !hasEntity(.date, in: "9:41 PM"))
 check("date rejects weekday only", !hasEntity(.date, in: "Monday"))
@@ -1327,7 +1331,15 @@ check("phone rejects currency amount", !hasEntity(.phone, in: "$12,345.67"))
 check("phone accepts plus prefix", hasEntity(.phone, in: "+1 415 555 0100"))
 check("phone accepts parentheses", hasEntity(.phone, in: "(415) 555-0100"))
 check("phone accepts dots", hasEntity(.phone, in: "Call 415.555.0100 now"))
-check("phone accepts seven digits with structure", hasEntity(.phone, in: "555-0100"))
+// v3 generation: a 7–9 digit group without `+` is an order number or code in a
+// screenshot, and the reference cannot generate one either (its national branch
+// needs 10+ digits, its international branch needs `+`). The validator is
+// unchanged: only which spans reach it moved.
+check("phone rejects seven digits without plus", !hasEntity(.phone, in: "555-0100"))
+check(
+    "phone validator still accepts a structured seven-digit number",
+    EntityExtractor.validatedPhone("555-0100") != nil
+)
 checkEqual(
     "phone keeps matched value",
     entityValues(.phone, in: "+1 415 555 0100"),
@@ -1346,7 +1358,168 @@ check("amount still detected", hasEntity(.amount, in: "$12,345.67"))
 check("link still detected", hasEntity(.link, in: "Visit https://example.com/offer now"))
 check("email still detected", hasEntity(.email, in: "Write to team@example.com"))
 
-// MARK: v2 entity/score re-derivation (scratch database, synthetic lines)
+// MARK: Entity extraction v3 — fixture-as-contract with the Python reference
+// The 47 synthetic lines from benchmarks/usefulness/probe_lines.json (copied to
+// ios/Harness/entity_probe_lines.json) and the literal expected table derived by
+// running benchmarks/usefulness/entities.py over those lines are the contract:
+// candidate generation must return exactly the reference spans, per line. Every
+// string is authored fiction (555-01xx / +44 20 7946 0xxx fiction ranges or
+// plainly constructed digit groups). Pass/fail and counts only; no value printed.
+
+struct ProbeLine: Decodable {
+    let group: String
+    let text: String
+}
+
+struct ProbeFixture: Decodable {
+    let lines: [ProbeLine]
+}
+
+struct ProbeExpectation: Decodable {
+    let group: String
+    let text: String
+    let dates: [String]
+    let phones: [String]
+}
+
+struct ProbeExpectations: Decodable {
+    let lines: [ProbeExpectation]
+}
+
+do {
+    // The fixtures live next to this source file, so the harness reads them from
+    // the checkout it was compiled from rather than from a working directory.
+    let fixtureDirectory = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+
+    func decodeFixture<T: Decodable>(_ name: String, as type: T.Type) -> T? {
+        let url = fixtureDirectory.appendingPathComponent(name)
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONDecoder().decode(T.self, from: data)
+    }
+
+    let fixture = decodeFixture("entity_probe_lines.json", as: ProbeFixture.self)
+    let expected = decodeFixture("entity_reference_expected.json", as: ProbeExpectations.self)
+    check("probe line fixture loads", fixture != nil)
+    check("probe expectation fixture loads", expected != nil)
+
+    if let fixture, let expected {
+        checkEqual("probe fixture line count", fixture.lines.count, 47)
+        checkEqual("probe expectation line count", expected.lines.count, 47)
+
+        var dateLines = 0
+        var phoneLines = 0
+        var negativeFalsePositives = 0
+        var mismatchedLines = 0
+        var clockRows = 0
+        var currencyRows = 0
+        for (index, line) in fixture.lines.enumerated() where index < expected.lines.count {
+            let want = expected.lines[index]
+            checkEqual("probe line \(index) text matches the expectation",
+                       line.text, want.text)
+            let entities = EntityExtractor.extract(
+                from: [EntityExtractor.Line(text: line.text, lineID: Int64(index + 1))]
+            )
+            let dates = entities.filter { $0.kind == .date }.map(\.value)
+            let phones = entities.filter { $0.kind == .phone }.map(\.value)
+            checkEqual("probe line \(index) dates", dates, want.dates)
+            checkEqual("probe line \(index) phones", phones, want.phones)
+            if dates != want.dates || phones != want.phones { mismatchedLines += 1 }
+            if line.group == "date" && !dates.isEmpty { dateLines += 1 }
+            if line.group == "phone" && !phones.isEmpty { phoneLines += 1 }
+            if line.group == "negative" && !(dates.isEmpty && phones.isEmpty) {
+                negativeFalsePositives += 1
+            }
+            clockRows += dates.filter { $0.contains(":") }.count
+            currencyRows += phones.filter { $0.contains("$") }.count
+        }
+        checkEqual("probe mismatched lines", mismatchedLines, 0)
+        checkEqual("probe date lines with a date", dateLines, 20)
+        checkEqual("probe phone lines with a phone", phoneLines, 5)
+        checkEqual("probe negative line false positives", negativeFalsePositives, 0)
+        checkEqual("probe clock rows", clockRows, 0)
+        checkEqual("probe currency rows", currencyRows, 0)
+    }
+}
+
+// The exact spans the residual memo names: a leading word, a trailing clock, and
+// a leading weekday must not be part of the stored date.
+checkEqual(
+    "date span drops leading words",
+    entityValues(.date, in: "Due 2026-12-13"),
+    ["2026-12-13"]
+)
+checkEqual(
+    "date span drops a trailing clock",
+    entityValues(.date, in: "Dec 25 at 10:30"),
+    ["Dec 25"]
+)
+checkEqual(
+    "date span drops a leading weekday",
+    entityValues(.date, in: "Fri, Dec 25"),
+    ["Dec 25"]
+)
+
+// Rejected phone shapes: 7–9 digit order numbers and codes, plus the 10–12 digit
+// shapes the reference never generates (national trunk, toll free, 4-3-3).
+let rejectedPhoneShapes: [(String, String)] = [
+    ("seven digit order number", "Order 555-0142"),
+    ("seven digit grouped code", "PIN 123-45-67"),
+    ("eight digit grouped code", "1234 5678"),
+    ("nine digit grouped code", "12345-678"),
+    ("ten digit national trunk", "020 7946 0958"),
+    ("eleven digit toll free", "1-800-555-0100"),
+    ("ten digit 4-3-3 grouping", "1234-567-890"),
+    ("bare ten digit run", "1234567890"),
+]
+for (name, text) in rejectedPhoneShapes {
+    checkEqual("phone rejects \(name)", entityValues(.phone, in: text), [])
+}
+
+// The reference shapes survive: 10, 11, and 12 digits with separators.
+checkEqual(
+    "phone keeps ten digit national",
+    entityValues(.phone, in: "(415) 555-0100"),
+    ["(415) 555-0100"]
+)
+checkEqual(
+    "phone keeps eleven digit international",
+    entityValues(.phone, in: "+1 415 555 0100"),
+    ["+1 415 555 0100"]
+)
+checkEqual(
+    "phone keeps twelve digit international",
+    entityValues(.phone, in: "+44 20 7946 0958"),
+    ["+44 20 7946 0958"]
+)
+
+// MARK: Entity extraction v3 — overlap and duplicate safety
+
+let repeatedDateLine = EntityExtractor.extract(
+    from: [EntityExtractor.Line(text: "Fri, Dec 25 — Dec 25", lineID: 4_242)]
+)
+checkEqual(
+    "overlap yields one distinct date row",
+    repeatedDateLine.filter { $0.kind == .date }.count,
+    1
+)
+checkEqual(
+    "overlap keeps the matched span",
+    repeatedDateLine.filter { $0.kind == .date }.map(\.value),
+    ["Dec 25"]
+)
+checkEqual(
+    "overlap keeps the line id",
+    repeatedDateLine.filter { $0.kind == .date }.map(\.lineID),
+    [4_242]
+)
+checkEqual("overlap adds no other row", repeatedDateLine.count, 1)
+
+let repeatedMonthLine = EntityExtractor.extract(
+    from: [EntityExtractor.Line(text: "Dec 25, 2026 — Dec 25, 2026", lineID: 4_243)]
+)
+checkEqual("overlap yields one distinct month date row", repeatedMonthLine.count, 1)
+
+// MARK: v2 entity/score re-derivation (v2 generation, scratch database, synthetic lines)
 
 /// Value-free read of one asset, straight from the scratch file. Used to prove
 /// columns the app never displays (ocr_at, override) are untouched. Counts only:
@@ -1483,15 +1656,21 @@ do {
     check("rescore seeds no phone row", beforeRescored?.entityKinds["phone"] == nil)
     let unscoredBefore = try rescore.reviewRow(assetID: rescored)?.score
     check("rescore starts unscored", unscoredBefore == nil)
-    checkEqual("rescore done marker absent", try rescore.metaValue(EntityRescore.doneKey), nil)
+    checkEqual(
+        "rescore done marker absent",
+        try rescore.metaValue(EntityRescore.v2Keys.done),
+        nil
+    )
 
-    let candidates = try rescore.entityRescoreCandidates(limit: 10)
+    let candidates = try rescore.entityRescoreCandidates(
+        keys: EntityRescore.v2Keys, limit: 10
+    )
     checkEqual("rescore selects indexed assets", candidates, [rescored, scored])
     check("rescore never selects failed", !candidates.contains(failed))
     check("rescore never selects pending", !candidates.contains(pending))
     checkEqual(
         "rescore selection respects limit",
-        try rescore.entityRescoreCandidates(limit: 1),
+        try rescore.entityRescoreCandidates(keys: EntityRescore.v2Keys, limit: 1),
         [rescored]
     )
 
@@ -1530,7 +1709,7 @@ do {
         entityKinds: [.date]
     )
 
-    let firstBatch = try EntityRescore.runBatch(database: rescore)
+    let firstBatch = try EntityRescore.runBatch(database: rescore, keys: EntityRescore.v2Keys)
     checkEqual("rescore batch selected", firstBatch.selected, 2)
     checkEqual("rescore batch applied", firstBatch.applied, 2)
     check("rescore batch is not the last", !firstBatch.finished)
@@ -1570,21 +1749,26 @@ do {
     checkClose("rescore rebuilds a stale score", scoredRow?.score ?? -1, expectedScored.score)
     checkEqual("rescore rebuilds a stale reason", scoredRow?.reason, expectedScored.primaryReason)
 
-    let lastBatch = try EntityRescore.runBatch(database: rescore)
+    let lastBatch = try EntityRescore.runBatch(database: rescore, keys: EntityRescore.v2Keys)
     checkEqual("rescore finds nothing on the next batch", lastBatch.selected, 0)
     checkEqual("rescore applies nothing on the next batch", lastBatch.applied, 0)
     check("rescore records the done marker", lastBatch.finished)
     checkEqual(
         "rescore done marker stored",
-        try rescore.metaValue(EntityRescore.doneKey),
+        try rescore.metaValue(EntityRescore.v2Keys.done),
         "1"
     )
     checkEqual(
         "rescore selects nothing once recorded",
-        try rescore.entityRescoreCandidates(limit: 10),
+        try rescore.entityRescoreCandidates(keys: EntityRescore.v2Keys, limit: 10),
         []
     )
-    let repeatBatch = try EntityRescore.runBatch(database: rescore)
+    checkEqual(
+        "rescore cursor stops at the last id",
+        try rescore.metaValue(EntityRescore.v2Keys.cursor),
+        scored
+    )
+    let repeatBatch = try EntityRescore.runBatch(database: rescore, keys: EntityRescore.v2Keys)
     checkEqual("rescore pass is idempotent", repeatBatch.selected, 0)
     checkEqual("rescore pass stays at zero applied", repeatBatch.applied, 0)
 
@@ -1735,15 +1919,17 @@ do {
         return EntityRescore.rescore(input)
     }
 
-    let forward = try EntityRescore.advance(database: db, prepare: brokenPrepare)
+    let forward = try EntityRescore.advance(
+        database: db, keys: EntityRescore.v2Keys, prepare: brokenPrepare
+    )
     checkEqual("retry forward considers both assets", forward.selected, 2)
     checkEqual("retry forward applies the healthy asset", forward.applied, 1)
     check("retry forward is not finished", !forward.finished)
-    let retryListStored = try db.metaValue(EntityRescore.retryKey)
+    let retryListStored = try db.metaValue(EntityRescore.v2Keys.retry)
     check("retry remembers the constraint failure", retryListStored != nil)
     checkEqual(
         "retry cursor advances past the failed asset",
-        try db.entityRescoreCandidates(limit: 10),
+        try db.entityRescoreCandidates(keys: EntityRescore.v2Keys, limit: 10),
         []
     )
     checkClose(
@@ -1754,12 +1940,20 @@ do {
 
     // A relaunch with the leftover retry list sweeps it again.
     let relaunched = try VaultDatabase(url: retryURL)
-    let swept = try EntityRescore.runBatch(database: relaunched)
+    let swept = try EntityRescore.runBatch(database: relaunched, keys: EntityRescore.v2Keys)
     checkEqual("retry sweep applies the failed asset", swept.applied, 1)
     checkEqual("retry sweep attempts one id", swept.retries, 1)
     check("retry sweep finishes the pass", swept.finished)
-    checkEqual("retry sweep clears the retry list", try relaunched.metaValue(EntityRescore.retryKey), "{}")
-    checkEqual("retry sweep records the done marker", try relaunched.metaValue(EntityRescore.doneKey), "1")
+    checkEqual(
+        "retry sweep clears the retry list",
+        try relaunched.metaValue(EntityRescore.v2Keys.retry),
+        "{}"
+    )
+    checkEqual(
+        "retry sweep records the done marker",
+        try relaunched.metaValue(EntityRescore.v2Keys.done),
+        "1"
+    )
     let healedRow = try relaunched.reviewRow(assetID: broken)
     check("retry sweep writes a score", healedRow?.score != nil)
     checkEqual(
@@ -1769,7 +1963,7 @@ do {
     )
     checkEqual(
         "retry pass is idempotent",
-        try EntityRescore.runBatch(database: relaunched).applied,
+        try EntityRescore.runBatch(database: relaunched, keys: EntityRescore.v2Keys).applied,
         0
     )
 } catch {
@@ -1805,23 +1999,23 @@ do {
         )
     }
 
-    let first = try EntityRescore.advance(database: db, prepare: neverApplies)
+    let first = try EntityRescore.advance(database: db, keys: EntityRescore.v2Keys, prepare: neverApplies)
     checkEqual("cap forward attempts the asset", first.selected, 1)
     checkEqual("cap forward applies nothing", first.applied, 0)
     check("cap after one failure is not finished", !first.finished)
 
-    let second = try EntityRescore.advance(database: db, prepare: neverApplies)
+    let second = try EntityRescore.advance(database: db, keys: EntityRescore.v2Keys, prepare: neverApplies)
     checkEqual("cap sweep retries the asset", second.retries, 1)
     checkEqual("cap second attempt applies nothing", second.applied, 0)
     checkEqual("cap second attempt counts no final failure", second.failed, 0)
     check("cap after two failures is not finished", !second.finished)
 
-    let third = try EntityRescore.advance(database: db, prepare: neverApplies)
+    let third = try EntityRescore.advance(database: db, keys: EntityRescore.v2Keys, prepare: neverApplies)
     checkEqual("cap third attempt applies nothing", third.applied, 0)
     checkEqual("cap records the final failure", third.failed, 1)
     check("cap stops after the attempt cap", third.finished)
-    checkEqual("cap clears the retry list", try db.metaValue(EntityRescore.retryKey), "{}")
-    checkEqual("cap records the done marker", try db.metaValue(EntityRescore.doneKey), "1")
+    checkEqual("cap clears the retry list", try db.metaValue(EntityRescore.v2Keys.retry), "{}")
+    checkEqual("cap records the done marker", try db.metaValue(EntityRescore.v2Keys.done), "1")
     let stuckRow = try db.reviewRow(assetID: stuck)
     check("cap leaves the asset unscored", stuckRow?.score == nil)
     check(
@@ -1829,7 +2023,7 @@ do {
         rescoreSnapshot(capURL, assetID: stuck)?.entityKinds.isEmpty == true
     )
 
-    let fourth = try EntityRescore.advance(database: db, prepare: neverApplies)
+    let fourth = try EntityRescore.advance(database: db, keys: EntityRescore.v2Keys, prepare: neverApplies)
     checkEqual("cap pass stays idempotent", fourth.applied, 0)
     check("cap pass stays finished", fourth.finished)
 } catch {
@@ -1869,13 +2063,13 @@ do {
         )
     }
 
-    let forwardBatch = try EntityRescore.advance(database: db, prepare: forceConstraint)
+    let forwardBatch = try EntityRescore.advance(database: db, keys: EntityRescore.v2Keys, prepare: forceConstraint)
     checkEqual("batch forward considers every asset", forwardBatch.selected, 5)
     checkEqual("batch forward applies nothing", forwardBatch.applied, 0)
     check("batch forward is not finished", !forwardBatch.finished)
 
     func queuedRetries() throws -> Int {
-        guard let raw = try db.metaValue(EntityRescore.retryKey),
+        guard let raw = try db.metaValue(EntityRescore.v2Keys.retry),
               let data = raw.data(using: .utf8),
               let decoded = try? JSONDecoder().decode([String: Int].self, from: data) else {
             return -1
@@ -1884,7 +2078,7 @@ do {
     }
 
     let firstSweep = try EntityRescore.advance(
-        database: db, limit: 2, prepare: EntityRescore.rescore
+        database: db, limit: 2, keys: EntityRescore.v2Keys, prepare: EntityRescore.rescore
     )
     checkEqual("batch first sweep attempts the limit", firstSweep.retries, 2)
     checkEqual("batch first sweep applies the limit", firstSweep.applied, 2)
@@ -1892,7 +2086,7 @@ do {
     check("batch first sweep is not finished", !firstSweep.finished)
 
     let secondSweep = try EntityRescore.advance(
-        database: db, limit: 2, prepare: EntityRescore.rescore
+        database: db, limit: 2, keys: EntityRescore.v2Keys, prepare: EntityRescore.rescore
     )
     checkEqual("batch second sweep attempts the limit", secondSweep.retries, 2)
     checkEqual("batch second sweep applies the limit", secondSweep.applied, 2)
@@ -1900,7 +2094,7 @@ do {
     check("batch second sweep is not finished", !secondSweep.finished)
 
     let thirdSweep = try EntityRescore.advance(
-        database: db, limit: 2, prepare: EntityRescore.rescore
+        database: db, limit: 2, keys: EntityRescore.v2Keys, prepare: EntityRescore.rescore
     )
     checkEqual("batch third sweep attempts the remainder", thirdSweep.retries, 1)
     checkEqual("batch third sweep applies the remainder", thirdSweep.applied, 1)
@@ -1908,7 +2102,7 @@ do {
     check("batch third sweep finishes the pass", thirdSweep.finished)
     checkEqual(
         "batch records the done marker after the last sweep",
-        try db.metaValue(EntityRescore.doneKey),
+        try db.metaValue(EntityRescore.v2Keys.done),
         "1"
     )
     checkEqual(
@@ -1923,6 +2117,122 @@ do {
     checkEqual("batch sweep scores every asset", scoredEveryAsset, 5)
 } catch {
     check("rescore batch scratch database", false)
+}
+
+// MARK: v3 key isolation (versioned re-derivation)
+// A completed v2 pass must not hide the stale rows v3 exists to rewrite, and v3
+// must never reset, rewrite, or delete the v2 record. Scratch database,
+// synthetic lines, counts and booleans only.
+
+do {
+    checkEqual("v2 done key pinned", EntityRescore.v2Keys.done, "entities_rescored_v2")
+    checkEqual(
+        "v2 cursor key pinned",
+        EntityRescore.v2Keys.cursor,
+        "entities_rescored_v2_cursor"
+    )
+    checkEqual("v2 retry key pinned", EntityRescore.v2Keys.retry, "entities_rescored_v2_retry")
+    checkEqual("v3 done key pinned", EntityRescore.v3Keys.done, "entities_rescored_v3")
+    checkEqual(
+        "v3 cursor key pinned",
+        EntityRescore.v3Keys.cursor,
+        "entities_rescored_v3_cursor"
+    )
+    checkEqual("v3 retry key pinned", EntityRescore.v3Keys.retry, "entities_rescored_v3_retry")
+    checkEqual("active generation is v3", EntityRescore.activeKeys, EntityRescore.v3Keys)
+
+    let versionURL = tempDirectory.appendingPathComponent("rescore-version.sqlite")
+    let db = try VaultDatabase(url: versionURL)
+    let versionA = "synthetic-version-a"
+    let versionB = "synthetic-version-b"
+    try register(db, id: versionA, created: createdA)
+    try register(db, id: versionB, created: createdB)
+    for id in [versionA, versionB] {
+        let lines = try db.saveOCR(
+            assetID: id,
+            lines: [
+                ("Due 2026-12-13", 0.9, 0.05, 0.04, 0.90, 0.05),
+                ("Status 9:41", 0.9, 0.05, 0.10, 0.40, 0.05),
+            ],
+            engine: "synthetic",
+            languages: "synthetic"
+        )
+        // What the v2 pass stored for these lines: two detector spans, one of
+        // them a clock that v3 generation cannot produce.
+        try db.markIndexed(
+            id,
+            entities: [
+                ExtractedEntity(kind: .date, value: "Due 2026-12-13", lineID: lines[0].lineID),
+                ExtractedEntity(kind: .date, value: "9:41", lineID: lines[1].lineID),
+            ],
+            sourceGuess: nil,
+            sourceConfidence: nil,
+            usefulnessScore: nil,
+            usefulnessReason: nil
+        )
+    }
+    checkEqual(
+        "version fixture seeds two stale date rows",
+        rescoreSnapshot(versionURL, assetID: versionA)?.entityKinds["date"],
+        2
+    )
+
+    // A completed v2 pass: done marker, cursor at the last id, drained retry list.
+    try db.setMetaValue(EntityRescore.v2Keys.done, "1")
+    try db.setMetaValue(EntityRescore.v2Keys.cursor, versionB)
+    try db.setMetaValue(EntityRescore.v2Keys.retry, "{}")
+
+    checkEqual(
+        "v2 done marker does not short-circuit v3",
+        try db.entityRescoreCandidates(limit: 10),
+        [versionA, versionB]
+    )
+    checkEqual(
+        "v3 selection ignores the v2 marker",
+        try db.entityRescoreCandidates(keys: EntityRescore.v3Keys, limit: 10),
+        [versionA, versionB]
+    )
+
+    let v3Forward = try EntityRescore.runBatch(database: db)
+    checkEqual("v3 forward selects both assets", v3Forward.selected, 2)
+    checkEqual("v3 forward applies both assets", v3Forward.applied, 2)
+    let v3Sweep = try EntityRescore.runBatch(database: db)
+    check("v3 records its done marker", v3Sweep.finished)
+    checkEqual("v3 done marker stored", try db.metaValue(EntityRescore.v3Keys.done), "1")
+    checkEqual(
+        "v3 cursor stops at the last id",
+        try db.metaValue(EntityRescore.v3Keys.cursor),
+        versionB
+    )
+    checkEqual("v3 retry list drained", try db.metaValue(EntityRescore.v3Keys.retry), "{}")
+    checkEqual(
+        "v3 rewrites the stale rows with one date",
+        rescoreSnapshot(versionURL, assetID: versionA)?.entityKinds["date"],
+        1
+    )
+
+    // The v2 record is readable and untouched after the v3 pass.
+    checkEqual("v3 leaves the v2 done marker", try db.metaValue(EntityRescore.v2Keys.done), "1")
+    checkEqual("v3 leaves the v2 cursor", try db.metaValue(EntityRescore.v2Keys.cursor), versionB)
+    checkEqual("v3 leaves the v2 retry list", try db.metaValue(EntityRescore.v2Keys.retry), "{}")
+    checkEqual(
+        "v2 marker still short-circuits v2",
+        try db.entityRescoreCandidates(keys: EntityRescore.v2Keys, limit: 10),
+        []
+    )
+
+    // Re-running the completed v3 pass is a no-op.
+    let v3Repeat = try EntityRescore.runBatch(database: db)
+    checkEqual("v3 pass is idempotent", v3Repeat.selected, 0)
+    checkEqual("v3 pass stays at zero applied", v3Repeat.applied, 0)
+    check("v3 pass stays finished", v3Repeat.finished)
+    checkEqual(
+        "v3 rerun leaves the v3 cursor",
+        try db.metaValue(EntityRescore.v3Keys.cursor),
+        versionB
+    )
+} catch {
+    check("rescore version scratch database", false)
 }
 
 // MARK: v2 re-derivation cost (synthetic; aggregate timing only)
@@ -1972,7 +2282,7 @@ print(String(
     rescoreTimingMs
 ))
 
-print("Stage B1 + C1 + C2 + v2 harness: \(passed) checks passed, \(failures.count) failed")
+print("Stage B1 + C1 + C2 + v2/v3 harness: \(passed) checks passed, \(failures.count) failed")
 
 for failure in failures {
     print("FAIL: \(failure)")

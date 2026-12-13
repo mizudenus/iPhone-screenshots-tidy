@@ -403,7 +403,7 @@ final class VaultDatabase: @unchecked Sendable {
         }
     }
 
-    // MARK: - Entity/score re-derivation (v2)
+    // MARK: - Entity/score re-derivation (v2/v3)
 
     /// Tiny `meta` accessors (the table predates this pass). Keys and values are
     /// internal constants; nothing user-authored is stored here.
@@ -434,14 +434,19 @@ final class VaultDatabase: @unchecked Sendable {
         return text(statement, 0)
     }
 
-    /// Indexed assets the one-time v2 re-derivation has not reached yet, in
-    /// stable id order after the stored cursor. Empty once the done marker is
-    /// recorded. Pending, indexing, and failed rows never participate.
-    func entityRescoreCandidates(limit: Int) throws -> [String] {
+    /// Indexed assets the one-time re-derivation generation `keys` has not
+    /// reached yet, in stable id order after that generation's stored cursor.
+    /// Empty once that generation's done marker is recorded. Pending, indexing,
+    /// and failed rows never participate, and another generation's markers are
+    /// never read: a v2 done marker does not short-circuit the v3 pass.
+    func entityRescoreCandidates(
+        keys: EntityRescore.Keys = EntityRescore.activeKeys,
+        limit: Int
+    ) throws -> [String] {
         guard limit > 0 else { return [] }
         return try queue.sync {
-            guard try metaValueLocked(EntityRescore.doneKey) == nil else { return [] }
-            let cursor = (try metaValueLocked(EntityRescore.cursorKey)) ?? ""
+            guard try metaValueLocked(keys.done) == nil else { return [] }
+            let cursor = (try metaValueLocked(keys.cursor)) ?? ""
             let statement = try prepare(
                 """
                 SELECT id FROM asset
