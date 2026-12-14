@@ -43,6 +43,7 @@ requirements and their exact wording live in the specs and governance reports ci
 
 | 2026-12-14 | **R2.1 device tap pass: product-owner reported PASS** on the six synthetic fixtures (human-run on the installed `1a6ef62` build; real PhotoKit deletion to Recently Deleted; Keep/Done back-outs). Human evidence, NOT INSPECTABLE by bots; no per-asset log or counts recorded. Phase 4 device-side deletion evidence closed on the owner report; VoiceOver/Dynamic Type/N>1 share stay open human checks. | Product owner report; `AGENTS.md`; `docs/plan/PLAN.md` §6 |
 
+| 2026-12-14 | **Phase 4 closed; next phase is Phase 5 (minimal editor).** Product-owner choice after the owner-reported R2.1 device pass. Spec first: Nova drafts `docs/specs/phase5.md`; no editor code until the spec is approved. Any image/thumbnail storage or PhotoKit mutation needs an explicit privacy review first. | Product owner; `docs/plan/PLAN.md` §5 |
 ## How the loop works
 
 Brief → one writer per path → reviews (Echo for retrieval/schema, Vera for correctness/privacy/

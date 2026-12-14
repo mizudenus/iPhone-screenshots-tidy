@@ -49,13 +49,17 @@ Full rules: `AGENTS.md` (Hard constraints, Data governance) and
 | **2. Capture + filter** | Entities, usefulness, source app, cards, single-card export | **Done** | B1/C1 signed `e05b2f0`; entity candidate v3 `68bbc7c`; X0 export `f710a6c`; usefulness v1 upheld on the device corpus (`38af394`). Labels remain provisional. |
 | **3. Organize** | Multi-card export; semantic search | **Partial** | X1 multi-card export merged `0427afc`. Semantic search **parked NO-GO** (`reports/governance/csem6-ruling-2026-12-13.md`): OS model absent on fresh simulators, storage and paraphrase thresholds unmet. |
 | **4. Reviewed deletion** | Text-reviewed batch deletion of originals | **Merged; R2.1 integrated** | C-DEL-1…7 (C-DEL-2 amended 2026-12-14: no per-item ack); code C4-1…C4-10 APPROVED, merged `1c90ee3`. R1 merged `0d98c13`–`6045d3b`, gate PASS WITH GAPS. R2 merged `8866bbc`; C0 re-point `d7a923e`; Vera PASS (first paint p50/p95/p99 48.78/56.60/62.90 ms and Select-All walk 73.92/80.84/87.25 ms); O-1 `9e6c582`. R2.1 spec `4945653` + code `ab85946` merged `855c044`; Vera PASS at `855c044` (harness 1220, sim 23/23, p95 0.617 ms). Device tap pass: product-owner reported PASS 2026-12-14 (human-run, not bot-verifiable). |
-| **5. Editor** | Crop, annotate, redact | **Not started** | Any image/thumbnail storage needs its own privacy review before code. |
+| **5. Editor** | Crop, annotate, redact | **Scoping** (chosen 2026-12-14) | Nova drafting `docs/specs/phase5.md`; no code until spec approved. Any image/thumbnail storage or Photos mutation needs its own privacy review before code. |
 | **6. Release** | TestFlight, App Store, privacy manifest | **Not started** | Signing expires 2026-12-18. |
 
 ## 5. What happens next (ordered)
 
-1. **Choose the next phase**: release hardening (Phase 6) or the minimal editor (Phase 5).
-   Neither is scoped yet; Phase 6 carries the 2026-12-18 signing deadline.
+1. **Phase 5 — minimal editor (chosen 2026-12-14).** Spec first: Nova drafts
+   `docs/specs/phase5.md` (crop / annotate / redact, entry points, where an edited result
+   lives, export only via the share sheet unless ruled otherwise); no editor code until the
+   spec is approved. Any image/thumbnail storage or PhotoKit mutation needs an explicit
+   privacy review before code. Phase 6 (release hardening, signing deadline 2026-12-18) is
+   still unscoped and follows.
 2. **Remaining human device checks** (bots cannot do these): VoiceOver speech/focus, Dynamic
    Type AX-XXXL, real N>1 share/cancel and airplane-mode identity. The R2.1 device tap pass
    is reported PASS by the product owner (2026-12-14, six synthetic fixtures, human-run).

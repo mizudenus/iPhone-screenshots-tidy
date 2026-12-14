@@ -913,8 +913,19 @@ snapshots — current truth lives in `docs/plan/PLAN.md` and `AGENTS.md`.
 - Effect on the plan: the Phase 4 device-side deletion evidence is closed on the owner
   report (no deletion code or guardrail changed). Still open as human tasks: VoiceOver
   speech/focus, Dynamic Type AX-XXXL, real N>1 share/cancel and airplane-mode identity,
-  and signing renewal before 2026-12-18. Next: choose Phase 6 (release hardening) or
-  Phase 5 (minimal editor) and scope it in a spec before code.
+  and signing renewal before 2026-12-18.
+
+### 2026-12-14 — Next phase chosen: Phase 5 minimal editor (spec first)
+
+- After the owner reported the R2.1 device pass, Atlas asked which phase follows; the
+  product owner chose **Phase 5 — minimal editor** (crop / annotate / redact) over Phase 6
+  release hardening. Phase 6 remains unscoped and carries the 2026-12-18 signing deadline.
+- Charter rule applies: spec before code. Nova drafts `docs/specs/phase5.md`; no editor
+  code until the spec is approved. The hard constraints stand — no image or thumbnail
+  storage in the vault, no Photos mutation, no new permission/entitlement/network/third-
+  party SDK without an explicit privacy review; the share sheet stays the only egress.
+- Still open human tasks: VoiceOver speech/focus, Dynamic Type AX-XXXL, real N>1
+  share/cancel and airplane-mode identity, signing renewal before 2026-12-18.
 
 ---
 

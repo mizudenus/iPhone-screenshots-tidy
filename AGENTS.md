@@ -262,6 +262,11 @@ Duolingo case), so this app owns its OCR and its own full-text index.
   recorded (aggregate-only rule). Phase 4 device-side deletion evidence is closed on that
   owner report; VoiceOver speech/focus, Dynamic Type, and real N>1 share/cancel remain
   open human checks.
+- Phase 5 kickoff (2026-12-14): product-owner choice — Phase 5 **minimal editor**
+  (crop / annotate / redact) is the next phase; Phase 6 release hardening stays unscoped
+  (signing expires 2026-12-18). Spec first: Nova drafts `docs/specs/phase5.md`; no editor
+  code until the spec is approved. Any image/thumbnail storage or PhotoKit mutation needs
+  an explicit privacy review before code; share sheet stays the only egress.
 
 ## Team roster
 
