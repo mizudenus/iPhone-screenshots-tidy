@@ -157,9 +157,9 @@ enum ReviewChipFiltering {
     }
 }
 
-/// R2: a chip change in select mode clears the selection and acknowledgements
-/// and acks with the existing list-changed notice. Outside select mode it is
-/// silent. Pure so the behaviour is pinned off-device.
+/// R2: a chip change in select mode clears the selection and shows the
+/// existing list-changed notice. Outside select mode it is silent. Pure so the
+/// behaviour is pinned off-device.
 enum ReviewChipChange {
     static func notice(wasSelecting: Bool) -> String? {
         wasSelecting ? CleanupCopy.listChangedNotice : nil

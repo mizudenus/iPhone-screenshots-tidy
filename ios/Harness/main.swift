@@ -4,6 +4,12 @@ import SQLite3
 // Stage B1 data-layer harness. Runs on macOS against the app's Data sources only
 // (no PhotoKit, Vision, SwiftUI). Every fixture is synthetic; output is aggregate
 // pass/fail counts plus closed-vocabulary reason names and scores only.
+//
+// 2026-12-14 (product-owner amendment to C-DEL-2): the per-item "I reviewed
+// this" acknowledgement and its retention/clearing helpers were retired. T1
+// still shows every selected screenshot's text and saved cards, and Delete is
+// gated only on a non-empty, reviewable batch; the acknowledgement checks were
+// replaced with `CleanupBatch.isReviewable` gate checks.
 
 var passed = 0
 var failures: [String] = []
@@ -3096,91 +3102,38 @@ do {
         damagedReady.allSatisfy { $0.hasContent }
     )
 
-    // Acknowledgement invalidation (C4-2): an ack survives only for an item
-    // whose identifier and content are identical to the previously reviewed one.
+    // Delete gate after the 2026-12-14 product-owner amendment (C-DEL-2): T1
+    // no longer asks for a per-item acknowledgement. The one gate is a
+    // non-empty, reviewable batch, so pin `CleanupBatch.isReviewable` at the
+    // model level. The pre-confirm re-verification that runs inside the
+    // orchestrator is unchanged and still checked below.
     if let ncItem, let classBItem {
-        let previousBatch = CleanupBatch(items: [ncItem, classBItem])
-        let sameBatch = CleanupBatch(items: [ncItem, classBItem])
-        checkEqual(
-            "acks: unchanged items keep every acknowledgement",
-            CleanupBatchRules.retainedAcknowledgements(
-                acknowledged: Set(previousBatch.identifiers),
-                previous: previousBatch,
-                next: sameBatch
-            ),
-            Set(previousBatch.identifiers)
-        )
-        let changedLineItem = CleanupBatchItem(
-            assetID: ncItem.assetID,
-            decision: ncItem.decision,
-            reasons: ncItem.reasons,
-            lineCount: ncItem.lineCount,
-            cardCount: ncItem.cardCount,
-            ocrLines: ncItem.ocrLines + ["Synthetic late line"],
-            cards: ncItem.cards
-        )
-        checkEqual(
-            "acks: a changed OCR line drops that acknowledgement only",
-            CleanupBatchRules.retainedAcknowledgements(
-                acknowledged: Set(previousBatch.identifiers),
-                previous: previousBatch,
-                next: CleanupBatch(items: [changedLineItem, classBItem])
-            ),
-            [classBItem.assetID]
-        )
-        checkEqual(
-            "acks: an item left out of the batch keeps nothing",
-            CleanupBatchRules.retainedAcknowledgements(
-                acknowledged: Set(previousBatch.identifiers),
-                previous: previousBatch,
-                next: CleanupBatch(items: [classBItem])
-            ),
-            [classBItem.assetID]
+        check(
+            "gate: a one-item reviewable batch may delete",
+            CleanupBatch(items: [ncItem]).isReviewable
         )
         check(
-            "acks: no previous batch means no acknowledgement",
-            CleanupBatchRules.retainedAcknowledgements(
-                acknowledged: Set(previousBatch.identifiers),
-                previous: nil,
-                next: sameBatch
-            ).isEmpty
+            "gate: an N-item reviewable batch may delete",
+            CleanupBatch(items: [ncItem, classBItem]).isReviewable
         )
-        checkEqual(
-            "acks: a candidate reload keeps unchanged counts",
-            CleanupBatchRules.retainedAcknowledgements(
-                acknowledged: Set(previousBatch.identifiers),
-                previous: previousBatch,
-                candidates: candidates
-            ),
-            Set(previousBatch.identifiers)
+        check(
+            "gate: an empty batch may not delete",
+            !CleanupBatch(items: []).isReviewable
         )
-        let changedCandidate = CleanupCandidate(
-            assetID: ncCandidate.assetID,
-            createdAt: ncCandidate.createdAt,
-            score: ncCandidate.score,
-            decision: ncCandidate.decision,
-            lineCount: ncCandidate.lineCount + 1,
-            cardCount: ncCandidate.cardCount,
-            hasOCRText: ncCandidate.hasOCRText,
-            hasCardContent: ncCandidate.hasCardContent
+        let noContentItem = CleanupBatchItem(
+            assetID: "synthetic-cleanup-gate-no-content",
+            decision: nil,
+            reasons: [],
+            lineCount: 0,
+            cardCount: 0,
+            ocrLines: [],
+            cards: []
         )
-        checkEqual(
-            "acks: a candidate reload drops a changed item",
-            CleanupBatchRules.retainedAcknowledgements(
-                acknowledged: Set(previousBatch.identifiers),
-                previous: previousBatch,
-                candidates: [changedCandidate]
-                    + candidates.filter { $0.assetID != changedCandidate.assetID }
-            ),
-            [classBItem.assetID]
+        check(
+            "gate: one no-content item blocks the whole batch",
+            !CleanupBatch(items: [ncItem, noContentItem]).isReviewable
         )
     }
-    let failedReviewState = CleanupBatchRules.snapshotFailedState()
-    check("acks: a failed snapshot clears the batch", failedReviewState.batch == nil)
-    check(
-        "acks: a failed snapshot clears every acknowledgement",
-        failedReviewState.acknowledged.isEmpty
-    )
 
     // C4-7: no trapping uniquing anywhere on the deletion path.
     let duplicateIndex = CleanupBatchRules.byIdentifier([ncCandidate, ncCandidate])
@@ -4072,16 +4025,13 @@ do {
         filterCount: 1, filterKeptCount: 0
     ))
 
-    // D9.5: filter change clears selection and acknowledgements.
+    // D9.5: filter change clears the selection.
     selection = CleanupSelection()
     _ = selection.selectAll(
         [d, r], filter: .all, exactFilterCount: 2, exactFilterKeptCount: 0
     )
-    selection.setAcknowledged(true, for: d.assetID)
     selection.clear()
     check("D9: filter change clearing removes every selection", selection.isEmpty)
-    check("D9: filter change clearing removes every acknowledgement",
-          selection.acknowledged.isEmpty)
 
     // D9.6: later pages never grow the selection silently.
     let p1 = [syntheticSelectionCandidate("d9-page-1"),
@@ -4097,12 +4047,11 @@ do {
     checkEqual("D9: a later page adds no selections", selection.count, 3)
     check("D9: a later page reports no list change", !later.changed)
 
-    // D9.7: a changed selected tile is unchecked and its ack cleared.
+    // D9.7: a changed selected tile is unchecked.
     selection = CleanupSelection()
     _ = selection.selectAll(
         [d, r], filter: .all, exactFilterCount: 2, exactFilterKeptCount: 0
     )
-    selection.setAcknowledged(true, for: d.assetID)
     let changed = syntheticSelectionCandidate(
         d.assetID, decision: .keep, ocr: true
     )
@@ -4110,8 +4059,6 @@ do {
     check("D9: a changed selected tile reports a list change", reconcileChange.changed)
     check("D9: a changed selected tile is unchecked",
           !selection.contains(d.assetID))
-    check("D9: a changed selected tile loses its acknowledgement",
-          !selection.isAcknowledged(d.assetID))
     checkEqual("D9: the other selected tile survives", selection.count, 1)
     checkEqual(
         "D9: the list-changed copy is exact",
@@ -4137,9 +4084,8 @@ do {
     check("D9: Deselect All removes everything", selection.isEmpty)
     check("D9: Deselect All clears Kept selections too",
           !selection.contains(kept[0].assetID))
-    check("D9: Deselect All is non-destructive and acknowledged",
+    check("D9: Deselect All is non-destructive and reports the change",
           cleared.changed && cleared.removed.count == 4)
-    check("D9: Deselect All clears acknowledgements", selection.acknowledged.isEmpty)
 }
 
 // D9.9 (Sentinel O-1): Select All pages through the whole filter in shipped

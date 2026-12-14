@@ -297,7 +297,6 @@ struct CleanupSelectionChange: Equatable {
 /// PhotoKit call, vault write, marker write, fetch, or log.
 struct CleanupSelection: Equatable {
     private(set) var items: [String: CleanupCandidate] = [:]
-    private(set) var acknowledged: Set<String> = []
 
     var count: Int { items.count }
     var isEmpty: Bool { items.isEmpty }
@@ -306,23 +305,18 @@ struct CleanupSelection: Equatable {
     var selectedNonKeptCount: Int { items.values.filter { !$0.isKept }.count }
 
     func contains(_ assetID: String) -> Bool { items[assetID] != nil }
-    func isAcknowledged(_ assetID: String) -> Bool { acknowledged.contains(assetID) }
 
     /// Used only by the explicit Try Again path, which rebuilds a selection
     /// from newly verified candidates. Never a restore of prior state.
-    mutating func replaceSelection(
-        _ candidates: [CleanupCandidate], acknowledged: Set<String> = []
-    ) {
+    mutating func replaceSelection(_ candidates: [CleanupCandidate]) {
         items.removeAll()
         for candidate in candidates where items[candidate.assetID] == nil {
             items[candidate.assetID] = candidate
         }
-        self.acknowledged = acknowledged.intersection(items.keys)
     }
 
     mutating func clear() {
         items.removeAll()
-        acknowledged.removeAll()
     }
 
     mutating func deselectAll() -> CleanupSelectionChange {
@@ -336,7 +330,6 @@ struct CleanupSelection: Equatable {
     mutating func remove(_ assetID: String) -> CleanupSelectionChange {
         var change = CleanupSelectionChange()
         guard items.removeValue(forKey: assetID) != nil else { return change }
-        acknowledged.remove(assetID)
         change.changed = true
         change.removed = [assetID]
         return change
@@ -348,7 +341,6 @@ struct CleanupSelection: Equatable {
         var change = CleanupSelectionChange()
         guard candidate.hasContent else { return change }
         if items.removeValue(forKey: candidate.assetID) != nil {
-            acknowledged.remove(candidate.assetID)
             change.changed = true
             change.removed = [candidate.assetID]
             return change
@@ -359,7 +351,6 @@ struct CleanupSelection: Equatable {
             return change
         }
         items[candidate.assetID] = candidate
-        acknowledged.remove(candidate.assetID)
         change.changed = true
         change.added = [candidate.assetID]
         return change
@@ -392,7 +383,6 @@ struct CleanupSelection: Equatable {
                   !items.keys.contains(candidate.assetID),
                   seen.insert(candidate.assetID).inserted else { continue }
             items[candidate.assetID] = candidate
-            acknowledged.remove(candidate.assetID)
             change.added.insert(candidate.assetID)
             change.changed = true
         }
@@ -422,29 +412,15 @@ struct CleanupSelection: Equatable {
             : CleanupCopy.selectAll
     }
 
-    mutating func setAcknowledged(_ value: Bool, for assetID: String) {
-        guard items[assetID] != nil else { return }
-        if value {
-            acknowledged.insert(assetID)
-        } else {
-            acknowledged.remove(assetID)
-        }
-    }
-
-    mutating func setAcknowledgements(_ acknowledged: Set<String>) {
-        self.acknowledged = acknowledged.intersection(items.keys)
-    }
-
     /// R1-5 no silent growth: loading a page never adds selections. A loaded
-    /// tile whose decision or content changed is unchecked, its ack cleared,
-    /// and the caller shows the list-changed notice.
+    /// tile whose decision or content changed is unchecked and the caller shows
+    /// the list-changed notice.
     mutating func reconcile(loaded: [CleanupCandidate]) -> CleanupSelectionChange {
         var change = CleanupSelectionChange()
         for candidate in loaded {
             guard let selected = items[candidate.assetID] else { continue }
             if selected.selectionFingerprint != candidate.selectionFingerprint {
                 items.removeValue(forKey: candidate.assetID)
-                acknowledged.remove(candidate.assetID)
                 change.changed = true
                 change.removed.insert(candidate.assetID)
             }
@@ -678,65 +654,6 @@ enum CleanupBatchRules {
             map[candidate.assetID] = candidate
         }
         return map
-    }
-
-    /// Acknowledgements that may survive a new batch (C4-2). Only an item whose
-    /// identifier *and* content are identical to the item the user just
-    /// reviewed keeps its "I reviewed this"; a changed line, card, decision, or
-    /// reason drops it.
-    static func retainedAcknowledgements(
-        acknowledged: Set<String>,
-        previous: CleanupBatch?,
-        next: CleanupBatch
-    ) -> Set<String> {
-        guard !acknowledged.isEmpty, let previous else { return [] }
-        var previousByID: [String: CleanupBatchItem] = [:]
-        previousByID.reserveCapacity(previous.items.count)
-        for item in previous.items where previousByID[item.assetID] == nil {
-            previousByID[item.assetID] = item
-        }
-        var kept: Set<String> = []
-        for item in next.items where acknowledged.contains(item.assetID) {
-            if previousByID[item.assetID] == item { kept.insert(item.assetID) }
-        }
-        return kept
-    }
-
-    /// Coarse acknowledgement retention for a candidate reload, where only the
-    /// candidate's own content counts are available. The exact item-equality
-    /// check runs again when the review sheet is reopened (C4-2).
-    static func retainedAcknowledgements(
-        acknowledged: Set<String>,
-        previous: CleanupBatch?,
-        candidates: [CleanupCandidate]
-    ) -> Set<String> {
-        guard !acknowledged.isEmpty, let previous else { return [] }
-        let byID = byIdentifier(candidates)
-        var kept: Set<String> = []
-        for item in previous.items where acknowledged.contains(item.assetID) {
-            guard let candidate = byID[item.assetID] else { continue }
-            guard candidate.reasons == item.reasons,
-                  candidate.decision == item.decision,
-                  candidate.lineCount == item.lineCount,
-                  candidate.cardCount == item.cardCount,
-                  candidate.hasOCRText
-                    == CleanupContent.ocrLinesHaveContent(item.ocrLines),
-                  candidate.hasCardContent == !item.cards.isEmpty else { continue }
-            kept.insert(item.assetID)
-        }
-        return kept
-    }
-
-    /// Review state the sheet falls back to when the prepared batch no longer
-    /// matches live data (C4-2): no batch, no acknowledgement. Shared so the
-    /// decision is pinned off-device instead of living only in the view.
-    struct ReviewState: Equatable {
-        var batch: CleanupBatch?
-        var acknowledged: Set<String>
-    }
-
-    static func snapshotFailedState() -> ReviewState {
-        ReviewState(batch: nil, acknowledged: [])
     }
 }
 
@@ -1223,7 +1140,6 @@ enum CleanupCopy {
     static let noContentBadge = "No text to review"
     static let noReviewContent =
         "This screenshot has no text and no saved card, so there is nothing to review. It can't be deleted here."
-    static let ackTitle = "I reviewed this"
     static let keepInPhotos = "Keep in Photos"
     static let select = "Select"
     static let done = "Done"

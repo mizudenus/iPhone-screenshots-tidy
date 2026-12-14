@@ -50,8 +50,8 @@ struct CleanupView: View {
     @State private var pageFailed = false
     @State private var countsFailed = false
     @State private var selectMode = false
-    /// In-memory, session-only selection + acknowledgements. Cleared on
-    /// deselect, filter change, back-out, and relaunch (C-DEL-2).
+    /// In-memory, session-only selection. Cleared on deselect, filter change,
+    /// back-out, and relaunch (C-DEL-2).
     @State private var selection = CleanupSelection()
     /// True while a tapped Select All walks the filter's pages (Sentinel O-1).
     /// In-memory only; it never deletes or persists anything.
@@ -839,13 +839,6 @@ struct CleanupView: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
 
-                Toggle(
-                    CleanupCopy.ackTitle,
-                    isOn: ackBinding(for: item)
-                )
-                .frame(minHeight: 44)
-                .accessibilityIdentifier("cleanup.review.ack")
-
                 Button(CleanupCopy.keepInPhotos) {
                     keepInPhotos(item)
                 }
@@ -910,15 +903,6 @@ struct CleanupView: View {
         .accessibilityIdentifier("cleanup.review.card")
     }
 
-    private func ackBinding(for item: CleanupBatchItem) -> Binding<Bool> {
-        Binding(
-            get: { selection.isAcknowledged(item.assetID) },
-            set: { isOn in
-                selection.setAcknowledged(isOn, for: item.assetID)
-            }
-        )
-    }
-
     private func reviewFooter(_ batch: CleanupBatch) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(CleanupCopy.footer)
@@ -934,7 +918,7 @@ struct CleanupView: View {
             }
             .buttonStyle(.borderedProminent)
             .tint(.red)
-            .disabled(!allReviewed)
+            .disabled(!canDelete)
             .accessibilityIdentifier("cleanup.review.delete")
         }
         .padding(.horizontal, 16)
@@ -942,9 +926,13 @@ struct CleanupView: View {
         .background(.bar)
     }
 
-    private var allReviewed: Bool {
-        guard let batch, !batch.items.isEmpty, batch.isReviewable else { return false }
-        return batch.items.allSatisfy { selection.isAcknowledged($0.assetID) }
+    /// 2026-12-14 product-owner amendment: T1 no longer requires a per-item
+    /// "I reviewed this". Delete is enabled as soon as a non-empty, reviewable
+    /// batch is shown; the single confirm alert and the system dialog stay, and
+    /// the run still re-verifies the batch before any PhotoKit call.
+    private var canDelete: Bool {
+        guard let batch, !batch.items.isEmpty else { return false }
+        return batch.isReviewable
     }
 
     // MARK: - Selection
@@ -973,9 +961,9 @@ struct CleanupView: View {
         }
     }
 
-    /// Keep, Done, and every back-out share this path: clear the selection and
-    /// acknowledgements, leave select mode, show no alert, and touch neither
-    /// PhotoKit nor the vault.
+    /// Keep, Done, and every back-out share this path: clear the selection,
+    /// leave select mode, show no alert, and touch neither PhotoKit nor the
+    /// vault.
     private func backOut() {
         selection.clear()
         selectMode = false
@@ -1015,23 +1003,15 @@ struct CleanupView: View {
 
         let ids = orderedSelectedIDs()
         guard !ids.isEmpty else { return }
-        let previous = batch
         guard let prepared = await model.prepareCleanupBatch(ids: ids) else {
-            // C4-2: a snapshot that no longer verifies keeps no batch and no
-            // acknowledgement alive. The selection is removed visibly.
+            // C4-2: a snapshot that no longer verifies keeps no batch alive.
+            // The selection is removed visibly.
             batch = nil
             selection.clear()
             showNotice(CleanupCopy.listChangedNotice)
             await loadFirstPage()
             return
         }
-        // Reuse an acknowledgement only for an item whose content is unchanged.
-        let keptAcks = CleanupBatchRules.retainedAcknowledgements(
-            acknowledged: selection.acknowledged,
-            previous: previous,
-            next: prepared
-        )
-        selection.setAcknowledgements(keptAcks)
         batch = prepared
         showReview = true
     }
@@ -1048,7 +1028,7 @@ struct CleanupView: View {
     // MARK: - Confirm and run
 
     private func requestConfirm() async {
-        guard let batch, allReviewed else { return }
+        guard let batch, canDelete else { return }
         guard model.hasFullPhotoAccess || usesPreviewFixtures else {
             summary = CleanupRunSummary(
                 selected: batch.identifiers.count,
@@ -1106,7 +1086,6 @@ struct CleanupView: View {
             .keys
             .sorted()
         guard !stayed.isEmpty else { return }
-        let previous = batch
         let prepared: CleanupBatch?
         if usesPreviewFixtures {
             prepared = previewBatch(ids: stayed)
@@ -1119,11 +1098,6 @@ struct CleanupView: View {
             await load()
             return
         }
-        let keptAcks = CleanupBatchRules.retainedAcknowledgements(
-            acknowledged: selection.acknowledged,
-            previous: previous,
-            next: prepared
-        )
         let retryCandidates: [CleanupCandidate]
         if usesPreviewFixtures {
             let known = candidates + previewCandidates
@@ -1131,8 +1105,8 @@ struct CleanupView: View {
                 known.first(where: { $0.assetID == id })
             }
         } else {
-            // Load the stayed items' live candidates so the acknowledgements
-            // bind to real items, including in the Review-seeded flow.
+            // Load the stayed items' live candidates so the retry selection
+            // binds to real items, including in the Review-seeded flow.
             var loaded: [CleanupCandidate] = []
             for id in stayed {
                 if let candidate = await model.loadCleanupCandidate(assetID: id) {
@@ -1141,7 +1115,7 @@ struct CleanupView: View {
             }
             retryCandidates = loaded
         }
-        selection.replaceSelection(retryCandidates, acknowledged: keptAcks)
+        selection.replaceSelection(retryCandidates)
         batch = prepared
         self.summary = nil
         phase = .ready
@@ -1298,8 +1272,7 @@ struct CleanupView: View {
     }
 
     /// R1-5: a later page never adds selections. A changed or vanished selected
-    /// tile is unchecked and its acknowledgement removed, with the shipped
-    /// list-changed notice.
+    /// tile is unchecked, with the shipped list-changed notice.
     private func reconcileSelection() {
         let change = selection.reconcile(loaded: candidates)
         if change.changed {
@@ -1508,7 +1481,6 @@ struct CleanupView: View {
         case .confirm:
             let selected = Array(candidates.filter { !$0.isKept }.prefix(2))
             selection.replaceSelection(selected)
-            selection.setAcknowledgements(Set(selected.map(\.assetID)))
             batch = CleanupPreviewFixtures.batch
             phase = .ready
             showReview = true
