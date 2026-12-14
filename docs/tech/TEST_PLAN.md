@@ -39,7 +39,7 @@ Last updated: 2026-12-14.
 | F3 search (Duolingo, states, latency) | sim/device gate (`searchHits`, p95) + harness | Gate | Verifiable; VoiceOver speech human |
 | F4 entities/usefulness/source app/cards | harness parity tests + device entity counts | Harness | Verifiable |
 | F5 export X0/X1 | harness serializers; launch sweep runtime | Harness + sim | File cleanup verifiable; share/tap NOT INSPECTABLE |
-| F6 cleanup C-DEL-1…7 | harness C4/D9–D13; sim static states | Harness + sim | Selection model verifiable; taps NOT INSPECTABLE |
+| F6 cleanup C-DEL-1…7 | harness C4/D9–D13; sim static states | Harness + sim | Selection model verifiable; taps NOT INSPECTABLE. C-DEL-2 amended 2026-12-14: no per-item ack; gate PASS at `855c044` (harness 1220, 4 synthetic T1 screens) |
 | F6.8–F6.11 R1 grid/Select All/Keep | harness (model), sim screenshots (static) | Harness | Gated at `6045d3b` (harness 1040, 7 synthetic screens); checkmarks/notices tap-dependent; device p95 unmeasured |
 | F6.12–F6.15 R2 chips/per-chip Select All/**Review N…** | harness (chip order/counts/identifiers, tile VoiceOver, action titles), sim static screens | Harness | Gated at `9e6c582` (harness 1227, sim 23/23, 20 keys); taps/VoiceOver speech/Dynamic Type NOT INSPECTABLE; O-2 residual, O-3 accepted limitation, O-4 wording open |
 | F7 semantic search | none | — | Parked; must prove offline model first |

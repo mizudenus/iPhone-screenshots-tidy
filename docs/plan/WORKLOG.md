@@ -868,6 +868,37 @@ snapshots — current truth lives in `docs/plan/PLAN.md` and `AGENTS.md`.
   reviewed → Delete → iOS confirm → Recently Deleted) remains with the product owner.
   No deletion has been run.
 
+### 2026-12-14 — Phase 4 R2.1: per-item acknowledgement removed
+
+- Product-owner ruling: Delete must be available directly with Keep; the per-item
+  **I reviewed this** toggle is not wanted. Atlas surfaced the C-DEL-2 impact and asked;
+  the owner chose "keep T1, enable Delete": T1 still shows every selected screenshot's
+  date/tag, recognized text, saved cards, and **Keep in Photos**, and
+  **Delete N screenshots…** is enabled on entry for a non-empty, reviewable batch (1–50).
+- Nova amended the binding spec (`4945653`): §3.1/§3.4/§3.7/§3.8 T1 rows, §4 safety rows,
+  §6 C-DEL-1 tail clause and the whole C-DEL-2 paragraph, §6.8 A-3, §7 D2/D11/D15/D16,
+  §8 rulings 17/19/22, §9 approval row. `cleanup.review.ack` is retired; T1 VoiceOver
+  focus goes to Keep in Photos / Delete, which announces enabled.
+- Iris (`ab85946`) removed the toggle, `ackBinding`, `allReviewed`, `CleanupCopy.ackTitle`,
+  the `CleanupSelection.acknowledged` API, both `retainedAcknowledgements` overloads, and
+  the review-state helpers; `canDelete` = non-empty and `CleanupBatch.isReviewable`; the
+  same gate guards `requestConfirm`. Harness −11 ack checks +4 `isReviewable` gate checks
+  → 1220/0; typecheck 0 errors (iPhoneOS 27.2 SDK); Debug build OK; her own sim gate PASS.
+- Merged `0c047fb` (code) and `855c044` (spec). Atlas on merged main: harness 1220/0,
+  typecheck 0 errors, sim gate PASS (23/23, 939 lines, 23 hits, 20 keys,
+  `backupExcluded`).
+- Vera's independent gate at `855c044` is **PASS**: harness 1220/0; typecheck 0 errors;
+  sim gate PASS with a fresh `gate.json` (worst p95 0.617 ms); four fresh synthetic T1
+  screens (no toggle, Delete enabled on entry at 1 and 2 items, Kept line intact, T2 copy
+  unchanged); static audit — one `performChanges`, cap 50, `.limited` blocked at four
+  layers, pre-confirm `verifyCleanupBatch` and orchestrator C4-1 re-verify intact, no
+  plist/entitlement/DDL/network diff. C0 declared delta (no query/SQL/schema change).
+- NOT INSPECTABLE: every tap path, the SwiftUI alert handoff, the PhotoKit system dialog,
+  real deletion and Recently Deleted, VoiceOver speech/focus, Dynamic Type, `.limited` as
+  a real state, device pacing. The six-fixture device tap pass stays with the product
+  owner; no deletion has been run. The C-DEL-1 clause change is carried in Sentinel's
+  final sign-off diff.
+
 ---
 
 ## Appendix A — Reference implementations from initial research

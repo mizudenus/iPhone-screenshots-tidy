@@ -48,18 +48,18 @@ Full rules: `AGENTS.md` (Hard constraints, Data governance) and
 | **1. Ingestion + search** | PhotoKit screenshots, Vision OCR, FTS5, search UI | **Done** | Sim gate 2026-12-12; device 1,100/1,100 then full library 14,979/14,979 indexed, 0 failed, 547,855 OCR lines; search p95 6.54 ms at 40,181 lines (gate 30 ms); Duolingo 23/23. |
 | **2. Capture + filter** | Entities, usefulness, source app, cards, single-card export | **Done** | B1/C1 signed `e05b2f0`; entity candidate v3 `68bbc7c`; X0 export `f710a6c`; usefulness v1 upheld on the device corpus (`38af394`). Labels remain provisional. |
 | **3. Organize** | Multi-card export; semantic search | **Partial** | X1 multi-card export merged `0427afc`. Semantic search **parked NO-GO** (`reports/governance/csem6-ruling-2026-12-13.md`): OS model absent on fresh simulators, storage and paraphrase thresholds unmet. |
-| **4. Reviewed deletion** | Text-reviewed batch deletion of originals | **Merged; R2 integrated** | C-DEL-1…7 canonical; code C4-1…C4-10 APPROVED, merged `1c90ee3`. R1 merged `0d98c13`–`6045d3b`, gate PASS WITH GAPS. R2 (tag groups, per-chip Select All, **Review N…** action) merged `8866bbc`; C0 re-point `d7a923e`; Vera PASS at `d7a923e` (first paint p50/p95/p99 48.78/56.60/62.90 ms and Select-All walk 73.92/80.84/87.25 ms); O-1 `9e6c582`, Vera delta PASS (harness 1227, sim 23/23, p95 0.223 ms). Device tap pass pending. |
+| **4. Reviewed deletion** | Text-reviewed batch deletion of originals | **Merged; R2.1 integrated** | C-DEL-1…7 (C-DEL-2 amended 2026-12-14: no per-item ack); code C4-1…C4-10 APPROVED, merged `1c90ee3`. R1 merged `0d98c13`–`6045d3b`, gate PASS WITH GAPS. R2 merged `8866bbc`; C0 re-point `d7a923e`; Vera PASS (first paint p50/p95/p99 48.78/56.60/62.90 ms and Select-All walk 73.92/80.84/87.25 ms); O-1 `9e6c582`. R2.1 spec `4945653` + code `ab85946` merged `855c044`; Vera PASS at `855c044` (harness 1220, sim 23/23, p95 0.617 ms). Device tap pass pending. |
 | **5. Editor** | Crop, annotate, redact | **Not started** | Any image/thumbnail storage needs its own privacy review before code. |
 | **6. Release** | TestFlight, App Store, privacy manifest | **Not started** | Signing expires 2026-12-18. |
 
 ## 5. What happens next (ordered)
 
-1. **Device pass of R2.** The `9e6c582` build is installed on the connected iPhone. Run the
-   tap pass on the approved synthetic fixtures: Review → chips → Select/Select All (title
-   **N Selected**) → **Review N…** → per-item **I reviewed this** → **Delete N screenshots…**
-   → iOS confirm → Recently Deleted; plus Keep/Done back-out. This is the last missing
-   device evidence and the deletion step still needs the user's explicit approval at the
-   phone. R2 is otherwise merged and gated (harness 1227, sim 23/23, C0 first paint p50 48.8 / p95 56.6 ms).
+1. **Device pass of R2.1.** Rebuild/install the `855c044` build, then run the tap pass on the
+   approved synthetic fixtures: Review → chips → Select/Select All (title **N Selected**) →
+   **Review N…** → T1 shows the text with **Delete N screenshots…** already enabled → iOS
+   confirm → Recently Deleted; also try **Keep in Photos**, Keep and Done back-outs. This is
+   the last missing device evidence and the deletion step still needs the user's explicit
+   approval at the phone. R2.1 is otherwise merged and gated (harness 1220, sim 23/23).
 2. **Human device checks** (bots cannot do these): VoiceOver speech/focus, Dynamic Type
    AX-XXXL, Recently Deleted placement, real tap flows, real N>1 share/cancel.
 3. **Signing renewal** before 2026-12-18.

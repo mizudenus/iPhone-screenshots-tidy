@@ -148,7 +148,8 @@ Duolingo case), so this app owns its OCR and its own full-text index.
 - Phase 4 scoping (2026-12-13): Nova's `docs/specs/phase4.md` draft merged at `a386148`
   — reviewed deletion of originals, **spec only**; no deletion code, `performChanges`,
   schema, permission, or tab change exists. Hard rules restated: nothing is ever deleted
-  automatically; text review is mandatory per item; one PhotoKit delete request for the
+  automatically; text review is mandatory per item (amended 2026-12-14: text is still shown
+  per item, but the per-item acknowledgement was removed); one PhotoKit delete request for the
   explicitly confirmed selection; originals land in Recently Deleted and the app offers no
   purge; cards survive; evidence is aggregate-only; no new permission, entitlement,
   background mode, or network. Atlas rulings (DEV_PLAN): Cleanup entry in the Review
@@ -236,6 +237,27 @@ Duolingo case), so this app owns its OCR and its own full-text index.
   NOT INSPECTABLE: every tap path, real PhotoKit deletion and Recently Deleted,
   VoiceOver, Dynamic Type, `.limited` as a real state, device C0/frame pacing. The R2
   device build is installed; the six-fixture tap pass remains with the product owner.
+- Phase 4 R2.1 (2026-12-14): product-owner ruling amends C-DEL-2 — the per-item
+  **I reviewed this** acknowledgement is removed. T1 still opens with each selected
+  screenshot's date/tag, recognized text, saved cards, and **Keep in Photos**, and
+  **Delete N screenshots…** is enabled on entry for a non-empty, reviewable batch (1–50).
+  The single confirm alert, iOS system dialog, pre-confirm re-verification (C4-1/C4-2),
+  Recently Deleted-only, 50-cap, `.limited` blocking, marker rules, the one
+  `performChanges` site, schema, permissions, and the 20 gate keys are unchanged. Nova's
+  spec amendment `4945653` retired `cleanup.review.ack` and updated §3.4/§3.7/§4/§6/§7/§9
+  plus D2/D11/D15/D16; Iris `ab85946` removed the toggle and the acknowledgement plumbing
+  (harness 1227 → 1220, −11 ack checks, +4 `CleanupBatch.isReviewable` gate checks).
+  Merged at `0c047fb` (code) and `855c044` (spec + docs). Atlas on merged main: harness
+  1220/0, typecheck 0 errors (iPhoneOS 27.2 SDK), sim 23/23, 939 lines, 23 hits, 20 keys,
+  `backupExcluded` true. Vera's independent gate at `855c044` is **PASS**: harness 1220/0,
+  typecheck 0 errors, sim gate PASS with fresh `gate.json` (worst p95 0.617 ms), four
+  fresh synthetic T1 screens (no toggle, Delete enabled on entry, 1- and 2-item), one
+  `performChanges` site, cap 50, `.limited` blocked at four layers; C0 is a declared delta
+  (no query/SQL/schema change). NOT INSPECTABLE: every tap path, the SwiftUI alert
+  handoff, the PhotoKit system dialog, real deletion and Recently Deleted, VoiceOver
+  speech/focus, Dynamic Type, `.limited` as a real state, device pacing. The amended
+  C-DEL-1 clause is carried in Sentinel's final sign-off scope; the six-fixture device
+  tap pass remains with the product owner.
 
 ## Team roster
 
@@ -338,8 +360,10 @@ the reason stated in the brief. Do not schedule "just in case" reviews or design
   automatic deletion. Source-app guesses show confidence and remain correctable. Chat and
   tool output are server-bound, so treat them as an external transfer: report aggregate
   counts only, never filenames, OCR text, or device identifiers.
-- **Deletion:** text review is mandatory before deleting a useful screenshot; every batch
-  is confirmed in iOS and lands in Recently Deleted. No bot may weaken this.
+- **Deletion:** T1 always shows each selected screenshot's text and saved cards per item;
+  a per-item acknowledgement is not required (product-owner ruling 2026-12-14, amending
+  C-DEL-2). Every batch is still confirmed in iOS and lands in Recently Deleted. No bot may
+  weaken this.
 
 ## Phase 1 backlog
 
