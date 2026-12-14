@@ -48,26 +48,19 @@ Full rules: `AGENTS.md` (Hard constraints, Data governance) and
 | **1. Ingestion + search** | PhotoKit screenshots, Vision OCR, FTS5, search UI | **Done** | Sim gate 2026-12-12; device 1,100/1,100 then full library 14,979/14,979 indexed, 0 failed, 547,855 OCR lines; search p95 6.54 ms at 40,181 lines (gate 30 ms); Duolingo 23/23. |
 | **2. Capture + filter** | Entities, usefulness, source app, cards, single-card export | **Done** | B1/C1 signed `e05b2f0`; entity candidate v3 `68bbc7c`; X0 export `f710a6c`; usefulness v1 upheld on the device corpus (`38af394`). Labels remain provisional. |
 | **3. Organize** | Multi-card export; semantic search | **Partial** | X1 multi-card export merged `0427afc`. Semantic search **parked NO-GO** (`reports/governance/csem6-ruling-2026-12-13.md`): OS model absent on fresh simulators, storage and paraphrase thresholds unmet. |
-| **4. Reviewed deletion** | Text-reviewed batch deletion of originals | **Merged; R2.1 integrated** | C-DEL-1…7 (C-DEL-2 amended 2026-12-14: no per-item ack); code C4-1…C4-10 APPROVED, merged `1c90ee3`. R1 merged `0d98c13`–`6045d3b`, gate PASS WITH GAPS. R2 merged `8866bbc`; C0 re-point `d7a923e`; Vera PASS (first paint p50/p95/p99 48.78/56.60/62.90 ms and Select-All walk 73.92/80.84/87.25 ms); O-1 `9e6c582`. R2.1 spec `4945653` + code `ab85946` merged `855c044`; Vera PASS at `855c044` (harness 1220, sim 23/23, p95 0.617 ms). Device tap pass pending. |
+| **4. Reviewed deletion** | Text-reviewed batch deletion of originals | **Merged; R2.1 integrated** | C-DEL-1…7 (C-DEL-2 amended 2026-12-14: no per-item ack); code C4-1…C4-10 APPROVED, merged `1c90ee3`. R1 merged `0d98c13`–`6045d3b`, gate PASS WITH GAPS. R2 merged `8866bbc`; C0 re-point `d7a923e`; Vera PASS (first paint p50/p95/p99 48.78/56.60/62.90 ms and Select-All walk 73.92/80.84/87.25 ms); O-1 `9e6c582`. R2.1 spec `4945653` + code `ab85946` merged `855c044`; Vera PASS at `855c044` (harness 1220, sim 23/23, p95 0.617 ms). Device tap pass: product-owner reported PASS 2026-12-14 (human-run, not bot-verifiable). |
 | **5. Editor** | Crop, annotate, redact | **Not started** | Any image/thumbnail storage needs its own privacy review before code. |
 | **6. Release** | TestFlight, App Store, privacy manifest | **Not started** | Signing expires 2026-12-18. |
 
 ## 5. What happens next (ordered)
 
-1. **Device pass of R2.1.** Rebuild/install the `855c044` build, then run the tap pass on the
-   approved synthetic fixtures: Review → chips → Select/Select All (title **N Selected**) →
-   **Review N…** → T1 shows the text with **Delete N screenshots…** already enabled → iOS
-   confirm → Recently Deleted; also try **Keep in Photos**, Keep and Done back-outs. This is
-   the last missing device evidence and the deletion step still needs the user's explicit
-   approval at the phone. R2.1 is otherwise merged and gated (harness 1220, sim 23/23).
-2. **Human device checks** (bots cannot do these): VoiceOver speech/focus, Dynamic Type
-   AX-XXXL, Recently Deleted placement, real tap flows, real N>1 share/cancel.
+1. **Choose the next phase**: release hardening (Phase 6) or the minimal editor (Phase 5).
+   Neither is scoped yet; Phase 6 carries the 2026-12-18 signing deadline.
+2. **Remaining human device checks** (bots cannot do these): VoiceOver speech/focus, Dynamic
+   Type AX-XXXL, real N>1 share/cancel and airplane-mode identity. The R2.1 device tap pass
+   is reported PASS by the product owner (2026-12-14, six synthetic fixtures, human-run).
 3. **Signing renewal** before 2026-12-18.
-4. **Phase 4 exit evidence**: the device deletion run on a synthetic library was approved but
-   has not been executed; it remains the only way to close the device-side deletion evidence.
-5. **Choose the next phase**: minimal editor (Phase 5) or release hardening (Phase 6). Neither
-   is scoped yet.
-6. **Semantic search** reopens only if Sentinel's conditions can be met: a model present on a
+4. **Semantic search** reopens only if Sentinel's conditions can be met: a model present on a
    fresh, never-networked supported device plus a clean iOS load trace, chunk-256 index in the
    20 MB pilot budget, and passing paraphrase/label calibration. Otherwise it stays parked.
 
@@ -75,9 +68,9 @@ Full rules: `AGENTS.md` (Hard constraints, Data governance) and
 
 | Item | Owner | State |
 |---|---|---|
-| R1 implementation + review + gates | Iris → Sentinel → Vera | Merged `6045d3b`; gate PASS WITH GAPS; device pass pending approval |
-| Device deletion on a synthetic library | Human user | Approved in principle; not executed |
-| VoiceOver, Dynamic Type, tap paths, Recently Deleted placement | Human user | NOT INSPECTABLE by bots |
+| R2.1 device tap pass | Human user | Product-owner reported PASS 2026-12-14 (six synthetic fixtures); NOT INSPECTABLE by bots |
+| Device deletion on a synthetic library | Human user | Executed by the product owner on the six synthetic fixtures; reported PASS 2026-12-14 (human evidence, no per-asset log) |
+| VoiceOver, Dynamic Type, Recently Deleted placement | Human user | NOT INSPECTABLE by bots; still open after the owner-reported tap pass |
 | X1-5 real N>1 share/cancel and airplane-mode identity | Human user | NOT INSPECTABLE; X1-4 is PARTIAL |
 | Signing renewal | Human user | Deadline 2026-12-18 |
 | Usefulness thresholds and human labels | Human user + Echo | Frozen until calibrated on the real corpus |
@@ -106,8 +99,9 @@ Full rules: `AGENTS.md` (Hard constraints, Data governance) and
 ## 9. Live product decisions
 
 - Deployment: local-first app is the product (Mode B); the Python lab is not a runtime service.
-- Deletion UX: Cleanup entry lives in the Review footer (no fifth tab); review copy is Nova's
-  exact sentences; "restore" refers only to Recently Deleted in Photos.
+- Deletion UX: Cleanup is a selection action (**Review N…**) in the Review select bar, not a
+  footer entry and not a fifth tab; review copy is Nova's exact sentences; "restore" refers only
+  to Recently Deleted in Photos; no per-item acknowledgement (C-DEL-2 amended 2026-12-14).
 - R1: any text-reviewable screenshot is selectable; Keep is explicit-tap-only and never
   bulk-selected; Select All is bounded by the unchanged 50-cap; zero-content screenshots cannot
   be deleted here and are surfaced, not hidden.

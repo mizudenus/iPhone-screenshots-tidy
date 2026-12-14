@@ -899,6 +899,23 @@ snapshots — current truth lives in `docs/plan/PLAN.md` and `AGENTS.md`.
   owner; no deletion has been run. The C-DEL-1 clause change is carried in Sentinel's
   final sign-off diff.
 
+### 2026-12-14 — Phase 4 R2.1 device tap pass: product-owner reported PASS
+
+- After the unlocked-phone relaunch of the `1a6ef62` Debug build, the product owner ran
+  the R2.1 tap pass on the six synthetic fixtures and reported it **PASS** ("consider
+  this part passed"). Covered by the owner report: Review chips, single/multi selection,
+  Select All, **Review N…**, T1 with text and **Delete** enabled on entry, the single
+  confirm alert, the iOS system dialog, real PhotoKit deletion landing in Recently
+  Deleted, and the Keep / Done back-outs.
+- Evidence class: **owner-confirmed human evidence — NOT INSPECTABLE by bots.** Bots
+  cannot tap the device; no simulator/device screenshot or count was taken from this run
+  and none is claimed. Per the aggregate-only rule, no per-asset log is kept.
+- Effect on the plan: the Phase 4 device-side deletion evidence is closed on the owner
+  report (no deletion code or guardrail changed). Still open as human tasks: VoiceOver
+  speech/focus, Dynamic Type AX-XXXL, real N>1 share/cancel and airplane-mode identity,
+  and signing renewal before 2026-12-18. Next: choose Phase 6 (release hardening) or
+  Phase 5 (minimal editor) and scope it in a spec before code.
+
 ---
 
 ## Appendix A — Reference implementations from initial research

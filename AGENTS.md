@@ -256,8 +256,12 @@ Duolingo case), so this app owns its OCR and its own full-text index.
   (no query/SQL/schema change). NOT INSPECTABLE: every tap path, the SwiftUI alert
   handoff, the PhotoKit system dialog, real deletion and Recently Deleted, VoiceOver
   speech/focus, Dynamic Type, `.limited` as a real state, device pacing. The amended
-  C-DEL-1 clause is carried in Sentinel's final sign-off scope; the six-fixture device
-  tap pass remains with the product owner.
+  C-DEL-1 clause is carried in Sentinel's final sign-off scope. Device pass: the product
+  owner ran the six-fixture tap pass on the installed build and **reported it PASS on
+  2026-12-14** — human evidence, NOT INSPECTABLE by bots; no per-asset log or counts were
+  recorded (aggregate-only rule). Phase 4 device-side deletion evidence is closed on that
+  owner report; VoiceOver speech/focus, Dynamic Type, and real N>1 share/cancel remain
+  open human checks.
 
 ## Team roster
 
