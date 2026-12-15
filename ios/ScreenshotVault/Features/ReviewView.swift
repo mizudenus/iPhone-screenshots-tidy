@@ -14,11 +14,14 @@ import UIKit
 ///   only through the "N have no text to review." entry;
 /// - browse tap → select mode + that tile checked + T1 opened for it;
 /// - select mode reuses the shipped R1 in-memory selection (50-cap, exact
-///   counts, no silent growth), the R1 bounded Select All walk per chip, and the
-///   shipped three-slot bar (Keep / Select All / Review N…);
-/// - Cleanup is an action on that selection and opens the existing text-review
-///   flow with exactly those items. The deletion guardrails (C-DEL-1…7) are
-///   unchanged and live in CleanupPhotoLibrary/Cleanup, not here.
+///   counts, no silent growth), the R1 bounded Select All walk per chip in the
+///   toolbar, and the bar Keep / Export N… / Review N…;
+/// - Export N… writes one combined Markdown file of the selected screenshots'
+///   OCR text and saved cards (see ContentExportSheet); it touches no vault row,
+///   no PhotoKit asset, and deletes nothing;
+/// - Review N… opens the existing text-review flow with exactly those items.
+///   The deletion guardrails (C-DEL-1…7) are unchanged and live in
+///   CleanupPhotoLibrary/Cleanup, not here.
 ///
 /// First paint reads counts and one 200-tile page, not the whole queue: the old
 /// `reviewRows(5_000)` snapshot read is gone from this screen.
@@ -38,6 +41,13 @@ struct ReviewView: View {
         let decision: ReviewDecision
         let count: Int
         let previous: [(assetID: String, decision: ReviewDecision?)]
+    }
+
+    /// One combined content-export presentation. The id is fresh per
+    /// presentation and never an asset identifier.
+    private struct ContentExportRoute: Identifiable {
+        let id = UUID()
+        let assetIDs: [String]
     }
 
     /// C0 state table (spec §3.3). No running/result state lives here; that is
@@ -79,6 +89,7 @@ struct ReviewView: View {
     @State private var noticeTask: Task<Void, Never>?
     @State private var showsCleanup = false
     @State private var cleanupSeedIDs: [String] = []
+    @State private var exportRoute: ContentExportRoute?
     @State private var previewApplied = false
 
     init() {
@@ -116,6 +127,10 @@ struct ReviewView: View {
             .navigationDestination(isPresented: $showsCleanup) {
                 CleanupView(seededIDs: cleanupSeedIDs)
             }
+            .sheet(item: $exportRoute) { route in
+                ContentExportSheet(assetIDs: route.assetIDs)
+                    .environmentObject(model)
+            }
             .safeAreaInset(edge: .bottom) {
                 if phase == .ready && selectMode {
                     actionBar
@@ -146,7 +161,7 @@ struct ReviewView: View {
                 Task { await loadFirstPage() }
             }
             .onChange(of: model.selectedTab) { _, tab in
-                if tab != 3 { backOut() }
+                if tab != 1 { backOut() }
             }
             .accessibilityIdentifier("cleanup.screen")
         }
@@ -177,6 +192,12 @@ struct ReviewView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 HStack(spacing: 8) {
                     if selectMode {
+                        Button(selectAllTitle) { runSelectAll() }
+                            .frame(minHeight: 44)
+                            .disabled(!selectAllEnabled)
+                            .accessibilityIdentifier("cleanup.toolbar.selectAll")
+                            .accessibilityHint(selectAllHint)
+
                         Menu {
                             ForEach(
                                 [ReviewDecision.keep, .review, .discard], id: \.rawValue
@@ -475,7 +496,7 @@ struct ReviewView: View {
                 } description: {
                     Text(CleanupCopy.emptyBody)
                 } actions: {
-                    Button("Open Scan") { model.selectedTab = 2 }
+                    Button("Open Scan") { model.showsScanSheet = true }
                         .buttonStyle(.borderedProminent)
                         .frame(minHeight: 44)
                 }
@@ -682,14 +703,13 @@ struct ReviewView: View {
             }
 
             if pendingBatch == nil {
-                CleanupActionBar(
+                ReviewSelectionBar(
                     selectionCount: selection.count,
-                    middleTitle: selectAllTitle,
-                    middleEnabled: selectAllEnabled,
-                    middleHint: selectAllHint,
+                    exportTitle: ContentExportCopy.exportButton(selection.count),
+                    exportEnabled: ReviewCleanupAction.isEnabled(selection.count),
                     reviewEnabled: ReviewCleanupAction.isEnabled(selection.count),
                     onKeep: { backOut() },
-                    onMiddle: { runSelectAll() },
+                    onExport: { openExport() },
                     onReview: { openCleanup() }
                 )
             }
@@ -1079,7 +1099,16 @@ struct ReviewView: View {
         withAnimation(reduceMotion ? nil : .default) { batchUndo = nil }
     }
 
-    // MARK: - Cleanup handoff
+    // MARK: - Cleanup and content-export handoff
+
+    /// One combined Markdown file of the selected screenshots' text and saved
+    /// cards. Read-only: no PhotoKit call, no vault write, no deletion.
+    private func openExport() {
+        guard ReviewCleanupAction.isEnabled(selection.count) else { return }
+        let ids = orderedSelectionIDs()
+        guard !ids.isEmpty else { return }
+        exportRoute = ContentExportRoute(assetIDs: ids)
+    }
 
     /// F6.15: open the existing text-review flow with exactly the selection.
     private func openCleanup(seeded ids: [String]? = nil) {

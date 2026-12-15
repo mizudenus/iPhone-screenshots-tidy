@@ -4,7 +4,7 @@ How every requirement is verified, what the evidence is, and what a bot is not a
 claim. Requirements are in `docs/plan/REQUIREMENTS.md`; bars are in `docs/plan/NFR.md`;
 architecture and gate mechanics are in `docs/tech/TECH_DESIGN.md`.
 
-Last updated: 2026-12-14.
+Last updated: 2026-12-15.
 
 ## 1. Principles
 
@@ -39,6 +39,8 @@ Last updated: 2026-12-14.
 | F3 search (Duolingo, states, latency) | sim/device gate (`searchHits`, p95) + harness | Gate | Verifiable; VoiceOver speech human |
 | F4 entities/usefulness/source app/cards | harness parity tests + device entity counts | Harness | Verifiable |
 | F5 export X0/X1 | harness serializers; launch sweep runtime | Harness + sim | File cleanup verifiable; share/tap NOT INSPECTABLE |
+| F5.5 combined content export | harness (`ContentExport`/`ContentExportFile` checks: format, escaping, cap 1/50, rejection 0/51/empty, write/sweep/remove); typecheck; sim gate for unchanged indexing/search | Harness + sim | Harness-verifiable fields gated at 1251/0; tap path, share handoff, Files round-trip, airplane-mode identity NOT INSPECTABLE |
+| F9 IA/auto-scan/copy (2026-12-15) | typecheck; harness for copy + identifiers; sim gate (`-gate` no auto-scan; tab 0 search results); static audit (no new permission/entitlement/network/schema/gate key, one `performChanges`) | Harness + sim + audit | Static/harness/sim verifiable; taps (pill, Scan sheet Done, Export N…, Select All in toolbar), auto-scan on a real permission state, VoiceOver, Dynamic Type NOT INSPECTABLE |
 | F6 cleanup C-DEL-1…7 | harness C4/D9–D13; sim static states | Harness + sim | Selection model verifiable; taps NOT INSPECTABLE. C-DEL-2 amended 2026-12-14: no per-item ack; gate PASS at `855c044` (harness 1220, 4 synthetic T1 screens) |
 | F6.8–F6.11 R1 grid/Select All/Keep | harness (model), sim screenshots (static) | Harness | Gated at `6045d3b` (harness 1040, 7 synthetic screens); checkmarks/notices tap-dependent; device p95 unmeasured |
 | F6.12–F6.15 R2 chips/per-chip Select All/**Review N…** | harness (chip order/counts/identifiers, tile VoiceOver, action titles), sim static screens | Harness | Gated at `9e6c582` (harness 1227, sim 23/23, 20 keys); taps/VoiceOver speech/Dynamic Type NOT INSPECTABLE; O-2 residual, O-3 accepted limitation, O-4 wording open |
@@ -94,11 +96,15 @@ or schema change since the last Sentinel review.
 
 ## 7. What is NOT INSPECTABLE on this host
 
-- Any real tap sequence (select, deselect, Review, Keep, Done, Cancel, confirm).
+- Any real tap sequence (select, deselect, Review, Keep, Done, Cancel, confirm, status pill,
+  Scan sheet Done, Export N…, Export text, Share…).
 - VoiceOver speech/focus order.
 - Dynamic Type at runtime beyond captured screenshots (R1 grid unverified).
 - Recently Deleted placement after a real deletion.
-- Real multi-card share handoff and airplane-mode identity.
+- Real multi-card share handoff, combined content-export share handoff, Files round-trip, and
+  airplane-mode identity.
+- Auto-scan on a real `.authorized`/`.limited` device launch (simulator gate opt-out `-gate`
+  only proves the gate path).
 - Mid-pass kill/resume of the one-time re-derivation.
 - Device marker-clear failure.
 

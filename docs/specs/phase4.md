@@ -31,6 +31,15 @@ alert → one `performChanges` → Recently Deleted) is untouched. R2 changes ch
 and copy only. Sections marked **[R2]** are this revision; its exact strings are listed in
 §8 ruling 23 and must be used verbatim.
 
+Revision UX (2026-12-15, product-owner direction; Atlas amended the docs while Nova is
+dormant — Nova copy review is pending final sign-off): the shell is **three tabs — Library
+(0) · Review (1) · Cards (2)**; Search lives inside Library and Scan is a sheet opened from
+the Library status pill. In Review select mode the bar is **Keep · Export N… · Review N…**
+and Select All/Deselect All live in the Review toolbar. Cleanup's own action bar is
+unchanged. The C0-empty body copy is updated to **Index your screenshots in the Library
+first. Nothing is deleted automatically.** (row C0-empty below). No deletion behavior,
+C-DEL-1…7, cap, marker, schema, permission, network, or gate key changes.
+
 ## 1. Purpose and evidence base
 
 Phase 4 completes the product north star's last step: after a screenshot has been found by its
@@ -396,7 +405,7 @@ chrome):
 
 | State | When | Content |
 |---|---|---|
-| C0-empty | No indexed screenshots at all | **No screenshots yet.** Body: **Index your screenshots on the Scan tab. Nothing is deleted automatically.** Chip row and Select hidden; no action deletes anything |
+| C0-empty | No indexed screenshots at all | **No screenshots yet.** Body: **Index your screenshots in the Library first. Nothing is deleted automatically.** Chip row and Select hidden; no action deletes anything |
 | C0-empty-filter | The active chip (or the no-content group) matches nothing | **No screenshots here.** Body: **Nothing matches this filter. Nothing was deleted.** Every chip and the caption remain reachable; the empty state never reads as an empty library |
 | C0-empty-nocontent | Indexed screenshots exist but none is reviewable | **Nothing to review.** Body: **Your screenshots have no text to review, so none can be deleted here.** The **N have no text to review.** caption stays enabled |
 | C0-loading | First page or chip counts in progress | `ProgressView` + **Checking what's ready…**; no skeleton; Select and Select All disabled |
@@ -1301,3 +1310,13 @@ whose review covers this diff (so R2 needs no interim governance review, but any
 change inside it is still a stop-and-ask). No production code, schema change, new gate key, or
 new permission may land from this revision, and any device deletion still needs explicit user
 approval on a synthetic library.
+
+## Addendum (2026-12-15): Library search selection seeds Cleanup
+
+The Library search card grid's Select mode exposes **Delete** in its bottom bar. It passes
+the ordered selected IDs into `CleanupView(seededIDs:)`, which hydrates live candidates,
+rejects missing or zero-content items, and opens the same T1 **Review N before deleting**
+sheet (text review per item, single confirm alert, iOS system dialog, Recently Deleted
+only, no in-app undo). Selection is in-memory; changing the query clears it. C-DEL-1…7,
+the 50-cap, `.limited` blocking, the one `performChanges` site, schema, and gate keys are
+unchanged. See `docs/specs/search-ux.md` §16.

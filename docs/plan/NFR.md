@@ -35,7 +35,7 @@ Owner for measurement: Vera, with Echo for retrieval/benchmark numbers.
 | NFR-3.1 | On-device, offline | No network API in the app; share sheet is the only, user-initiated egress | Met; enforced by review |
 | NFR-3.2 | Least privilege | Photos `.readWrite` only (minimum capable); `.limited` blocked for deletion; no add-usage, entitlement, or background mode | Met |
 | NFR-3.3 | PII never in evidence | No filenames, OCR text, entity values, asset/PhotoKit identifiers, or device IDs in gates, logs, reports, or crash output | Met; audit checks in each gate |
-| NFR-3.4 | Protected local artifacts | Marker and export temp files use `.completeFileProtection`; vault, marker, and rules are backup-excluded | Met |
+| NFR-3.4 | Protected local artifacts | Marker and export temp files (card export and combined content export) use `.completeFileProtection` and are backup-excluded; vault, marker, and rules are backup-excluded; export dirs are swept at launch and dismissal | Met (harness-tested; iOS protection attributes platform-conditional for the macOS harness) |
 | NFR-3.5 | Internal identifiers stay internal | PhotoKit identifiers are never displayed, announced, logged, exported, or used as filenames | Met |
 | NFR-3.6 | No new surface without review | Permission, entitlement, background mode, network API, schema/index, or gate-key changes require Sentinel review | Enforced (see governance cadence in `AGENTS.md`) |
 
@@ -46,7 +46,7 @@ Owner for measurement: Vera, with Echo for retrieval/benchmark numbers.
 | NFR-4.1 | Dynamic Type | Screens render without clipping through AX-XXXL (truncation acceptable) | Evidence captured for Search/Library/Card/export; **R1 grid unverified at AX sizes** |
 | NFR-4.2 | VoiceOver | Controls have labels; state is announced; search results announced once when settled; selected state exposed on tiles | Labels/identifiers wired; speech and focus are human-only (NOT INSPECTABLE by bots) |
 | NFR-4.3 | Never color-only | Status (Kept, decision, score band) is expressed as text/labels, not just color | Met in spec; R1 tile badges to be checked in the human pass |
-| NFR-4.4 | Stable identifiers | Key UI exposes stable accessibility identifiers for state assertions | Met for search state and R1 Select All/bar |
+| NFR-4.4 | Stable identifiers | Key UI exposes stable accessibility identifiers for state assertions | Met for search states, R1 Select All/bar, and 2026-12-15 content-export/status-pill controls |
 
 ## NFR-5 — Data integrity
 
@@ -73,7 +73,7 @@ Owner for measurement: Vera, with Echo for retrieval/benchmark numbers.
 |---|---|---|---|
 | NFR-7.1 | Typechecks on every change | `swiftc -typecheck` against the iOS SDK, 0 errors | Met on every reviewed wave |
 | NFR-7.2 | Builds both configurations | Debug and Release BUILD SUCCEEDED for the simulator | Met |
-| NFR-7.3 | Harness stays green | `ios/Harness/run.sh` all checks pass (last: 1,009/1,009 on `agent/iris`, unmerged) | Met at last run per branch |
+| NFR-7.3 | Harness stays green | `ios/Harness/run.sh` all checks pass (last: 1,251/1,251 on the 2026-12-15 UX wave working tree) | Met at last run |
 | NFR-7.4 | Strict concurrency on the cleanup path | No isolation warnings in cleanup files | Met (C4-10) |
 
 ## NFR-8 — Resource limits

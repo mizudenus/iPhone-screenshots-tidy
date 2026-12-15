@@ -75,6 +75,13 @@ R0 gets a fourth tab, **Review**, placed third (Library, Search, Review, Scan) w
 Scan keeps tag `2`, so the DEBUG tab-selection contract does not shift. Four tabs fit the
 iPhone tab bar; no "More" tab is needed.
 
+**Amendment (2026-12-15, product-owner direction; Atlas recorded it while Nova is dormant):**
+the shell is three tabs — Library (0) · Review (1) · Cards (2). Search lives in Library;
+Scan is a sheet from the Library status pill; Capture is offered on the detail screen
+(toolbar and section both labeled **Save as card**) and the **Open Scan** action opens the
+Scan sheet. The three-tab tags (0/1/2) supersede the Phase 2 tab numbering above for the
+current build. Capture/card model and X0 export behavior are unchanged.
+
 ## 5. Capture card model
 
 A card is a small, typed, editable record derived from one screenshot. Card text is a

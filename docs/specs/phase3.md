@@ -6,6 +6,13 @@ unshipped**: C-SEM-6 came back NOT INSPECTABLE on iOS, Sentinel ruled NO-GO on 2
 no model, index, or toggle ships.
 Scope: two Phase 3 workstreams only. Deletion, sync, and organizing have their own specs.
 
+**Amendment (2026-12-15, product-owner direction; Atlas recorded it while Nova is dormant):**
+the shell is now three tabs — Library (0) · Review (1) · Cards (2). The Cards list is the
+**Cards tab** (its own `NavigationStack`), no longer a Library toolbar entry; Search is the
+Library search bar; Scan is a sheet from the Library status pill. X1 multi-card export
+behavior, format, cap, names, and C-EXPORT conditions are unchanged. See
+`docs/specs/content-export.md` for the separate combined screenshot-content export.
+
 ## 1. Purpose and evidence base
 
 Phase 2 is signed at `f710a6c` (Sentinel APPROVED, Vera PASS): 14,979/14,979 indexed, 0 failed,

@@ -6,7 +6,8 @@ final class DuolingoGateUITests: XCTestCase {
     }
 
     // Requires the simulator Photos library to contain exactly the 23 Phase 0
-    // Duolingo screenshots and Photos access granted before launch:
+    // Duolingo screenshots and Photos access granted before launch (auto-scan
+    // indexes on launch once access is already granted):
     //   xcrun simctl addmedia booted samples/duolingo/*.PNG
     //   xcrun simctl privacy booted grant photos com.deechiang.ScreenshotVault
     func testScanIndexesAllAndDuolingoSearchReturnsEveryScreenshot() throws {
@@ -24,12 +25,10 @@ final class DuolingoGateUITests: XCTestCase {
             return false
         }
 
-        app.tabBars.buttons["Scan"].tap()
-        app.tap()
-
-        let scanButton = app.buttons["scan.button"]
-        XCTAssertTrue(scanButton.waitForExistence(timeout: 20), "scan button missing")
-        scanButton.tap()
+        // Library's scan-status pill opens the Scan sheet.
+        let statusPill = app.buttons["library.scanStatus"]
+        XCTAssertTrue(statusPill.waitForExistence(timeout: 30), "scan status pill missing")
+        statusPill.tap()
         app.tap()
 
         let indexed = app.staticTexts["stat.indexed"]
@@ -44,7 +43,8 @@ final class DuolingoGateUITests: XCTestCase {
         XCTAssertEqual(app.staticTexts["stat.failed"].label, "0", "some screenshots failed")
         attachScreenshot(app, name: "scan-complete")
 
-        app.tabBars.buttons["Search"].tap()
+        app.buttons["scan.done"].tap()
+
         let field = app.searchFields.firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: 10), "search field missing")
         field.tap()
@@ -52,17 +52,19 @@ final class DuolingoGateUITests: XCTestCase {
 
         let header = app.staticTexts["search.resultsHeader"]
         XCTAssertTrue(header.waitForExistence(timeout: 30), "search returned nothing")
-        let allHit = expectation(
-            for: NSPredicate(format: "label == %@", "23 screenshots"),
+        let hit = expectation(
+            for: NSPredicate(format: "label CONTAINS %@", "23 results for"),
             evaluatedWith: header
         )
-        wait(for: [allHit], timeout: 60)
+        wait(for: [hit], timeout: 60)
         attachScreenshot(app, name: "search-duolingo-23")
 
-        app.cells.firstMatch.tap()
+        let card = app.buttons["search.resultCard"].firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 10), "result card missing")
+        card.tap()
         XCTAssertTrue(
             app.staticTexts["Recognized text"].waitForExistence(timeout: 10),
-            "detail screen has no OCR text"
+            "manual check screen has no OCR text"
         )
         attachScreenshot(app, name: "detail-ocr")
     }

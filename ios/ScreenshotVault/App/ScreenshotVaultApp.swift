@@ -8,6 +8,7 @@ struct ScreenshotVaultApp: App {
         // C-EXPORT-3: clear any export temp file left by an interrupted share
         // on the previous run.
         CardExportFile.removeStaleFiles()
+        ContentExportFile.removeStaleFiles()
     }
 
     var body: some Scene {

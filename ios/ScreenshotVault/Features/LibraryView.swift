@@ -1,5 +1,9 @@
 import SwiftUI
+import UIKit
 
+/// The Library tab: one grid of indexed screenshots with the search bar on top
+/// and a tappable scan-status pill (opens the Scan sheet). Typing in the search
+/// bar replaces the grid with search results; clearing it returns to the grid.
 struct LibraryView: View {
     @EnvironmentObject private var model: AppModel
     @State private var selectedID: String?
@@ -8,46 +12,69 @@ struct LibraryView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    header
-                    if model.isScanning { scanBanner }
-                    content
+            Group {
+                if trimmedQuery.isEmpty {
+                    libraryScroll
+                        .navigationTitle("Screenshot Vault")
+                        .navigationBarTitleDisplayMode(.large)
+                } else {
+                    SearchResultsScreen()
+                        .background(Color(.systemGroupedBackground))
                 }
-                .padding(.horizontal, 16)
-                .padding(.bottom, 24)
             }
-            .background(Color(.systemGroupedBackground))
-            .navigationTitle("Screenshot Vault")
-            .navigationBarTitleDisplayMode(.large)
-            .toolbar {
-                // X1: saved cards are a screen off the Library toolbar, never
-                // a fifth tab (spec §3.1). Tabs stay Library/Search/Review/Scan.
-                ToolbarItem(placement: .topBarLeading) {
-                    NavigationLink {
-                        CardsListView()
-                    } label: {
-                        Text("Cards")
-                    }
-                    .accessibilityIdentifier("library.cards")
+            .searchable(
+                text: $model.query,
+                placement: .navigationBarDrawer(displayMode: .always),
+                prompt: "Search text inside screenshots"
+            )
+            .task(id: model.query) {
+                if trimmedQuery.isEmpty {
+                    model.search("")
+                    return
                 }
-                ToolbarItem(placement: .topBarTrailing) {
-                    if model.isScanning {
-                        Button("Pause") { model.pauseScan() }
-                    } else {
-                        Button {
-                            model.requestAccessAndScan()
-                        } label: {
-                            Label("Scan", systemImage: "arrow.triangle.2.circlepath")
-                        }
-                    }
+                try? await Task.sleep(nanoseconds: 180_000_000)
+                guard !Task.isCancelled else { return }
+                model.search(model.query)
+            }
+            // One VoiceOver announcement per settled, non-failed, non-empty search.
+            .onChange(of: model.isSearching) { _, isSearching in
+                guard !isSearching,
+                      !trimmedQuery.isEmpty,
+                      !model.searchFailed else { return }
+                let count = model.searchResults.count
+                let message: String
+                if count == 0 {
+                    message = "No screenshots match"
+                } else if count == 1 {
+                    message = "1 screenshot matches"
+                } else {
+                    message = "\(count) screenshots match"
                 }
+                UIAccessibility.post(notification: .announcement, argument: message)
             }
             .refreshable { model.refresh() }
             .navigationDestination(item: $selectedID) { id in
                 AssetDetailView(assetID: id)
             }
         }
+    }
+
+    private var trimmedQuery: String {
+        model.query.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var libraryScroll: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                header
+                if showsStatusPill { statusPill }
+                if model.isScanning { scanBanner }
+                content
+            }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 24)
+        }
+        .background(Color(.systemGroupedBackground))
     }
 
     private var header: some View {
@@ -64,21 +91,6 @@ struct LibraryView: View {
                 .foregroundStyle(.secondary)
             }
 
-            HStack(spacing: 12) {
-                if model.stats.pending > 0 {
-                    Label("\(model.stats.pending) queued", systemImage: "clock")
-                }
-                if model.stats.failed > 0 {
-                    Button {
-                        model.retryFailed()
-                    } label: {
-                        Label("\(model.stats.failed) failed · Retry", systemImage: "exclamationmark.triangle.fill")
-                            .foregroundStyle(.red)
-                    }
-                }
-            }
-            .font(.caption)
-
             if model.bannerError != nil {
                 Text("Couldn't load your library. Your screenshots are unchanged.")
                     .font(.caption)
@@ -87,6 +99,56 @@ struct LibraryView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// The scan is now a background service rather than a tab: this pill is
+    /// its always-visible state and opens the Scan sheet for details, retry,
+    /// and pause/resume.
+    private var showsStatusPill: Bool {
+        model.hasPhotoAccess && (model.stats.total > 0 || model.isScanning)
+    }
+
+    private var statusPill: some View {
+        Button {
+            model.showsScanSheet = true
+        } label: {
+            HStack(spacing: 8) {
+                if model.isScanning {
+                    ProgressView()
+                        .controlSize(.mini)
+                    Text("Scanning \(model.processed) of \(model.queueCount) · \(Int(model.progress * 100))%")
+                } else if model.showsDiskWarning {
+                    Image(systemName: "externaldrive.badge.exclamationmark")
+                        .foregroundStyle(.orange)
+                    Text("Storage is low — scanning is paused")
+                } else if model.stats.failed > 0 {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.red)
+                    Text("\(model.stats.failed) couldn't be read")
+                } else if model.stats.pending > 0 {
+                    Image(systemName: "clock")
+                        .foregroundStyle(.orange)
+                    Text("\(model.stats.pending) queued to scan")
+                } else {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
+                    Text("All \(model.stats.indexed) screenshots indexed")
+                }
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.right")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+            }
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.primary)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("library.scanStatus")
+        .accessibilityHint("Shows scan status and controls.")
     }
 
     private var scanBanner: some View {

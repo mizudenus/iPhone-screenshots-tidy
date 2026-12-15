@@ -1246,6 +1246,199 @@ do {
     check("export write batch scratch directory", false)
 }
 
+// MARK: Content export — combined screenshot text + saved cards
+
+do {
+    let likely = SourceAppLabel(
+        app: "Duolingo", band: .likely, corrected: false, scope: .heuristic
+    )
+    let corrected = SourceAppLabel(
+        app: "Notes * App", band: .none, corrected: true, scope: .perAsset
+    )
+    let card = CardExportContent(
+        kind: .receipt,
+        title: "Synthetic receipt",
+        body: "Line one\n# not a heading",
+        fields: ["merchant": "Example Merchant", "total": "12.34"],
+        sourceDate: nil,
+        sourceApp: nil,
+        createdAt: exportNow,
+        updatedAt: exportNow
+    )
+    let first = ContentExportItem(
+        createdAt: exportNow,
+        sourceApp: likely,
+        ocrLines: ["Synthetic first line", "  ", "# heading-like OCR", "Synthetic last line"],
+        cards: [card]
+    )
+    let second = ContentExportItem(
+        createdAt: nil,
+        sourceApp: corrected,
+        ocrLines: [],
+        cards: []
+    )
+    let doc = try ContentExport.document(
+        items: [first, second], exportedAt: exportNow, timeZone: exportTimeZone
+    )
+    checkEqual(
+        "content export filename",
+        doc.filename,
+        "screenshot-vault-contents-2026-12-13.md"
+    )
+    check(
+        "content export title",
+        doc.text.hasPrefix("# Screenshot text export\n")
+    )
+    check("content export screenshot count", doc.text.contains("- Screenshots: 2"))
+    check("content export day", doc.text.contains("- Exported: 13 Dec 2026"))
+    check("content export first heading", doc.text.contains("## 1. 13 Dec 2026"))
+    check("content export undated heading", doc.text.contains("## 2. No date"))
+    check(
+        "content export likely source line",
+        doc.text.contains("- Source app: Duolingo (likely)")
+    )
+    check(
+        "content export corrected source line escaped",
+        doc.text.contains("- Source app: Notes \\* App (set by you)")
+    )
+    check(
+        "content export OCR lines in order and escaped",
+        doc.text.contains(
+            "Synthetic first line\n\\# heading-like OCR\nSynthetic last line"
+        )
+    )
+    check("content export line count skips blanks", doc.text.contains("- OCR lines: 3"))
+    check("content export card heading", doc.text.contains("#### Synthetic receipt"))
+    check(
+        "content export card body escaped",
+        doc.text.contains("Line one\n\\# not a heading")
+    )
+    check(
+        "content export card fields",
+        doc.text.contains("- **Merchant:** Example Merchant")
+            && doc.text.contains("- **Total:** 12.34")
+    )
+    check(
+        "content export empty screenshot copy",
+        doc.text.contains("No text was recognized in this screenshot.")
+            && doc.text.contains("No saved cards.")
+    )
+    checkEqual("content export preview capped", doc.previewLines.count, 6)
+    checkEqual("content export button copy", ContentExportCopy.exportButton(3), "Export 3…")
+
+    let single = try ContentExport.document(
+        items: [first], exportedAt: exportNow, timeZone: exportTimeZone
+    )
+    check("content export single item allowed", single.text.contains("## 1. 13 Dec 2026"))
+
+    // 50 items allowed; 51 rejected before building any text.
+    let fifty = (1...50).map { _ in first }
+    let capped = try ContentExport.document(
+        items: fifty, exportedAt: exportNow, timeZone: exportTimeZone
+    )
+    checkEqual(
+        "content export 50 allowed",
+        capped.text.contains("## 50. 13 Dec 2026"),
+        true
+    )
+
+    var noItemsRejected = false
+    do {
+        _ = try ContentExport.document(items: [], exportedAt: exportNow)
+    } catch ContentExportError.noItems {
+        noItemsRejected = true
+    } catch {}
+    check("content export zero rejected", noItemsRejected)
+
+    var tooManyRejected = false
+    do {
+        _ = try ContentExport.document(items: fifty + [first], exportedAt: exportNow)
+    } catch ContentExportError.tooManyItems(51) {
+        tooManyRejected = true
+    } catch {}
+    check("content export 51 rejected", tooManyRejected)
+
+    let emptyItem = ContentExportItem(
+        createdAt: exportNow, sourceApp: nil, ocrLines: ["   "], cards: []
+    )
+    var emptyRejected = false
+    do {
+        _ = try ContentExport.document(items: [emptyItem], exportedAt: exportNow)
+    } catch ContentExportError.emptyContent {
+        emptyRejected = true
+    } catch {}
+    check("content export empty content rejected", emptyRejected)
+} catch {
+    check("content export build", false)
+}
+
+/// Number of `screenshot-vault-contents-*` files in the content export directory.
+func contentExportPrefixFileCount() -> Int {
+    guard let dir = try? ContentExportFile.directory(),
+          let entries = try? FileManager.default.contentsOfDirectory(
+              at: dir, includingPropertiesForKeys: nil
+          ) else {
+        return -1
+    }
+    return entries.filter {
+        $0.lastPathComponent.hasPrefix(ContentExport.filenamePrefix)
+    }.count
+}
+
+do {
+    defer { ContentExportFile.removeStaleFiles() }
+    ContentExportFile.removeStaleFiles()
+    checkEqual("content export write starts clean", contentExportPrefixFileCount(), 0)
+
+    let item = ContentExportItem(
+        createdAt: exportNow,
+        sourceApp: nil,
+        ocrLines: ["Synthetic line"],
+        cards: []
+    )
+    let document = try ContentExport.document(
+        items: [item], exportedAt: exportNow, timeZone: exportTimeZone
+    )
+    let url = try ContentExportFile.write(document)
+    check("content export write file exists", FileManager.default.fileExists(atPath: url.path))
+    checkEqual("content export write name", url.lastPathComponent, document.filename)
+    checkEqual("content export write landed on disk", contentExportPrefixFileCount(), 1)
+
+    // Writing again sweeps the previous file first, so at most one exists.
+    let secondURL = try ContentExportFile.write(document)
+    checkEqual("content export rewrite keeps one file", contentExportPrefixFileCount(), 1)
+    check(
+        "content export rewrite swept previous file",
+        !FileManager.default.fileExists(atPath: url.path)
+            || url.standardizedFileURL == secondURL.standardizedFileURL
+    )
+
+    ContentExportFile.remove(secondURL)
+    ContentExportFile.removeStaleFiles()
+    checkEqual("content export cleanup leaves no prefix files", contentExportPrefixFileCount(), 0)
+    check(
+        "content export cleanup removed the file",
+        !FileManager.default.fileExists(atPath: secondURL.path)
+    )
+
+    // A document whose filename escapes the directory fails to write and
+    // leaves no prefix files behind.
+    let nested = ContentExportDocument(
+        filename: "screenshot-vault-contents-2026-12-13/nested.md",
+        text: "Synthetic body."
+    )
+    var writeFailed = false
+    do {
+        _ = try ContentExportFile.write(nested)
+    } catch {
+        writeFailed = true
+    }
+    check("content export nested write throws", writeFailed)
+    checkEqual("content export nested write leaves no prefix files", contentExportPrefixFileCount(), 0)
+} catch {
+    check("content export write scratch directory", false)
+}
+
 // MARK: DEBUG -mark-pending evidence hook (forced-failure retry test)
 
 do {
@@ -4432,7 +4625,7 @@ checkEqual(
 checkEqual(
     "D12: empty state copy",
     CleanupCopy.emptyBody,
-    "Index your screenshots on the Scan tab. Nothing is deleted automatically."
+    "Index your screenshots in the Library first. Nothing is deleted automatically."
 )
 checkEqual(
     "D12: filtered-empty copy",
@@ -5210,6 +5403,298 @@ print(String(
     format: "rescore cost: %.1f ms per 1,000 synthetic assets (extract + score, no I/O)",
     rescoreTimingMs
 ))
+
+// MARK: - Search-results selection rules (wireframe "Use case 01")
+
+func searchCandidate(
+    _ id: String,
+    decision: ReviewDecision? = nil,
+    hasOCRText: Bool = true
+) -> CleanupCandidate {
+    CleanupCandidate(
+        assetID: id,
+        createdAt: Date(timeIntervalSince1970: 1_700_000_000),
+        score: nil,
+        decision: decision,
+        lineCount: hasOCRText ? 3 : 0,
+        cardCount: 0,
+        hasOCRText: hasOCRText,
+        hasCardContent: false
+    )
+}
+
+checkEqual(
+    "search header plural",
+    SearchCopy.header(count: 24, query: "duolingo"),
+    "24 results for “duolingo”"
+)
+checkEqual("search header singular", SearchCopy.header(count: 1, query: "x"), "1 result for “x”")
+checkEqual("search header capped", SearchCopy.header(count: 50, query: "q"), "50+ results for “q”")
+checkEqual("search selected-of copy", SearchCopy.selectedOf(4, total: 24), "4 selected of 24")
+checkEqual("search selected-of capped", SearchCopy.selectedOf(4, total: 50), "4 selected of 50+")
+checkEqual("search position copy", SearchCopy.position(index: 1, total: 24), "02 / 24")
+checkEqual("search counter copy", SearchCopy.counter(index: 1, total: 24), "2 of 24")
+checkEqual("search status unreviewed", SearchCopy.statusPrimary(nil), "Unreviewed")
+checkEqual("search status checked", SearchCopy.statusPrimary(.keep), "Checked")
+checkEqual("search status not useful", SearchCopy.statusPrimary(.discard), "Not useful")
+checkEqual("search status flagged", SearchCopy.statusFlag(.review), "Flagged")
+checkEqual("search status not flagged", SearchCopy.statusFlag(.keep), "Not flagged")
+checkEqual("search card title fallback", SearchCopy.cardTitle(sourceApp: nil), "Screenshot")
+checkEqual("search card title label", SearchCopy.cardTitle(sourceApp: "Duolingo"), "Duolingo")
+checkEqual("search line copy singular", SearchCopy.lineText(1), "1 line")
+checkEqual("search card meta no date", SearchCopy.cardMeta(date: nil, lineCount: 12), "12 lines")
+checkEqual("search export action copy", SearchCopy.exportAction, "Export content")
+checkEqual("search delete action copy", SearchCopy.deleteAction, "Delete")
+checkEqual("search select-all copy", SearchCopy.selectAll, "Select all")
+checkEqual("search clear-all copy", SearchCopy.clearAll, "Clear all")
+
+let searchHitsFixture = [
+    SearchHit(assetID: "s1", createdAt: Date(timeIntervalSince1970: 100), snippet: "synthetic", matchCount: 1),
+    SearchHit(assetID: "s2", createdAt: nil, snippet: "synthetic two", matchCount: 2),
+    SearchHit(assetID: "s1", createdAt: Date(timeIntervalSince1970: 100), snippet: "dup", matchCount: 1),
+]
+let s1Detail = SearchResultDetail(
+    candidate: searchCandidate("s1"), sourceApp: "Duolingo", indexed: true
+)
+let s2Zero = SearchResultDetail(
+    candidate: searchCandidate("s2", hasOCRText: false), sourceApp: nil, indexed: true
+)
+let searchOrdered = SearchSelectionRules.candidates(
+    hits: searchHitsFixture, details: ["s1": s1Detail, "s2": s2Zero]
+)
+checkEqual("search candidates dedupe", searchOrdered.map(\.assetID), ["s1"])
+let searchMissing = SearchSelectionRules.candidates(hits: [searchHitsFixture[1]], details: [:])
+checkEqual("search hit without detail is selectable", searchMissing.map(\.assetID), ["s2"])
+check("search fallback candidate has OCR content", searchMissing.first?.hasContent == true)
+
+checkEqual("search select-mode title zero", SearchCopy.selectionTitle(0), "Select")
+checkEqual("search select-mode title count", SearchCopy.selectionTitle(4), "4 selected")
+checkEqual("search filters chip idle", SearchCopy.filtersChip(activeCount: 0), "Filters")
+checkEqual("search filters chip active", SearchCopy.filtersChip(activeCount: 1), "Filters · 1")
+checkEqual("search card date nil", SearchCopy.cardDate(nil), "No date")
+checkEqual("search card caption no date", SearchCopy.cardCaption(sourceApp: "Duolingo", date: nil), "Duolingo")
+checkEqual("search card caption fallback", SearchCopy.cardCaption(sourceApp: nil, date: nil), "Screenshot")
+check("search card caption with date", SearchCopy.cardCaption(sourceApp: "Duolingo", date: Date()).hasPrefix("Duolingo · "))
+checkEqual("search chips screenshots copy", SearchCopy.chipsScreenshots, "Screenshots")
+checkEqual("search chips newest copy", SearchCopy.chipsNewest, "Newest first")
+checkEqual("search chips oldest copy", SearchCopy.chipsOldest, "Oldest first")
+checkEqual("manual check confirm copy", SearchCopy.confirm, "Mark as checked")
+
+let s3Detail = SearchResultDetail(
+    candidate: searchCandidate("s3"), sourceApp: "Notes", indexed: true
+)
+let searchSortHits = [
+    SearchHit(assetID: "s1", createdAt: Date(timeIntervalSince1970: 100), snippet: "a", matchCount: 1),
+    SearchHit(assetID: "s2", createdAt: nil, snippet: "b", matchCount: 1),
+    SearchHit(assetID: "s3", createdAt: Date(timeIntervalSince1970: 200), snippet: "c", matchCount: 1),
+]
+let searchSortDetails = ["s1": s1Detail, "s2": s2Zero, "s3": s3Detail]
+checkEqual(
+    "search sort newest first",
+    SearchSelectionRules.orderedHits(
+        searchSortHits, details: searchSortDetails, newestFirst: true, sourceApp: nil
+    ).map(\.assetID),
+    ["s3", "s1", "s2"]
+)
+checkEqual(
+    "search sort oldest first",
+    SearchSelectionRules.orderedHits(
+        searchSortHits, details: searchSortDetails, newestFirst: false, sourceApp: nil
+    ).map(\.assetID),
+    ["s1", "s3", "s2"]
+)
+checkEqual(
+    "search source filter matches",
+    SearchSelectionRules.orderedHits(
+        searchSortHits, details: searchSortDetails, newestFirst: true, sourceApp: "Notes"
+    ).map(\.assetID),
+    ["s3"]
+)
+checkEqual(
+    "search source filter no matches",
+    SearchSelectionRules.orderedHits(
+        searchSortHits, details: searchSortDetails, newestFirst: true, sourceApp: "Missing"
+    ).map(\.assetID),
+    []
+)
+checkEqual(
+    "search available sources sorted",
+    SearchSelectionRules.availableSources(hits: searchSortHits, details: searchSortDetails),
+    ["Duolingo", "Notes"]
+)
+
+let searchMany = (1...60).map { searchCandidate(String(format: "r%02d", $0)) }
+var searchSel = CleanupSelection()
+let searchSelChange = SearchSelectionRules.selectAll(selection: &searchSel, ordered: searchMany)
+checkEqual("search select all caps at 50", searchSel.count, 50)
+check("search select all cap notice", searchSelChange.notices.contains(.cap))
+checkEqual(
+    "search select all order",
+    SearchSelectionRules.selectedIDs(selection: searchSel, ordered: searchMany).first,
+    "r01"
+)
+checkEqual(
+    "search select all title before",
+    SearchSelectionRules.middleTitle(selection: CleanupSelection(), ordered: searchMany),
+    "Select all"
+)
+let searchSmall = (1...3).map { searchCandidate("small-\($0)") }
+var searchSmallSel = CleanupSelection()
+let searchSmallChange = SearchSelectionRules.selectAll(
+    selection: &searchSmallSel, ordered: searchSmall
+)
+check("search select all small no notice", searchSmallChange.notices.isEmpty)
+checkEqual(
+    "search select all completes",
+    SearchSelectionRules.middleTitle(selection: searchSmallSel, ordered: searchSmall),
+    "Clear all"
+)
+var searchSmallCleared = searchSmallSel
+_ = searchSmallCleared.deselectAll()
+checkEqual(
+    "search clear all title reverts",
+    SearchSelectionRules.middleTitle(selection: searchSmallCleared, ordered: searchSmall),
+    "Select all"
+)
+
+let searchWithKept = [
+    searchCandidate("k1", decision: .keep),
+    searchCandidate("k2"),
+    searchCandidate("k3"),
+]
+var searchKeptSel = CleanupSelection()
+let searchKeptChange = SearchSelectionRules.selectAll(
+    selection: &searchKeptSel, ordered: searchWithKept
+)
+check(
+    "search select all skips kept",
+    !searchKeptSel.contains("k1") && searchKeptSel.contains("k2") && searchKeptSel.contains("k3")
+)
+check("search select all kept notice", searchKeptChange.notices.contains(.keptSkipped))
+checkEqual(
+    "search select all kept complete",
+    SearchSelectionRules.middleTitle(selection: searchKeptSel, ordered: searchWithKept),
+    "Clear all"
+)
+var searchAllKeptSel = CleanupSelection()
+let searchAllKeptChange = SearchSelectionRules.selectAll(
+    selection: &searchAllKeptSel, ordered: [searchCandidate("k1", decision: .keep)]
+)
+check("search select all all-kept adds nothing", searchAllKeptSel.isEmpty)
+check("search select all all-kept explains", searchAllKeptChange.notices.contains(.keptSkipped))
+
+check(
+    "search single selection nil at zero",
+    SearchSelectionRules.singleSelectionID(CleanupSelection()) == nil
+)
+var searchOneSel = CleanupSelection()
+_ = searchOneSel.toggle(searchCandidate("one"))
+checkEqual("search single selection id", SearchSelectionRules.singleSelectionID(searchOneSel), "one")
+_ = searchOneSel.toggle(searchCandidate("two"))
+check(
+    "search single selection nil at two",
+    SearchSelectionRules.singleSelectionID(searchOneSel) == nil
+)
+
+let sweepOrder = [
+    searchCandidate("t1", decision: .keep),
+    searchCandidate("t2"),
+    searchCandidate("t3"),
+    searchCandidate("t4"),
+]
+checkEqual("search sweep mode adds", SearchSelectionRules.sweepMode(startSelected: false), .add)
+checkEqual("search sweep mode removes", SearchSelectionRules.sweepMode(startSelected: true), .remove)
+var sweepSel = CleanupSelection()
+let sweepAdd = SearchSelectionRules.sweep(
+    selection: &sweepSel, ordered: sweepOrder, mode: .add, visiting: ["t1", "t2", "t3"]
+)
+check(
+    "search sweep adds visited",
+    sweepSel.contains("t2") && sweepSel.contains("t3") && !sweepSel.contains("t4")
+)
+check(
+    "search sweep add skips kept",
+    !sweepSel.contains("t1") && sweepAdd.notices.contains(.keptSkipped)
+)
+var sweepBack = sweepSel
+let sweepRemove = SearchSelectionRules.sweep(
+    selection: &sweepBack, ordered: sweepOrder, mode: .remove, visiting: ["t2"]
+)
+check(
+    "search sweep removes visited",
+    !sweepBack.contains("t2") && sweepBack.contains("t3") && sweepRemove.changed
+)
+var sweepFull = CleanupSelection()
+_ = SearchSelectionRules.selectAll(selection: &sweepFull, ordered: searchMany)
+let sweepCap = SearchSelectionRules.sweep(
+    selection: &sweepFull, ordered: searchMany, mode: .add, visiting: ["r60"]
+)
+check("search sweep respects cap", sweepFull.count == 50 && !sweepFull.contains("r60"))
+check("search sweep cap notice", sweepCap.notices.contains(.cap))
+
+let sweepFrames: [String: CGRect] = [
+    "g1": CGRect(x: 0, y: 0, width: 100, height: 100),
+    "g2": CGRect(x: 110, y: 0, width: 100, height: 100),
+    "g3": CGRect(x: 220, y: 0, width: 100, height: 100),
+    "g4": CGRect(x: 110, y: 120, width: 100, height: 100),
+]
+checkEqual(
+    "search sweep path hits row",
+    SearchSelectionRules.tileIDs(
+        alongFrom: CGPoint(x: 20, y: 40),
+        to: CGPoint(x: 250, y: 40),
+        frames: sweepFrames,
+        ordered: ["g1", "g2", "g3", "g4"]
+    ),
+    ["g1", "g2", "g3"]
+)
+check(
+    "search sweep path gap empty",
+    SearchSelectionRules.tileIDs(
+        alongFrom: CGPoint(x: 20, y: 110),
+        to: CGPoint(x: 90, y: 110),
+        frames: sweepFrames,
+        ordered: ["g1", "g2"]
+    ).isEmpty
+)
+checkEqual(
+    "search sweep path crosses down",
+    SearchSelectionRules.tileIDs(
+        alongFrom: CGPoint(x: 150, y: 50),
+        to: CGPoint(x: 150, y: 170),
+        frames: sweepFrames,
+        ordered: ["g2", "g4"]
+    ),
+    ["g2", "g4"]
+)
+
+checkEqual("search pager next", SearchSelectionRules.step(from: 1, by: 1, total: 24), 2)
+checkEqual("search pager wraps forward", SearchSelectionRules.step(from: 23, by: 1, total: 24), 0)
+checkEqual("search pager wraps back", SearchSelectionRules.step(from: 0, by: -1, total: 24), 23)
+check("search pager single result nil", SearchSelectionRules.step(from: 0, by: 1, total: 1) == nil)
+
+checkEqual(
+    "manual flag sets review",
+    SearchSelectionRules.nextDecision(current: nil, action: .flag),
+    .review
+)
+check("manual flag toggles off", SearchSelectionRules.nextDecision(current: .review, action: .flag) == nil)
+checkEqual(
+    "manual confirm sets keep",
+    SearchSelectionRules.nextDecision(current: nil, action: .confirm),
+    .keep
+)
+checkEqual(
+    "manual confirm replaces flag",
+    SearchSelectionRules.nextDecision(current: .review, action: .confirm),
+    .keep
+)
+check("manual confirm toggles off", SearchSelectionRules.nextDecision(current: .keep, action: .confirm) == nil)
+checkEqual(
+    "manual flag replaces keep",
+    SearchSelectionRules.nextDecision(current: .keep, action: .flag),
+    .review
+)
 
 print("Stage B1 + C1 + C2 + v2/v3 harness: \(passed) checks passed, \(failures.count) failed")
 

@@ -1149,7 +1149,7 @@ enum CleanupCopy {
 
     static let emptyTitle = "No screenshots yet."
     static let emptyBody =
-        "Index your screenshots on the Scan tab. Nothing is deleted automatically."
+        "Index your screenshots in the Library first. Nothing is deleted automatically."
     static let emptyFilterTitle = "No screenshots here."
     static let emptyFilterBody =
         "Nothing matches this filter. Nothing was deleted."

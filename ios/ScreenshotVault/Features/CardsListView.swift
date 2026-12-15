@@ -1,9 +1,9 @@
 import SwiftUI
 
-/// X1 — the saved-cards screen (spec §3.1). Pushed from the Library toolbar; it
-/// is a screen, never a fifth tab. Lists every saved card newest first, opens
-/// the existing C2 card screen, and offers explicit multi-select capped at 50
-/// for batch export. No Select All, no export-all, no background export.
+/// X1 — the saved-cards screen (spec §3.1). Root of the Cards tab. Lists every
+/// saved card newest first, opens the existing C2 card screen, and offers
+/// explicit multi-select capped at 50 for batch export. No Select All, no
+/// export-all, no background export.
 struct CardsListView: View {
     @EnvironmentObject private var model: AppModel
 

@@ -213,6 +213,78 @@ struct CleanupActionBar: View {
     }
 }
 
+/// The Review tab's select-mode bar: Keep, Export N…, and Review N…. Select
+/// All / Deselect All lives in the Review toolbar while selecting. Keep clears
+/// the in-memory selection and nothing else; Export opens the combined content
+/// export sheet; Review opens the text-review flow. Both action titles stay
+/// visible at zero and are disabled there.
+struct ReviewSelectionBar: View {
+    let selectionCount: Int
+    let exportTitle: String
+    let exportEnabled: Bool
+    let reviewEnabled: Bool
+    let onKeep: () -> Void
+    let onExport: () -> Void
+    let onReview: () -> Void
+
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(CleanupCopy.selectionCount(selectionCount))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .accessibilityIdentifier("cleanup.selectionCount")
+
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 8) {
+                    keepButton
+                    exportButton
+                    reviewButton
+                }
+            } else {
+                HStack(spacing: 12) {
+                    keepButton
+                    Spacer(minLength: 4)
+                    exportButton
+                    reviewButton
+                }
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .background(.bar)
+        .accessibilityIdentifier("cleanup.bottombar")
+    }
+
+    private var keepButton: some View {
+        Button(CleanupCopy.keep, action: onKeep)
+            .frame(minHeight: 44)
+            .accessibilityIdentifier("cleanup.bottombar.keep")
+            .accessibilityHint("Clears the selection. Nothing is deleted.")
+    }
+
+    private var exportButton: some View {
+        Button(exportTitle, action: onExport)
+            .frame(minHeight: 44)
+            .disabled(!exportEnabled)
+            .accessibilityIdentifier("cleanup.bottombar.export")
+            .accessibilityHint("Exports the selected screenshots' text and saved cards as one file. Nothing is deleted.")
+    }
+
+    private var reviewButton: some View {
+        Button(action: onReview) {
+            Text(CleanupCopy.reviewButton(selectionCount))
+                .font(.headline)
+                .frame(minHeight: 44)
+                .padding(.horizontal, 6)
+        }
+        .buttonStyle(.borderedProminent)
+        .disabled(!reviewEnabled)
+        .accessibilityIdentifier("cleanup.bottombar.review")
+    }
+}
+
 /// Chrome-only formatting shared by the tile and the T1 item row.
 enum CleanupChrome {
     static func dateText(_ date: Date?) -> String {

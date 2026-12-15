@@ -927,6 +927,68 @@ snapshots — current truth lives in `docs/plan/PLAN.md` and `AGENTS.md`.
 - Still open human tasks: VoiceOver speech/focus, Dynamic Type AX-XXXL, real N>1
   share/cancel and airplane-mode identity, signing renewal before 2026-12-18.
 
+### 2026-12-15 — UX simplification (3 tabs) + combined screenshot-content export
+
+- Product-owner ask: the 4-tab shell was not user-friendly, and the remembered requirement
+  to export screenshot text content to a file before deleting originals was missing. After a
+  real-app comparison (Apple Photos, OCR/text-scan apps) the owner accepted the plan: then
+  "ok, use above info to update related docs/ then implemente the change".
+- Accepted plan: **three tabs — Library (0) · Review (1) · Cards (2)**; Search moves into
+  Library as the system search bar; Scan becomes a sheet opened from a Library status pill
+  (plus Review's empty-state **Open Scan** and Search's **View scan**); auto-scan runs once
+  per launch when Photos access is already granted (never prompts; DEBUG opt-outs `-gate`,
+  `-no-auto-scan`, preview args, low-disk, already scanning). Review select bar becomes
+  **Keep · Export N… · Review N…** with Select All/Deselect All in the toolbar
+  (`ReviewSelectionBar`; `CleanupActionBar` unchanged for CleanupView). New combined
+  content export: **one Markdown file** (`screenshot-vault-contents-YYYY-MM-DD.md`) holding
+  each of 1–50 selected screenshots' OCR text and saved cards, reusing X0 escaping/field
+  allowlist, no identifiers, protected/backup-excluded temp file in `tmp/ContentExport/`,
+  written only on **Share…**, swept on dismissal and launch. Detail gets **Export text** and
+  **Save as card**; C0-empty copy reads "Index your screenshots in the Library first. Nothing
+  is deleted automatically."
+- Code (uncommitted working tree on `main`): new `Data/ContentExport.swift`,
+  `Data/ContentExportFile.swift`, `Features/ContentExportSheet.swift`; edited
+  `App/AppModel.swift` (selectedTab comment, showsScanSheet, autoScanIfNeeded,
+  loadContentExportItems), `App/RootView.swift` (3-tab shell, Scan sheet, gate selects tab 0),
+  `App/ScreenshotVaultApp.swift` (content-export launch sweep), `Features/LibraryView.swift`
+  (search + status pill), `Features/SearchView.swift` (`SearchContent`), `Features/ScanView.swift`
+  (`scan.done`), `Features/ReviewView.swift` (export bar, toolbar Select All, sheet,
+  Open Scan), `Features/CleanupChrome.swift` (`ReviewSelectionBar`),
+  `Features/AssetDetailView.swift` (Export text, Save as card), `Features/CardsListView.swift`
+  (comment), `Data/Cleanup.swift` (empty copy), `Harness/run.sh` + `Harness/main.swift`
+  (content-export checks + copy), `ScreenshotVaultUITests/DuolingoGateUITests.swift`
+  (rewritten for pill → Scan sheet; XCUITest still cannot run on this host), regenerated
+  `ScreenshotVault.xcodeproj/project.pbxproj` via xcodegen.
+- Docs updated: `AGENTS.md`, `DEV_PLAN.md`, `docs/plan/PLAN.md`, `REQUIREMENTS.md` (F5.5,
+  F9.1–F9.5), `NFR.md`, `docs/tech/TECH_DESIGN.md`, `TEST_PLAN.md`, this log; specs amended
+  under product-owner direction while Nova is dormant (Nova copy review pending final
+  sign-off): `phase4.md` (C0-empty row + UX revision note), `search-ux.md` (Search tab
+  retired; View scan opens the Scan sheet), `phase3.md` (Cards is a tab), `capture-filter.md`
+  (3-tab numbering, Save as card, Open Scan sheet), new `docs/specs/content-export.md`.
+- Evidence: harness **1251/1251** (0 failed); `swiftc -typecheck` against iPhoneOS 27.2 SDK
+  **0 errors**; simulator gate **PASS** — 23/23 indexed, 0 failed, 939 OCR lines,
+  `duolingo` 23 hits, exactly 20 aggregate keys, `backupExcluded: true`, worst p95
+  1.124 ms (`streak`; `duolingo` p95 0.425 ms), `freeDiskGB` 112; fresh
+  `app-screenshot.png` visually verified (Library search field `duolingo`,
+  "23 screenshots", result rows, 3-tab bar Library · Review · Cards). The gate ran with
+  `-gate`, so auto-scan was opted out and the gate drove its own scan; the first
+  `.notDetermined` launch did not prompt or scan.
+- Device check (2026-12-15, unlocked physical iPhone, new Debug build installed, `-gate`
+  resume run `RESET_INDEX=0 COUNT=23` so the real index was not reset): **PASS** —
+  14,979/14,979 indexed, 0 failed, 0 pending, 548,026 OCR lines, `duolingo` 50 hits,
+  exactly 20 aggregate keys, `backupExcluded: true`, worst p95 14.595 ms over the five fixed
+  queries (gate 30 ms), `freeDiskGB` 1, all fail buckets/domains/codes and cloud/fallback
+  counters zero. No deletion was run; this `-gate` run opts out of auto-scan, and taps /
+  share handoff / VoiceOver / Dynamic Type remain human checks.
+- NOT INSPECTABLE by bots: every tap path (status pill, Scan sheet Done, Select All in
+  toolbar, Export N…, Export text, Share…), the real share handoff / Files round-trip /
+  airplane-mode identity, auto-scan on a real `.authorized`/`.limited` launch, VoiceOver
+  speech/focus, Dynamic Type at runtime, `.limited` as a real state, real PhotoKit deletion
+  and Recently Deleted.
+- Governance: no new permission, entitlement, background mode, network API, schema/index, or
+  gate key; `gate.json` stays 20 aggregate keys; one `performChanges` site; C-DEL-1…7
+  untouched. Sentinel remains dormant until final product sign-off. Not committed.
+
 ---
 
 ## Appendix A — Reference implementations from initial research
@@ -963,3 +1025,57 @@ snapshots — current truth lives in `docs/plan/PLAN.md` and `AGENTS.md`.
 | First step | 50–100 screenshots, Phase 0 | Validate Python engine first | Same: Phase 0 Python lab before Swift UI |
 
 ---
+
+
+### 2026-12-15 — Use case 01 search rebuild (card grid, multi-select, drag-select, Manual check)
+
+- Product-owner wireframe (`ios-image-app-usecase1-wireframe.html`) applied to search
+  results: 2-column card grid, header "N results for “query”", Select mode with
+  Select all/Clear all, tap or horizontal drag multi-selection, bottom bar
+  **N selected of M · Manual check › · Export content · Delete**, Manual check pager
+  detail with Flag | Confirm.
+- Guardrail adaptations: Export opens the existing combined Markdown
+  `ContentExportSheet`; Delete seeds the existing T1 `CleanupView(seededIDs:)` flow
+  (text review → confirm → iOS dialog → Recently Deleted, no in-app undo); Flag/Confirm
+  toggle existing review labels; no filenames/sizes; Kept never bulk-selected; 50-cap.
+- New pure Data rules in `ios/ScreenshotVault/Data/SearchSelect.swift`
+  (`SearchSelectionRules`, `SearchCopy`); `SearchResultsScreen` in `SearchView.swift`;
+  Manual check support in `AssetDetailView.swift`; `AppModel.loadSearchResultDetails`.
+- Evidence (working tree, uncommitted): harness **1308/0** (+57 checks); typecheck
+  iPhoneSimulator27.2 SDK 0 errors; simulator gate **PASS** (23/23, 0 failed, 939 OCR
+  lines, 23 hits, 20 keys, `backupExcluded` true, worst p95 0.592 ms); six synthetic
+  preview screenshots verified (`reports/phase1/simulator/previews/`).
+- NOT INSPECTABLE by bots: every tap path, drag-to-select, share handoff, real deletion,
+  VoiceOver, Dynamic Type, `.limited` as a real state. Nova copy review pending final
+  sign-off. Nothing committed.
+
+
+### 2026-12-15 (later) — Use case 01 full interface rebuild (3-col grid, chips, half-sheet options)
+
+- Wireframe rebuild follow-up: 3-column thumbnail grid, sort/filter chips (screenshots
+  active, newest/oldest menu, source-app filter menu), long-press to enter select mode,
+  select top bar Cancel · "Select"/"N selected" · Select all/Clear all, Manual check
+  "Mark as checked", Export options half-sheet, delete seeds T1 review flow (no in-app
+  undo).
+- Guardrail adaptations: Images/Both and PDF/ZIP tiles disabled with "Not in this build"
+  (image export needs privacy review); delete still goes through text review + iOS
+  confirm + Recently Deleted.
+- Evidence: harness **1322/0**; typecheck 0 errors (iPhoneSimulator27.2 SDK); sim gate
+  **PASS** (23/23, 0 failed, 939 lines, 23 hits, 20 keys, `backupExcluded` true, worst
+  p95 13.916 ms); preview screens re-verified. NOT INSPECTABLE: taps, long-press,
+  drag-select, menus, share handoff, real deletion, VoiceOver, Dynamic Type. Nothing
+  committed.
+
+## 2026-12-15 (later) — Single Library shell
+
+Removed the 3-tab shell (`RootView` presents `LibraryView` directly; no tab bar, no Review/Cards tabs). Harness 1322/1322, typecheck 0 errors, sim gate PASS (23/23, 939 lines, 23 hits, 20 keys), screenshot verified without tab bar. Body files for Review/Cards retained but unreachable.
+
+### 2026-12-15 — Select-mode scroll fix + detail entry
+
+- Replaced grid DragGesture with horizontal-only UIPanGestureRecognizer (`SweepPanRecognizer`) on the enclosing UIScrollView so vertical scrolling works in select mode.
+- Removed `Manual check ›` select-bar button and visible "Manual check" title; tapping a card in browse mode opens detail with `02 / 23` position, Prev/Next, Flag | Mark as checked. Select bar keeps Export content + Delete (same label font).
+- Evidence: harness 1323/1323, typecheck 0 errors, sim gate PASS (23/23, 939 lines, 23 hits, 20 keys), select + detail previews verified.
+
+### 2026-12-15 — Denser grid
+
+4-column scaled-down tiles with one-line `Source · Date` caption in browse and select modes; removed separate select hint block. Harness 1326/1326, typecheck 0 errors, sim gate PASS, previews verified.

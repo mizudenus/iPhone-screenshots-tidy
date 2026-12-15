@@ -3,6 +3,14 @@
 Owner: Nova · Status: draft for Iris (implementation) and Vera (acceptance) · Date: 2026-12-12
 Scope: the Search tab only. Library, detail, capture, review, and cleanup have their own specs.
 
+**Amendment (2026-12-15, product-owner direction; Atlas recorded it while Nova is dormant):**
+the separate Search tab is retired. Search is the system search bar inside the **Library** tab
+(`.searchable`, same prompt **Search text inside screenshots**); the states, copy,
+identifiers, result rows, and the single settled VoiceOver announcement are unchanged.
+Where this spec says "Scan tab", read **Scan sheet** (opened from the Library status pill or
+**View scan**); **Open Library** now clears/switches within Library. The S0 examples chip row
+is retired with the tab.
+
 ## 1. Purpose
 
 Search is the product's proof. A user must be able to type a word they remember seeing in a
@@ -129,7 +137,7 @@ Footers, only when applicable, rendered below the last row, never as a section h
 - Provenance (always in S3): **Matches come from this iPhone's own index.** caption.
 - Partial index (S3f), when `stats.pending > 0`:
   **Still scanning — N screenshots aren't searchable yet.** with a **View scan** button that
-  switches to the Scan tab. N is a count only.
+  opens the Scan sheet (2026-12-15 amendment). N is a count only.
 
 Empty-result and failure states never render the results header.
 
@@ -157,7 +165,7 @@ empty list — see §10, delta 1).
 - Footnote: **Search runs locally; nothing was uploaded.**
 - Do not include the thrown error string, the query, or any filename in the UI or logs.
 - If the database failed to open at launch, S5 is the default state for every query, and the
-  Scan tab owns the repair path.
+  Scan sheet / Library status pill owns the repair path (2026-12-15 amendment).
 
 ## 7. The Duolingo proof-of-value story
 
@@ -280,12 +288,27 @@ field is deferred to Phase 2 unless native search-bar accessibility improves.
 | `search.partialIndex` | S3f footer |
 | `search.provenance` | provenance footer |
 
+**Superseded identifiers (2026-12-15 card-grid rebuild, §16):** `search.resultRow` is
+replaced by `search.resultCard`; the header now reads **N results for “query”** (or
+**50+ results for “query”** at the cap). New identifiers: `search.resultsMeta`,
+`search.select`, `search.select.cancel`, `search.select.all`, `search.select.hint`,
+`search.select.bar`, `search.select.count`, `search.select.manualCheck`,
+`search.select.notice`, `search.select.export`, `search.select.delete`,
+`manual.back`, `manual.prev`, `manual.next`, `manual.position`, `manual.counter`,
+`manual.status.primary`, `manual.status.flag`, `manual.meta`, `manual.bar`,
+`manual.hint`, `manual.flag`, `manual.confirm`, `manual.error`.
+
 ## 12. Boundaries (must not regress)
 
-1. **No deletion from Search.** No swipe-to-delete, no context menu, no trash symbol, no
-   multi-select. Rows only navigate. Deletion is a separate reviewed flow.
-2. **No uploads or sharing.** No share sheet, no export, no clipboard-except-copy-on-detail.
-   Search makes no network calls; it must work in airplane mode.
+1. **No deletion from Search without review.** No swipe-to-delete, no context menu, no
+   trash symbol. Deletion is only reachable through the Select-mode **Delete** button,
+   which seeds the existing T1 reviewed flow (**Review N before deleting** → text review →
+   confirm alert → iOS system dialog → Recently Deleted). No in-app undo; no automatic
+   deletion. (Amended 2026-12-15, §16.)
+2. **No uploads or sharing without the user's tap.** No automatic share. **Export content**
+   and **Export text** open the existing combined Markdown export sheet (X0 rules: writes
+   only on **Share…**, protected temp dir, cleaned up on dismissal). Search makes no
+   network calls; it must work in airplane mode. (Amended 2026-12-15, §16.)
 3. **No analytics or history.** No query logging, no event tracking, no persisted recent
    searches, no personalized chips. The query lives in memory and resets on relaunch.
 4. **No filename exposure** in row metadata or accessibility labels.
@@ -351,3 +374,151 @@ simulator screenshot set. Echo reviews only if the result ordering or cap change
 Any wireframe, chip treatment, or highlight style in this document is a design model. It is
 not shipped code and must not be cited as evidence that search looks or behaves this way. Until
 a simulator screenshot from current `ios/` code is attached, treat §5 as intent only.
+
+## 16. Addendum (2026-12-15): Use case 01 card-grid rebuild, multi-select and drag-select
+
+Product-owner direction: rebuild the search-results interface to the Use case 01 wireframe
+(`ios-image-app-usecase1-wireframe.html`) with multi-selection that can be dragged across
+cards for select. Recorded by Atlas while Nova is dormant; Nova copy review is pending
+final product sign-off. This section supersedes §5–§13 where they conflict.
+
+States and behavior:
+- **Browse (wireframe 01).** Search results render as a two-column card grid (thumbnail,
+  line-count pill, "Screenshot" tag, source-app title or "Screenshot", date · line count,
+  highlighted snippet, match-count line). Header: **N results for “query”** (singular
+  "1 result for"; "50+ results for" at the cap); right meta **Screenshots · OCR**. Toolbar
+  trailing **Select**. Tapping a card opens **Manual check** (wireframe 03/04).
+- **Select mode (wireframe 02).** Toolbar: **Cancel** · title **Select** · **Select all**
+  (toggles to **Clear all** when every result is selected; Kept rows are skipped with a
+  notice and never included). Each card shows a check circle and a selected ring. The
+  bottom bar reads **N selected of M** (M = "50+" when the search cap is reached) and
+  rows **Manual check ›** (enabled only at exactly one selection), **Export content**
+  (primary), **Delete**. `Select all` fills in result order up to the unchanged 50-cap
+  and the bar shows the cap notice when the cap blocks more; selection is in-memory only
+  and never touches PhotoKit, the vault, or any marker.
+- **Drag to select (product-owner addition).** A horizontal-dominant drag across the
+  grid toggles tiles along the path: starting on an unselected tile adds every unselected
+  tile touched (skipping Kept, 50-cap enforced), starting on a selected tile removes them.
+  Vertical movement is left to scrolling. The drag is sampled every 6 pt against measured
+  tile frames (`SearchSelectionRules.tileIDs`).
+- **Manual check (wireframe 04).** Navigation stack detail titled **Manual check** with
+  a **‹ Results** back button and a `NN / MM` position label; **Prev** / **2 of 24**
+  **Next** pager that wraps through the current result list; status pills (review status
+  and Flag state); meta strip (Captured, Source app, Text lines · cards); **Recognized
+  text**; existing cards section; bottom **Flag | Confirm** toggling the existing
+  `ReviewDecision` labels (Flag = `.review`, Confirm = `.keep`, tapping the active one
+  clears it). Export text and Save as card stay in the toolbar. Returning to Results
+  preserves the selection.
+- **Export (wireframe 05 adapted).** **Export content** opens the combined Markdown
+  `ContentExportSheet` for the 1–50 selected IDs. No PDF/PNG/ZIP or image copies exist;
+  the system share sheet stays the only egress, and nothing is written until **Share…**.
+- **Delete (wireframe 06 adapted).** **Delete** opens the existing T1 reviewed flow with
+  the selected IDs seeded (`CleanupView(seededIDs:)`): **Review N before deleting** shows
+  each screenshot's recognized text and saved cards, then the single confirm alert, the
+  iOS system dialog, and Recently Deleted only. There is no in-app undo (wireframe undo
+  is intentionally not implemented). `.limited` Photos access stays blocked by Cleanup.
+- **Exits.** Changing the query or the result set leaves select mode and clears the
+  in-memory selection. Returning from Cleanup re-runs the search and re-hydrates.
+- **Kept rule.** Kept screenshots are never bulk-selected or drag-selected; they can
+  still be selected by an explicit tap.
+
+Guardrails unchanged: 50-cap, `.limited` blocked, one `performChanges` site, no in-app
+undo, no automatic deletion, no uploads, aggregate-only evidence, no filename/size/device
+identifiers in UI. Known limitation: the system `.searchable` bar cannot be visually
+disabled in select mode; it remains visible but is only used to change the query, which
+exits select mode.
+
+Evidence (2026-12-15, working tree): harness **1308/0**, `swiftc -typecheck` against
+iPhoneSimulator27.2 SDK 0 errors, simulator gate **PASS** (23/23 indexed, 0 failed,
+939 OCR lines, 23 hits, 20 gate keys, `backupExcluded` true, worst p95 0.592 ms).
+Synthetic preview screens verified: browse, select (4), single select (1, Manual check
+enabled), manual check (pager/status/Flag|Confirm), export sheet, delete review sheet.
+NOT INSPECTABLE by bots: every tap path, drag-to-select gestures, share handoff,
+real PhotoKit deletion and Recently Deleted, VoiceOver, Dynamic Type, `.limited` as a
+real state.
+
+## 17. Addendum (2026-12-15, later): full interface rebuild per attached wireframe
+
+Product-owner direction: rebuild search per the attached Use case 01 wireframe (3-column
+thumbnail grid, sort/filter chips, long-press select, export options half-sheet, large
+Manual check preview, "Mark as checked"). Supersedes §16 where they conflict. Recorded by
+Atlas; Nova copy review pending final sign-off.
+
+- **Search & results:** system search bar (`duolingo`), then a chip row (**Screenshots**
+  active · **Newest first / Oldest first** menu · **Filters · N** source-app menu from
+  the hydrated labels), then **N results for “query”** and meta **Screenshots · OCR**.
+  Cards are a 3-column thumbnail grid (thumbnail, source app, date; no filename, size,
+  or format). Changing sort/filter re-orders or filters results and leaves select mode.
+- **Selection:** **Select** in the toolbar or **long-pressing a card** enters select mode.
+  Each card gets a ring + check circle. Top bar: **Cancel · “Select” / “N selected” ·
+  Select all / Clear all**. Bottom bar: **N selected of M**, **Manual check ›** (enabled
+  only at exactly one), **Export content**, **Delete**. Tap or horizontal drag toggles
+  tiles; Kept skipped; 50-cap.
+- **Export:** **Export content** presents a half-sheet (`presentationDetents`
+  medium/large): subtitle **N screenshot(s) selected · OCR text and saved cards
+  included**; **What to export** tiles **Text & cards** (selected), **Images** and
+  **Both** shown as *Not in this build*; **Format** tiles **Markdown .md** (selected),
+  **PDF** and **ZIP** *Not in this build*; **Where it goes** = System share sheet (you
+  choose the app/location; nothing sent until you pick one); file summary, included
+  screenshots, preview; primary button **Export N items** writes the protected Markdown
+  temp file only on tap and opens the share sheet.
+  *Guardrail note:* image/PDF/PNG/ZIP export and image copies are not implemented — they
+  need an explicit privacy review before code; the tiles are disabled and labeled
+  honestly.
+- **Delete:** **Delete** seeds `CleanupView(seededIDs:)` (**Review N before deleting**:
+  per-item recognized text and saved cards → destructive **Delete N screenshot(s)…**
+  confirm alert → iOS system dialog → Recently Deleted). No direct delete dialog and no
+  in-app undo; recovery is Photos' Recently Deleted, as the footer states.
+- **Manual check:** tapping a card opens the detail screen (not a modal sheet): larger
+  preview (420 pt), **‹ Results**, `NN / MM`, **Prev | 2 of 24 | Next** wrapping pager,
+  status pills, meta strip, **Recognized text**, captured cards, and bottom **Flag |
+  Mark as checked** toggling existing review labels (`.review` / `.keep`).
+- **Evidence (working tree):** harness **1322/0** (+14), typecheck against
+  iPhoneSimulator27.2 SDK 0 errors, sim gate **PASS** (23/23, 0 failed, 939 OCR lines,
+  23 hits, 20 keys, `backupExcluded` true, worst p95 13.916 ms — under the 30 ms gate).
+  Preview screens verified: 3-col browse + chips, select 4 (top bar "4 selected",
+  rings/checks, bottom bar), single select, Manual check ("Mark as checked"), export
+  half-sheet, delete review sheet. NOT INSPECTABLE by bots: taps, long-press,
+  drag-select, sort/filter menus, share handoff, real deletion, VoiceOver, Dynamic Type,
+  `.limited` as a real state.
+
+## 18. Single Library shell (2026-12-15)
+
+Product-owner ruling: remove the 3-tab separation — no Review tab, no Cards tab.
+`RootView` now presents `LibraryView` directly (no `TabView`, no tab labels); search,
+chips, 3-column grid, select mode, Manual check, Export content, T1 delete, and the
+Scan sheet are unchanged inside Library. Review and Cards source views remain in the
+project but are unreachable from the app shell (Review-only/Cards-only DEBUG preview
+args still exist). `AppModel.selectedTab` is retained for the headless gate and
+ReviewView compile. Evidence: harness 1322/1322, typecheck 0 errors (iPhoneSimulator27.2
+SDK), sim gate PASS (23/23, 0 failed, 939 lines, 23 hits, exactly 20 keys,
+`backupExcluded` true), `app-screenshot.png` shows no tab bar.
+
+### 18.1 Select-mode scroll and detail entry (2026-12-15)
+
+Product-owner fix: the SwiftUI `DragGesture` on the grid swallowed vertical pans on
+device, so select mode could not scroll. Replaced with `SweepPanRecognizer`, a
+horizontal-only `UIPanGestureRecognizer` attached to the enclosing `UIScrollView`
+(begins only when the drag is horizontal-dominant; vertical drags stay with the scroll
+view, so scrolling works in browse and select modes). Removed the `Manual check ›`
+select-bar button and all visible "Manual check" copy: tapping a card in browse mode
+opens its detail screen directly; detail top bar shows only the position (`02 / 23`)
+with `‹ Results`, Prev/Next, Flag | Mark as checked. Select bar keeps `N selected of M`
+plus **Export content** and **Delete** with matching label fonts. Evidence: harness
+1323/1323, typecheck 0 errors (iPhoneSimulator27.2 SDK), sim gate PASS (23/23, 0
+failed, 939 lines, 23 hits, 20 keys, `backupExcluded` true); select preview shows the
+two-button bar; detail preview shows no "Manual check" title. Scroll-in-select is NOT
+INSPECTABLE by bots (tap/drag paths) and needs the device check.
+
+### 18.2 Denser scaled-down grid (2026-12-15)
+
+Product-owner ask: scale the tiles down so more screenshots fit on screen at once in
+both browse and select modes. Search results now use a 4-column flexible grid (6 pt
+column spacing, 8 pt row spacing), 12 pt side padding, 10 pt thumbnail corners, an
+18 pt check ring with 2.5 pt selected border, and a single-line `Source · Date`
+caption (`.caption2`, `minimumScaleFactor(0.75)`); the separate select-mode hint
+paragraph was removed (the meta line still reads "Tap or drag to select"). Animated
+with `.snappy(0.22)` on `selectMode`. Evidence: harness 1326/1326 (+4 cardCaption
+checks), typecheck 0 errors (iPhoneSimulator27.2 SDK), sim gate PASS (23/23, 0
+failed, 939 lines, 23 hits, 20 keys, `backupExcluded` true); browse and select
+previews show 4 columns / more rows per screen. Nothing committed.

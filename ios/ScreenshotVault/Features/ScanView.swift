@@ -3,6 +3,7 @@ import SwiftUI
 
 struct ScanView: View {
     @EnvironmentObject private var model: AppModel
+    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack {
@@ -21,6 +22,12 @@ struct ScanView: View {
             }
             .background(Color(.systemGroupedBackground))
             .navigationTitle("Scan")
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Done") { dismiss() }
+                        .accessibilityIdentifier("scan.done")
+                }
+            }
             .refreshable { model.refresh() }
         }
     }

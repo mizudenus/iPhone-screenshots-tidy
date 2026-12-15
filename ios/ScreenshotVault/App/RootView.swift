@@ -22,32 +22,21 @@ struct RootView: View {
     #endif
 
     var body: some View {
-        TabView(selection: $model.selectedTab) {
-            LibraryView()
-                .tag(0)
-                .tabItem { Label("Library", systemImage: "photo.on.rectangle") }
-
-            SearchView()
-                .tag(1)
-                .tabItem { Label("Search", systemImage: "magnifyingglass") }
-
-            // Review is the third tab visually, tag 3 (spec §4). Scan keeps
-            // tag 2 so the DEBUG tab-selection contract does not shift.
-            ReviewView()
-                .tag(3)
-                .tabItem { Label("Review", systemImage: "checklist") }
-
-            ScanView()
-                .tag(2)
-                .tabItem { Label("Scan", systemImage: "arrow.triangle.2.circlepath") }
+        LibraryView()
+            .onAppear {
+            model.refresh()
+            model.autoScanIfNeeded()
         }
-        .onAppear { model.refresh() }
+        .sheet(isPresented: $model.showsScanSheet) {
+            ScanView()
+        }
         #if DEBUG
         .task { await runGateIfRequested() }
         .task { await presentExportPreviewIfRequested() }
         .task { await presentCardsPreviewIfRequested() }
         .task { presentCleanupPreviewIfRequested() }
         .task { presentReviewPreviewIfRequested() }
+        .task { await prepareSearchPreviewIfRequested() }
         .fullScreenCover(item: $previewCard) { item in
             NavigationStack {
                 CardScreenView(cardID: item.id)
@@ -238,6 +227,24 @@ struct RootView: View {
         }
         previewReview = ReviewPreview(screen: route.screen)
     }
+
+    /// `-search-select-preview|-search-single-preview|-search-manual-preview|
+    /// -search-export-preview|-search-delete-preview` runs the `duolingo`
+    /// search so the rebuilt results screen can render its select states.
+    /// SearchResultsScreen applies the mode once results and details load.
+    /// Simulator index only; no deletion runs without a person confirming.
+    private func prepareSearchPreviewIfRequested() async {
+        let arguments = ProcessInfo.processInfo.arguments
+        let modes = [
+            "-search-select-preview", "-search-single-preview",
+            "-search-manual-preview", "-search-export-preview",
+            "-search-delete-preview",
+        ]
+        guard modes.contains(where: { arguments.contains($0) }) else { return }
+        model.refresh()
+        model.query = "duolingo"
+        model.search("duolingo")
+    }
     #endif
 
     #if DEBUG
@@ -269,7 +276,7 @@ struct RootView: View {
             ["duolingo", "streak", "XP", "olingo", "翻译"]
         )
 
-        model.selectedTab = 1
+        model.selectedTab = 0
         try? await Task.sleep(nanoseconds: 1_500_000_000)
         writeGateReport(latency: latency)
     }

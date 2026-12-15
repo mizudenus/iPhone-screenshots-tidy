@@ -63,6 +63,7 @@ Status values: **Shipped** (code on `main`, gated), **Partial**, **Ruled, not im
 | F5.2 | X1: multi-card export — explicit selection, cap 50, deterministic content-free names `…-NN`, all-or-nothing protected temp set, one share sheet with N URLs; N=1 routes to X0. | phase3.md; governance C-EXPORT-1…14 | Shipped |
 | F5.3 | No automatic upload; the share sheet is the only egress and the user initiates it. | AGENTS.md | Shipped |
 | F5.4 | Failure half of cleanup is runtime-tested; real N>1 share/cancel and airplane-mode identity are NOT INSPECTABLE by bots. | AGENTS.md; Vera reports | Partial / NOT INSPECTABLE |
+| F5.5 | **Combined screenshot-content export (2026-12-15).** Select 1–50 screenshots in Review and tap **Export N…** (or **Export text** on a single screenshot's detail) to export their stored OCR text and saved cards into **one combined Markdown file** `screenshot-vault-contents-YYYY-MM-DD.md`, in selection order. Reuses X0 escaping and the field allowlist; no asset ID, filename, path, score, or decision is exported. 0, >50, or no-content batches are rejected before any write. The protected, backup-excluded temp file lives in `tmp/ContentExport/` and is deleted on share dismissal, on sheet disappear, and by a launch sweep. Nothing is written until **Share…**; the share sheet is the only egress. No schema, permission, network, or gate-key change; deletion flows are untouched. | `docs/specs/content-export.md`; `ContentExport.swift`, `ContentExportFile.swift`, `ContentExportSheet.swift` | Shipped (working tree; harness 1251/0, typecheck 0, sim gate PASS 23/23 / 20 keys / p95 1.124 ms); taps/share NOT INSPECTABLE |
 
 ## F6 — Cleanup and reviewed deletion
 
@@ -102,12 +103,28 @@ are closed. R1 conditions R1-1…R1-9 bind the current implementation.
 | F8.3 | Any new permission, entitlement, background mode, network API, schema index, or gate key requires Sentinel review before integration. | AGENTS.md | Enforced |
 | F8.4 | Nothing is deleted automatically; no scheduled, launch, scan, capture, or score-driven deletion. | phase4.md C-DEL-1 | Enforced |
 
+## F9 — Information architecture, first run, and copy (2026-12-15)
+
+Product-owner ask after the 4-tab shell shipped: compare against real photo-manager / OCR apps
+and simplify. Accepted plan: three tabs, search inside Library, Scan as a sheet, auto-scan on
+launch when access is already granted, and an Export action in the Review select bar. No new
+permission, entitlement, background mode, network API, schema/index, or gate key.
+
+| ID | Requirement | Source | Status |
+|---|---|---|---|
+| F9.1 | **Three tabs:** Library (tag 0) · Review (tag 1) · Cards (tag 2). Search is the system search bar inside Library (`.searchable`, prompt **Search text inside screenshots**); the separate Search tab is retired. Scan is a sheet opened from the Library status pill, with its own navigation stack and a **Done** button (`scan.done`). `-initial-tab` accepts 0…2. Gate selects tab 0 so `searchHits` still measures search results. | `RootView.swift`, `LibraryView.swift`, `SearchView.swift` (`SearchContent`), `ScanView.swift`, `AppModel.swift` | Shipped (sim gate PASS 23/23 / 20 keys; visual screenshot of Library search + 3 tabs); taps NOT INSPECTABLE |
+| F9.2 | **Auto-scan on launch.** When Photos access is already granted (authorized or limited; never prompting for `.notDetermined`), a database exists, no scan is running, and no low-storage warning is showing, the app starts one scan per launch. DEBUG opt-out: `-gate`, `-no-auto-scan`, and any argument ending `preview`. The Library status pill (`library.scanStatus`) shows scanning progress, storage-paused, failed count, queued count, or all-indexed, and opens the Scan sheet. | `AppModel.autoScanIfNeeded`, `LibraryView.swift` | Shipped; taps NOT INSPECTABLE |
+| F9.3 | **Review select bar:** Keep · **Export N…** · **Review N…** (`ReviewSelectionBar`). Select All/Deselect All move to the Review toolbar in select mode (`cleanup.toolbar.selectAll`); Cleanup's own bar (`CleanupActionBar`) is unchanged. | `ReviewView.swift`, `CleanupChrome.swift` | Shipped; taps NOT INSPECTABLE |
+| F9.4 | **Detail and copy.** Detail toolbar offers **Export text** (`detail.exportText`) and **Save as card** (`detail.captureButton`); the cards-section action is labeled **Save as card** (`detail.saveCard`). C0-empty body reads **Index your screenshots in the Library first. Nothing is deleted automatically.** Scan failure wording reads "couldn't be read"/"couldn't be indexed". | `AssetDetailView.swift`, `Cleanup.swift`, `AssetDetailView.swift` | Shipped; Nova copy review pending final sign-off |
+| F9.5 | The UX wave adds no new permission, entitlement, background mode, network API, schema/index, or gate key; `gate.json` keeps exactly 20 aggregate keys; one `performChanges` site and C-DEL-1…7 are untouched. | static audit; `RootView.writeGateReport` | Enforced |
+
 ## Non-goals
 
 - Automatic deletion, in-app undo/restore, purge of Recently Deleted, per-asset deletion from
   Library/Search/detail, a per-asset deletion log, tombstones, a hidden per-day limit.
 - Copying screenshots or thumbnails into the vault; uploading anything; analytics.
 - A fifth tab for Cleanup; a bulk-delete shortcut that skips per-item review.
+- A fourth tab for Scan or a separate Search tab; a cloud/account surface.
 - Semantic search, Core ML classifiers, CloudKit sync, or a Python runtime in the app — all
   need their own review before code.
 

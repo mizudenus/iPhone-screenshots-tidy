@@ -267,6 +267,100 @@ Duolingo case), so this app owns its OCR and its own full-text index.
   (signing expires 2026-12-18). Spec first: Nova drafts `docs/specs/phase5.md`; no editor
   code until the spec is approved. Any image/thumbnail storage or PhotoKit mutation needs
   an explicit privacy review before code; share sheet stays the only egress.
+- UX wave + combined content export (2026-12-15, uncommitted working tree on `main`):
+  product-owner ask after comparing real photo/OCR apps — simplify the 4-tab shell and add
+  the remembered "export screenshot contents to a file before deleting originals" flow.
+  Accepted plan: **three tabs — Library (0) · Review (1) · Cards (2)**; Search is the
+  system search bar inside Library (separate Search tab retired); Scan is a sheet opened
+  from the Library status pill (`library.scanStatus`), Review's empty-state **Open Scan**,
+  or Search's **View scan** (own `NavigationStack`, `scan.done`); Cards is its own tab.
+  `AppModel.autoScanIfNeeded()` starts one scan per launch when Photos access is already
+  granted (never prompts for `.notDetermined`; skipped for `-gate`, `-no-auto-scan`,
+  preview args, low disk, already scanning). Review select bar is **Keep · Export N… ·
+  Review N…** (`ReviewSelectionBar`); Select All/Deselect All live in the Review toolbar
+  (`cleanup.toolbar.selectAll`); Cleanup's own bar is unchanged. New combined export:
+  `ContentExport` / `ContentExportFile` / `ContentExportSheet` build **one** Markdown file
+  `screenshot-vault-contents-YYYY-MM-DD.md` from 1–50 selected screenshots' OCR text and
+  saved cards (X0 escaping/field allowlist, no asset ID/filename/score/decision),
+  protected + backup-excluded in `tmp/ContentExport/`, written only on **Share…** through
+  the system share sheet, swept on dismissal and at launch. Detail toolbar gains
+  **Export text** (`detail.exportText`) and **Save as card** (`detail.captureButton`);
+  C0-empty body now reads "Index your screenshots in the Library first. Nothing is deleted
+  automatically." Docs updated: `docs/specs/content-export.md` (new), amendments to
+  `phase3.md`, `phase4.md`, `search-ux.md`, `capture-filter.md` (recorded by Atlas while
+  Nova is dormant — Nova copy review pending final sign-off), `DEV_PLAN.md`, `PLAN.md`,
+  `REQUIREMENTS.md` (F5.5, F9.1–F9.5), `NFR.md`, `TECH_DESIGN.md`, `TEST_PLAN.md`,
+  `WORKLOG.md`. Evidence on the working tree: harness **1251/1251** (0 failed);
+  `swiftc -typecheck` against iPhoneOS 27.2 SDK **0 errors**; simulator gate **PASS** —
+  23/23 indexed, 0 failed, 939 OCR lines, `duolingo` 23 hits, exactly 20 aggregate keys,
+  `backupExcluded: true`, worst p95 1.124 ms (`streak`; `duolingo` p95 0.425 ms); fresh
+  `app-screenshot.png` visually verified (Library search field `duolingo`, "23 screenshots",
+  result rows, 3-tab bar Library · Review · Cards). Device check on the unlocked physical
+  iPhone (2026-12-15, new build installed, `-gate` resume run with `RESET_INDEX=0` so the
+  real index was not reset): **PASS** — 14,979/14,979 indexed, 0 failed, 0 pending,
+  548,026 lines, `duolingo` 50 hits, exactly 20 aggregate keys, `backupExcluded: true`,
+  worst p95 14.595 ms (gate 30 ms), `freeDiskGB` 1. No deletion was run; tap paths,
+  auto-scan-on-launch, share handoff, VoiceOver, and Dynamic Type remain human checks.
+  No new permission, entitlement,
+  background mode, network API, schema/index, or gate key; one `performChanges` site;
+  C-DEL-1…7 untouched; Sentinel remains dormant until final sign-off; nothing committed.
+  NOT INSPECTABLE by bots: every tap path (status pill, Scan sheet Done, toolbar Select
+  All, Export N…, Export text, Share…), real share handoff / Files round-trip /
+  airplane-mode identity, auto-scan on a real `.authorized`/`.limited` launch, VoiceOver
+  speech/focus, Dynamic Type at runtime, `.limited` as a real state, real PhotoKit deletion
+  and Recently Deleted. XCUITest was rewritten for the pill → Scan sheet flow but still
+  cannot run on this host.
+- Use case 01 search rebuild (2026-12-15, uncommitted working tree on `main`):
+  product-owner wireframe rebuild of search results as a 2-column card grid with
+  `SearchCopy.header` "N results for “query”", **Select** mode (`Cancel` · `Select all` /
+  `Clear all`), multi-select via tap or horizontal drag across cards (tile-frame sampling,
+  add/remove mode from the start tile, Kept skipped, 50-cap enforced) and a bottom bar
+  **N selected of M · Manual check › · Export content · Delete**. **Manual check** detail
+  pages Prev/Next through the result list with status pills, meta strip, Recognized text
+  and **Flag | Confirm** (existing `ReviewDecision` `.review`/`.keep`). Export opens the
+  combined Markdown `ContentExportSheet`; Delete seeds the existing T1 flow
+  (`CleanupView(seededIDs:)` → **Review N before deleting** → confirm → iOS dialog →
+  Recently Deleted; no in-app undo). Selection is in-memory only; placeholder chips and
+  filenames/sizes omitted; wireframe PDF/PNG/ZIP and direct delete/undo intentionally not
+  implemented (guardrail adaptations). Evidence on the working tree: harness **1308/1308**
+  (+57), `swiftc -typecheck` against iPhoneSimulator27.2 SDK **0 errors**, simulator gate
+  **PASS** — 23/23 indexed, 0 failed, 939 OCR lines, `duolingo` 23 hits, exactly 20 gate
+  keys, `backupExcluded: true`, worst p95 0.592 ms; synthetic preview screens verified for
+  browse, select (4), single select (1), manual check, export sheet, delete review sheet.
+  No new permission/entitlement/background mode/network API/schema/index/gate key; one
+  `performChanges` site; C-DEL-1…7 untouched; Sentinel dormant; Nova copy review pending
+  final sign-off. NOT INSPECTABLE by bots: every tap path, drag-to-select gestures, share
+  handoff, real PhotoKit deletion and Recently Deleted, VoiceOver, Dynamic Type,
+  `.limited` as a real state. See `docs/specs/search-ux.md` §16.
+- Use case 01 full rebuild follow-up (2026-12-15, uncommitted working tree on `main`):
+  3-column thumbnail grid with sort/filter chips (Screenshots active, Newest/Oldest menu,
+  source-app Filters menu), long-press to enter select mode, select top bar
+  Cancel · "Select"/"N selected" · Select all/Clear all, Manual check larger preview with
+  "Mark as checked", **Export content** options half-sheet (What to export: Text & cards
+  selected, Images/Both disabled "Not in this build"; Format: Markdown selected,
+  PDF/ZIP disabled; Where it goes: system share sheet; primary **Export N items**).
+  Delete still seeds the T1 text-review flow (no in-app undo; Recently Deleted only).
+  Image/PDF/ZIP export is not implemented pending a privacy review. Evidence: harness
+  **1322/1322** (+14), typecheck iPhoneSimulator27.2 SDK **0 errors**, simulator gate
+  **PASS** (23/23, 0 failed, 939 OCR lines, 23 hits, 20 keys, `backupExcluded` true, worst
+  p95 13.916 ms under the 30 ms gate); previews re-verified (browse, select, single,
+  manual, export half-sheet, delete review). No new permission/entitlement/background
+  mode/network API/schema/index/gate key; one `performChanges` site; C-DEL-1…7 untouched;
+  Sentinel dormant; Nova copy review pending final sign-off. NOT INSPECTABLE by bots:
+  taps, long-press, drag-select, sort/filter menus, share handoff, real PhotoKit deletion
+  and Recently Deleted, VoiceOver, Dynamic Type, `.limited` as a real state. See
+  `docs/specs/search-ux.md` §17.
+
+- Single Library shell (2026-12-15, uncommitted working tree on `main`): product-owner
+  ruling removed the 3-tab separation (no Review tab, no Cards tab, no tab bar at all);
+  `RootView` now presents `LibraryView` directly. Search results, chips, 3-column grid,
+  select mode, Manual check, Export content half-sheet, T1 delete flow, and the Scan
+  sheet are unchanged; Review/Cards views remain in the project but are off the shell.
+  Evidence: harness 1322/1322, typecheck 0 errors (iPhoneSimulator27.2 SDK), sim gate
+  PASS (23/23, 0 failed, 939 lines, 23 hits, 20 keys, `backupExcluded` true),
+  `app-screenshot.png` verified with no tab bar. No new permission/entitlement/
+  background mode/network API/schema/index/gate key; one `performChanges` site;
+  C-DEL-1…7 untouched; nothing committed.
 
 ## Team roster
 

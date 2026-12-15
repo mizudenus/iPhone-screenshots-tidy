@@ -61,8 +61,12 @@ final class AppModel: ObservableObject {
     /// True when the last search could not read the on-device index.
     /// Message-free on purpose: the UI never shows the thrown error or the query.
     @Published var searchFailed = false
-    /// Bound to the root TabView; used by Search's Open Library / View scan actions.
+    /// Retained for ReviewView and the headless gate; the root shell is
+    /// Library-only and no longer presents tabs.
     @Published var selectedTab = 0
+    /// Presented as a sheet from Library's scan-status pill and from Review's
+    /// "Open Scan" action; Scan is no longer a tab.
+    @Published var showsScanSheet = false
     @Published var bannerError: String?
     /// Review queue snapshot and aggregate counts (never per-asset content).
     @Published var reviewRows: [ReviewRow] = []
@@ -105,6 +109,7 @@ final class AppModel: ObservableObject {
     )
     #endif
     private var scanTask: Task<Void, Never>?
+    private var didAutoScan = false
     private var searchTask: Task<Void, Never>?
     private var searchProgressTask: Task<Void, Never>?
     /// One-time entity/score re-derivation over already-indexed assets. Runs
@@ -216,10 +221,10 @@ final class AppModel: ObservableObject {
 
     init() {
         #if DEBUG
-        // UI-evidence helper (-initial-tab 0|1|2|3); out-of-range or missing
+        // UI-evidence helper (-initial-tab 0|1|2); out-of-range or missing
         // values keep the default Library tab. Tags are stable: 0 Library,
-        // 1 Search, 2 Scan, 3 Review. Never starts a scan by itself.
-        if let tab = Self.intArgument(after: "-initial-tab"), (0...3).contains(tab) {
+        // 1 Review, 2 Cards. Never starts a scan by itself.
+        if let tab = Self.intArgument(after: "-initial-tab"), (0...2).contains(tab) {
             selectedTab = tab
         }
         #endif
@@ -393,6 +398,26 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// Automatic incremental indexing once per launch, only with access already
+    /// granted and only when scanning is safe (no low-disk warning). It never
+    /// prompts for permission: the first-run access request stays the explicit
+    /// button. DEBUG gate and preview routes opt out so their flows stay
+    /// deterministic.
+    func autoScanIfNeeded() {
+        guard !didAutoScan else { return }
+        didAutoScan = true
+        #if DEBUG
+        let arguments = ProcessInfo.processInfo.arguments
+        if arguments.contains("-gate")
+            || arguments.contains("-no-auto-scan")
+            || arguments.contains(where: { $0.hasSuffix("preview") }) {
+            return
+        }
+        #endif
+        guard hasPhotoAccess, database != nil, !isScanning, !showsDiskWarning else { return }
+        requestAccessAndScan()
+    }
+
     func pauseScan() {
         scanTask?.cancel()
     }
@@ -478,6 +503,47 @@ final class AppModel: ObservableObject {
     func lines(for assetID: String) -> [OCRLine] {
         guard let database else { return [] }
         return (try? database.lines(assetID: assetID)) ?? []
+    }
+
+    /// Display and selection facts for the current search hits, read off the
+    /// main actor in hit order. Nil only when the vault is unavailable; a hit
+    /// with no asset row is skipped and the view falls back to its SearchHit.
+    func loadSearchResultDetails(
+        for assetIDs: [String]
+    ) async -> [SearchResultDetail]? {
+        guard let database, !assetIDs.isEmpty else { return nil }
+        return await Task.detached(priority: .userInitiated) {
+            () -> [SearchResultDetail]? in
+            var result: [SearchResultDetail] = []
+            result.reserveCapacity(assetIDs.count)
+            for id in assetIDs {
+                guard let asset = try? database.asset(id: id) else { continue }
+                let candidate: CleanupCandidate
+                if let live = (try? database.cleanupCandidate(assetID: id)) ?? nil {
+                    candidate = live
+                } else {
+                    candidate = CleanupCandidate(
+                        assetID: id,
+                        createdAt: asset.createdAt,
+                        score: nil,
+                        decision: nil,
+                        lineCount: asset.lineCount,
+                        cardCount: 0,
+                        hasOCRText: true,
+                        hasCardContent: false
+                    )
+                }
+                let label: SourceAppLabel? = try? database.sourceLabel(assetID: id)
+                result.append(
+                    SearchResultDetail(
+                        candidate: candidate,
+                        sourceApp: label?.app,
+                        indexed: asset.state == .indexed
+                    )
+                )
+            }
+            return result
+        }.value
     }
 
     // MARK: - Review queue (Phase 2 Stage C1)
@@ -635,6 +701,32 @@ final class AppModel: ObservableObject {
     func cards(assetID: String) -> [CaptureCard] {
         guard let database else { return [] }
         return (try? database.cards(assetID: assetID)) ?? []
+    }
+
+    /// Builds the allowlisted content-export items for the selected assets, in
+    /// the given order, off the main actor. Nil when the vault or any selected
+    /// asset cannot be read, so export never silently writes a partial file.
+    func loadContentExportItems(for assetIDs: [String]) async -> [ContentExportItem]? {
+        guard let database, !assetIDs.isEmpty else { return nil }
+        return await Task.detached(priority: .userInitiated) {
+            var items: [ContentExportItem] = []
+            items.reserveCapacity(assetIDs.count)
+            for id in assetIDs {
+                guard let asset = try? database.asset(id: id) else { return nil }
+                let lines = (try? database.lines(assetID: id)) ?? []
+                let cards = (try? database.cards(assetID: id)) ?? []
+                let label: SourceAppLabel? = try? database.sourceLabel(assetID: id)
+                items.append(
+                    ContentExportItem(
+                        createdAt: asset.createdAt,
+                        sourceApp: label,
+                        ocrLines: lines.map(\.text),
+                        cards: cards.map(CardExportContent.init)
+                    )
+                )
+            }
+            return items.isEmpty ? nil : items
+        }.value
     }
 
     /// Every saved card, newest first, for the Cards screen (X1). A high bound

@@ -4,8 +4,8 @@ How the shipped system actually works. Written from the code on `main`, not from
 plan — where the two disagree, this file describes the code. Specs define behavior
 (`docs/specs/*`); this defines implementation.
 
-Last updated: 2026-12-14 (reflects `main` at the R1 spec merge `51d194b`; R1 code is not yet on
-`main`).
+Last updated: 2026-12-15 (reflects the UX wave in the working tree: 3-tab shell, Scan sheet,
+auto-scan, combined content export; earlier sections describe `main` at the R2.1 merge).
 
 ## 1. System shape
 
@@ -22,12 +22,18 @@ ScreenshotVaultApp
        ├─ Data/VaultDatabase          raw SQLite + FTS5 (serial queue)
        ├─ Data/Cleanup                cleanup rules, batch, marker, orchestrator
        ├─ Data/EntityExtractor, UsefulnessScorer, SourceAppHeuristic, EntityRescore
-       └─ Features/*                  SwiftUI screens (Library, Search, Review, Cards, Cleanup,
-                                      Capture, Export, Detail)
+       ├─ Data/CardExport, CardExportFile, ContentExport, ContentExportFile
+       └─ Features/*                  SwiftUI screens (Library + Search, Review, Cards, Cleanup,
+                                      Scan sheet, Capture, Export, ContentExport, Detail)
 ```
 
-Four tabs: Library, Search, Review, Cards. Cleanup is entered from the Review footer, not a
-fifth tab. `RootView` hosts the tab shell and the DEBUG gate launcher.
+Three tabs: **Library** (tag 0), **Review** (tag 1), **Cards** (tag 2). Search is the system
+search bar inside Library (`.searchable` on `LibraryView`; results render via `SearchContent`);
+Scan is a sheet presented from `RootView` (`model.showsScanSheet`) and opened from the Library
+status pill (`library.scanStatus`), the Review empty-state **Open Scan**, and Search's **View
+scan**. `RootView` hosts the tab shell, the Scan sheet, and the DEBUG gate launcher. On launch
+`AppModel.autoScanIfNeeded()` starts one scan when Photos access is already granted (skipped
+for `-gate`, `-no-auto-scan`, preview args, low disk, or an active scan).
 
 ## 2. Data layer
 
@@ -120,13 +126,25 @@ entity re-derivation is resumable via marker keys and a retry list in `meta`.
 - **Cards.** `Card` + `CardExport` serialize to Markdown/JSON. No image or thumbnail is stored.
   Export writes one protected temp file per card (or one protected temp set for multi-card) and
   presents the system share sheet; temp files are removed after dismissal.
+- **Combined screenshot-content export (2026-12-15).** `ContentExport` builds one Markdown
+  document (`screenshot-vault-contents-YYYY-MM-DD.md`) from 1–50 `ContentExportItem`s (asset
+  date, optional source-app label, OCR line strings, exportable `CardExportContent`s; no asset
+  ID). `ContentExportFile` writes it atomically with `.completeFileProtection`, backup-excluded,
+  under `tmp/ContentExport/`, sweeping by the `screenshot-vault-contents-` prefix at launch and
+  on sheet dismissal. `ContentExportSheet` loads items off-main via
+  `AppModel.loadContentExportItems(for:)`, previews in memory, and writes only on **Share…**;
+  entries are `ReviewSelectionBar`'s **Export N…** and detail's **Export text**. Returns one
+  URL through `ActivityShareSheet`; temp file removed on dismiss/error. No schema or gate
+  change. Full rules: `docs/specs/content-export.md`.
 
 ## 6. Search UX states
 
-`SearchView` implements distinct states (idle, typing, loading, settled results, settled empty,
-failed) with stable accessibility identifiers (`search.state.results`, the S0 empty copy) and a
-single settled-result VoiceOver announcement. A failed read renders the failure copy, never an
-empty result set.
+`SearchContent` (rendered inside `LibraryView` when the query is non-empty) implements distinct
+states (idle, typing, loading, settled results, settled empty, failed) with stable
+accessibility identifiers (`search.state.results`, the empty copy) and a single settled-result
+VoiceOver announcement. A failed read renders the failure copy, never an empty result set.
+The 180 ms debounce and `.task(id: model.query)` now live in `LibraryView`; the gate selects
+tab 0 so the fixed `duolingo` query still writes `searchHits`.
 
 ## 7. Cleanup and reviewed deletion
 
@@ -176,7 +194,7 @@ empty result set.
 | `scripts/sim_gate.sh` | Boots a simulator, installs the Debug build, launches with `-gate`, waits, pulls `gate.json`. Headless evidence path. |
 | `scripts/device_gate.sh` | Builds for `generic/platform=iOS` with provisioning, installs/launches via `devicectl`, redacts identifiers from output through `perl` sanitizers. Device id is read from a local file and never echoed. |
 | `gate.json` | Exactly 20 aggregate keys: scan state, counts, OCR lines, fixed `duolingo` hit count, latency buckets, failure domains/codes/buckets, cloud/fallback counters, free disk, `backupExcluded`. No filenames or identifiers. |
-| `ios/Harness/run.sh` | Compiles the data layer + harness on macOS and runs hundreds of checks (C4 cleanup conditions, entity v2/v3, export, decoding, rules). Last on `main`: 895/895. |
+| `ios/Harness/run.sh` | Compiles the data layer + harness on macOS and runs the checks (C4 cleanup conditions, entity v2/v3, export X0/X1/content, decoding, rules). Last run of the 2026-12-15 UX wave: 1251/1251 (not yet committed). |
 | `benchmarks/cleanup_latency/` | Synthetic 14,979-row vault; plan-derived oracle (10 checks), realistic (gating) and dense (diagnostic) profiles; iterations ≥ 20; refuses non-temp db paths. Budget p50 ≤ 250 ms / p95 ≤ 500 ms. |
 | `benchmarks/latency_1000/` | 1,000 synthetic assets / 40,000 lines; search p95 gate. |
 | `phase0/` | Python OCR/FTS benchmark that proved the Duolingo case. |
@@ -192,7 +210,9 @@ confirmation, VoiceOver) remain human checks and are never reported as bot passe
 - The PhotoKit identifier is internal; `filename` stays in the local vault.
 - Gate evidence is aggregate-only; DEBUG gate code writes counts, booleans, fixed copy, and
   closed codes.
-- The vault, marker, and rules tables are backup-excluded.
+- The vault, marker, and rules tables are backup-excluded. Export temp files (card and content
+  export) are backup-excluded and `.completeFileProtection` on iOS; their directories are swept
+  at launch and on sheet dismissal.
 - Any new permission, entitlement, background mode, schema index, or gate key requires Sentinel
   review before it can merge.
 
