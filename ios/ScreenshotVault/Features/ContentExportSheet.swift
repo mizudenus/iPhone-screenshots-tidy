@@ -1,8 +1,8 @@
 import SwiftUI
 import UIKit
 
-/// Combined screenshot-content export half-sheet: one Markdown file holding
-/// the selected screenshots' stored OCR text and saved cards. The sheet
+/// Combined screenshot-content export half-sheet: one plain-text file holding
+/// only the selected screenshots' stored OCR text. The sheet
 /// receives a snapshot of 1–50 asset identifiers, reads their exportable
 /// content in memory, and writes nothing until the user taps Export…. The temp
 /// file lives in the protected `ContentExport` directory and is removed on
@@ -33,7 +33,7 @@ struct ContentExportSheet: View {
 
     private var subtitle: String {
         let shots = count == 1 ? "1 screenshot selected" : "\(count) screenshots selected"
-        return "\(shots) · OCR text and saved cards included"
+        return "\(shots) · recognized text only"
     }
 
     var body: some View {
@@ -53,7 +53,7 @@ struct ContentExportSheet: View {
                     optionSection(
                         title: "What to export",
                         tiles: [
-                            ExportOption(title: "Text & cards", caption: "OCR lines and saved cards", selected: true, available: true),
+                            ExportOption(title: "Text", caption: "Recognized text from each screenshot", selected: true, available: true),
                             ExportOption(title: "Images", caption: "Not in this build", selected: false, available: false),
                             ExportOption(title: "Both", caption: "Not in this build", selected: false, available: false),
                         ],
@@ -63,7 +63,7 @@ struct ContentExportSheet: View {
                     optionSection(
                         title: "Format",
                         tiles: [
-                            ExportOption(title: "Markdown", caption: ".md file", selected: true, available: true),
+                            ExportOption(title: "Plain text", caption: ".txt file", selected: true, available: true),
                             ExportOption(title: "PDF", caption: "Not in this build", selected: false, available: false),
                             ExportOption(title: "ZIP", caption: "Not in this build", selected: false, available: false),
                         ],
@@ -72,7 +72,7 @@ struct ContentExportSheet: View {
 
                     destinationSection
 
-                    Text("Only one Markdown file is produced. Image, PDF, PNG, and ZIP exports need a privacy review before they ship.")
+                    Text("Only one plain-text file is produced. Image, PDF, PNG, and ZIP exports need a privacy review before they ship.")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -248,7 +248,6 @@ struct ContentExportSheet: View {
 
     private func summary(_ document: ContentExportDocument, items: [ContentExportItem]) -> some View {
         let textLines = items.reduce(0) { $0 + $1.textLines.count }
-        let cardCount = items.reduce(0) { $0 + $1.exportableCards.count }
         return VStack(spacing: 10) {
             HStack {
                 Text("File")
@@ -277,13 +276,6 @@ struct ContentExportSheet: View {
                 Text("OCR lines")
                 Spacer(minLength: 8)
                 Text("\(textLines)")
-                    .monospacedDigit()
-            }
-            Divider()
-            HStack {
-                Text("Saved cards")
-                Spacer(minLength: 8)
-                Text("\(cardCount)")
                     .monospacedDigit()
             }
         }
@@ -345,7 +337,7 @@ struct ContentExportSheet: View {
                     in: RoundedRectangle(cornerRadius: 12)
                 )
                 .accessibilityHidden(true)
-            Text("First lines only. The shared file contains every OCR line and saved card for the selected screenshots.")
+            Text("First lines only. The shared file contains only the recognized text from the selected screenshots.")
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
         }
@@ -441,9 +433,6 @@ struct ContentExportSheet: View {
 
     private func caption(_ item: ContentExportItem) -> String {
         let lines = item.textLines.count
-        let cards = item.exportableCards.count
-        let lineText = lines == 1 ? "1 line" : "\(lines) lines"
-        let cardText = cards == 1 ? "1 card" : "\(cards) cards"
-        return "\(lineText) · \(cardText)"
+        return lines == 1 ? "1 line" : "\(lines) lines"
     }
 }

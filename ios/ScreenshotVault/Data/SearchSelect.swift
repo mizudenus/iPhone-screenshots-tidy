@@ -376,7 +376,7 @@ enum SearchCopy {
     static func cardMeta(date: Date?, lineCount: Int) -> String {
         let lines = lineText(lineCount)
         guard let date else { return lines }
-        return "\(date.formatted(.dateTime.day().month(.abbreviated))) · \(lines)"
+        return "\(cardDate(date)) · \(lines)"
     }
 
     static func cardAccessibilityLabel(date: Date?, snippet: String) -> String {

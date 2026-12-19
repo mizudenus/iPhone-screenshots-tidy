@@ -440,6 +440,23 @@ do {
         oldestOrder,
         ["r-likely-old", "r-look", "r-likely-new", "r-discard", "r-unscored"]
     )
+    let candidates = unsortedRows.map(\.cleanupCandidate)
+    checkEqual(
+        "Grid sort oldest keeps undated tiles first",
+        ReviewChipFiltering.ordered(candidates, sort: .oldest).map(\.assetID),
+        ["r-unscored", "r-likely-old", "r-look", "r-likely-new", "r-discard"]
+    )
+    checkEqual(
+        "Grid sort suggested matches review ranking",
+        ReviewChipFiltering.ordered(candidates, sort: .suggested).map(\.assetID),
+        suggestedOrder
+    )
+    let tied = [syntheticRow("b", nil, d1), syntheticRow("a", nil, d1)]
+    checkEqual(
+        "Grid sort breaks ties by identifier",
+        ReviewChipFiltering.ordered(tied.map(\.cleanupCandidate), sort: .newest).map(\.assetID),
+        ["a", "b"]
+    )
     checkEqual(
         "C1 band mapping uses scorer thresholds",
         [0.75, 0.74, 0.36, 0.35, 0.34].map { ReviewBand.from(score: $0) },
@@ -1283,53 +1300,62 @@ do {
     checkEqual(
         "content export filename",
         doc.filename,
-        "screenshot-vault-contents-2026-12-13.md"
+        "screenshot-vault-contents-2026-12-13.txt"
+    )
+    checkEqual(
+        "content export text only",
+        doc.text,
+        "Synthetic first line\n# heading-like OCR\nSynthetic last line\n"
+    )
+    check("content export omits metadata", !doc.text.contains("Source app"))
+    check(
+        "content export omits cards",
+        !doc.text.contains("Synthetic receipt") && !doc.text.contains("Merchant")
     )
     check(
-        "content export title",
-        doc.text.hasPrefix("# Screenshot text export\n")
+        "content export omits empty screenshot copy",
+        !doc.text.contains("No text was recognized") && !doc.text.contains("No saved cards")
     )
-    check("content export screenshot count", doc.text.contains("- Screenshots: 2"))
-    check("content export day", doc.text.contains("- Exported: 13 Dec 2026"))
-    check("content export first heading", doc.text.contains("## 1. 13 Dec 2026"))
-    check("content export undated heading", doc.text.contains("## 2. No date"))
-    check(
-        "content export likely source line",
-        doc.text.contains("- Source app: Duolingo (likely)")
+    checkEqual(
+        "content export preview lines",
+        doc.previewLines,
+        ["Synthetic first line", "# heading-like OCR", "Synthetic last line"]
     )
-    check(
-        "content export corrected source line escaped",
-        doc.text.contains("- Source app: Notes \\* App (set by you)")
-    )
-    check(
-        "content export OCR lines in order and escaped",
-        doc.text.contains(
-            "Synthetic first line\n\\# heading-like OCR\nSynthetic last line"
-        )
-    )
-    check("content export line count skips blanks", doc.text.contains("- OCR lines: 3"))
-    check("content export card heading", doc.text.contains("#### Synthetic receipt"))
-    check(
-        "content export card body escaped",
-        doc.text.contains("Line one\n\\# not a heading")
-    )
-    check(
-        "content export card fields",
-        doc.text.contains("- **Merchant:** Example Merchant")
-            && doc.text.contains("- **Total:** 12.34")
-    )
-    check(
-        "content export empty screenshot copy",
-        doc.text.contains("No text was recognized in this screenshot.")
-            && doc.text.contains("No saved cards.")
-    )
-    checkEqual("content export preview capped", doc.previewLines.count, 6)
     checkEqual("content export button copy", ContentExportCopy.exportButton(3), "Export 3…")
+
+    let third = ContentExportItem(
+        createdAt: exportNow,
+        sourceApp: nil,
+        ocrLines: ["Synthetic second block", "Synthetic second line"],
+        cards: []
+    )
+    let twoBlocks = try ContentExport.document(
+        items: [first, third], exportedAt: exportNow, timeZone: exportTimeZone
+    )
+    checkEqual(
+        "content export blocks separated by blank line",
+        twoBlocks.text,
+        "Synthetic first line\n# heading-like OCR\nSynthetic last line\n\n"
+            + "Synthetic second block\nSynthetic second line\n"
+    )
+
+    let long = ContentExportItem(
+        createdAt: nil,
+        sourceApp: nil,
+        ocrLines: (1...8).map { "Synthetic line \($0)" },
+        cards: []
+    )
+    let longDoc = try ContentExport.document(items: [long], exportedAt: exportNow)
+    checkEqual("content export preview capped", longDoc.previewLines.count, 6)
 
     let single = try ContentExport.document(
         items: [first], exportedAt: exportNow, timeZone: exportTimeZone
     )
-    check("content export single item allowed", single.text.contains("## 1. 13 Dec 2026"))
+    checkEqual(
+        "content export single item allowed",
+        single.text,
+        "Synthetic first line\n# heading-like OCR\nSynthetic last line\n"
+    )
 
     // 50 items allowed; 51 rejected before building any text.
     let fifty = (1...50).map { _ in first }
@@ -1338,8 +1364,8 @@ do {
     )
     checkEqual(
         "content export 50 allowed",
-        capped.text.contains("## 50. 13 Dec 2026"),
-        true
+        capped.text.components(separatedBy: "\n\n").count,
+        50
     )
 
     var noItemsRejected = false
@@ -5695,6 +5721,55 @@ checkEqual(
     SearchSelectionRules.nextDecision(current: .keep, action: .flag),
     .review
 )
+
+// Recent searches cache (top 5, editable). Pure rules, synthetic queries only.
+checkEqual(
+    "recent record trims and adds",
+    RecentSearches.recording("  duolingo  ", into: []),
+    ["duolingo"]
+)
+checkEqual(
+    "recent record moves duplicate to front",
+    RecentSearches.recording("streak", into: ["duolingo", "streak", "x"]),
+    ["streak", "duolingo", "x"]
+)
+checkEqual(
+    "recent record dedupes case-insensitively",
+    RecentSearches.recording("Duolingo", into: ["duolingo", "streak"]),
+    ["Duolingo", "streak"]
+)
+checkEqual(
+    "recent record ignores blank",
+    RecentSearches.recording("   ", into: ["duolingo"]),
+    ["duolingo"]
+)
+checkEqual(
+    "recent record caps at five newest",
+    RecentSearches.recording("six", into: ["five", "four", "three", "two", "one"]),
+    ["six", "five", "four", "three", "two"]
+)
+checkEqual(
+    "recent apply edit trims, drops blanks and dupes, caps five",
+    RecentSearches.applyEdit([" a ", "", "A", "b", "c", "d", "e", "f"]),
+    ["a", "b", "c", "d", "e"]
+)
+checkEqual(
+    "recent apply edit allows empty list",
+    RecentSearches.applyEdit(["   ", ""]),
+    []
+)
+checkEqual(
+    "recent remove is case-insensitive",
+    RecentSearches.removing("DUOLINGO", from: ["duolingo", "streak"]),
+    ["streak"]
+)
+checkEqual(
+    "recent remove last leaves empty",
+    RecentSearches.removing("duolingo", from: ["duolingo"]),
+    []
+)
+checkEqual("recent copy title", RecentSearchesCopy.title, "Recent searches")
+checkEqual("recent copy edit", RecentSearchesCopy.edit, "Edit")
 
 print("Stage B1 + C1 + C2 + v2/v3 harness: \(passed) checks passed, \(failures.count) failed")
 

@@ -139,37 +139,32 @@ struct ReviewRow: Identifiable, Equatable {
 /// descending, then creation date descending. Ordering never mutates data.
 enum ReviewSorting {
     static func sorted(_ rows: [ReviewRow], by sort: ReviewSort) -> [ReviewRow] {
-        switch sort {
-        case .suggested:
-            return rows.sorted(by: suggestedBefore)
-        case .newest:
-            return rows.sorted(by: newestBefore)
-        case .oldest:
-            return rows.sorted(by: oldestBefore)
+        rows.sorted {
+            order(
+                sort: sort, lhsDate: $0.createdAt, rhsDate: $1.createdAt,
+                lhsScore: $0.score, rhsScore: $1.score
+            ) ?? false
         }
     }
 
-    private static func suggestedBefore(_ lhs: ReviewRow, _ rhs: ReviewRow) -> Bool {
-        let lhsBand = lhs.band?.sortRank ?? 3
-        let rhsBand = rhs.band?.sortRank ?? 3
-        if lhsBand != rhsBand { return lhsBand < rhsBand }
-        let lhsScore = lhs.score ?? -1
-        let rhsScore = rhs.score ?? -1
-        if lhsScore != rhsScore { return lhsScore > rhsScore }
-        return newestBefore(lhs, rhs)
-    }
-
-    private static func newestBefore(_ lhs: ReviewRow, _ rhs: ReviewRow) -> Bool {
-        switch (lhs.createdAt, rhs.createdAt) {
-        case let (l?, r?): return l > r
-        case (nil, _): return false
-        case (_, nil): return true
+    /// Returns nil for a tie so callers can apply their own tie-breaking rule.
+    static func order(
+        sort: ReviewSort, lhsDate: Date?, rhsDate: Date?,
+        lhsScore: Double?, rhsScore: Double?
+    ) -> Bool? {
+        if sort == .suggested {
+            let lhsBand = ReviewBand.from(score: lhsScore)?.sortRank ?? 3
+            let rhsBand = ReviewBand.from(score: rhsScore)?.sortRank ?? 3
+            if lhsBand != rhsBand { return lhsBand < rhsBand }
+            if (lhsScore ?? -1) != (rhsScore ?? -1) {
+                return (lhsScore ?? -1) > (rhsScore ?? -1)
+            }
         }
-    }
-
-    private static func oldestBefore(_ lhs: ReviewRow, _ rhs: ReviewRow) -> Bool {
-        switch (lhs.createdAt, rhs.createdAt) {
-        case let (l?, r?): return l < r
+        switch (lhsDate, rhsDate) {
+        case let (lhs?, rhs?):
+            guard lhs != rhs else { return nil }
+            return sort == .oldest ? lhs < rhs : lhs > rhs
+        case (nil, nil): return nil
         case (nil, _): return false
         case (_, nil): return true
         }

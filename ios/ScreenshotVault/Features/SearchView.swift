@@ -5,7 +5,7 @@ import UIKit
 /// Review. Act." surface. A compact four-column thumbnail grid with sort/filter
 /// chips in browse mode; Select mode (toolbar Select, or long-press a card)
 /// turns cards into checkable tiles with tap or drag-to-select, `Export content`
-/// (the combined Markdown half-sheet), and `Delete` (the existing text-review
+/// (the combined plain-text half-sheet), and `Delete` (the existing text-review
 /// deletion flow, never a direct delete). Tapping a card in browse mode opens
 /// its detail screen with Previous/Next. Selection is in-memory through
 /// `CleanupSelection` (50-cap, Kept rule).
@@ -533,7 +533,7 @@ struct SearchResultsScreen: View {
         .buttonStyle(.borderedProminent)
         .disabled(selection.isEmpty)
         .accessibilityIdentifier("search.select.export")
-        .accessibilityHint("Opens the export sheet for the selected screenshots' text and saved cards. Nothing is deleted.")
+        .accessibilityHint("Opens the export sheet for the selected screenshots' recognized text as one file. Nothing is deleted.")
     }
 
     private var deleteButton: some View {
@@ -614,6 +614,7 @@ struct SearchResultsScreen: View {
 
     private func enterSelectMode() {
         guard !visibleHits.isEmpty else { return }
+        model.recordRecentSearch(trimmedQuery)
         UIApplication.shared.sendAction(
             #selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil
         )
@@ -642,6 +643,7 @@ struct SearchResultsScreen: View {
     }
 
     private func openManual(for id: String, cameFromSelect: Bool) {
+        model.recordRecentSearch(trimmedQuery)
         let ids = visibleIDs.isEmpty || !visibleIDs.contains(id) ? [id] : visibleIDs
         manualCheck = ManualCheckTarget(
             context: ManualCheckContext(

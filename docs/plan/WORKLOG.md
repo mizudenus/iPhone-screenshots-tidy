@@ -1079,3 +1079,13 @@ Removed the 3-tab shell (`RootView` presents `LibraryView` directly; no tab bar,
 ### 2026-12-15 — Denser grid
 
 4-column scaled-down tiles with one-line `Source · Date` caption in browse and select modes; removed separate select hint block. Harness 1326/1326, typecheck 0 errors, sim gate PASS, previews verified.
+
+### 2026-12-15 — Plain-text-only export
+
+Combined export now writes only OCR text per screenshot, blank line between screenshots, `.txt` file; removed headers, dates, counts, cards, escaping. Sheet copy/summary updated. Harness 1322/1322, typecheck 0 errors, sim gate PASS, export preview verified.
+
+### 2026-12-19 — Recent search cache (top 5, editable)
+
+- New `Data/RecentSearches.swift` (pure rules: trim, blank-ignore, case-insensitive dedupe, newest-first, cap 5; edit sanitizer; remove) and `AppModel` persistence in local `UserDefaults` (`search.recentSearches.v1`; no network, schema, logging, or gate key).
+- Library shows up to five "Recent searches" chips under the search bar when the query is empty; tapping a chip runs the search. **Edit** opens a sheet to rename, remove, or clear entries. Queries recorded on keyboard submit, opening a result, entering select mode, or reusing a chip.
+- Evidence: harness 1333/1333, typecheck 0 errors (iPhoneSimulator27.2 SDK), sim gate PASS (23/23, 0 failed, 939 lines, 23 hits, 20 keys, `backupExcluded` true). Previews verified: `library-recents.png`, `library-recents-edit.png`. Tap/edit/persistence paths NOT INSPECTABLE by bots.

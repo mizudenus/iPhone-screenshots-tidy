@@ -38,6 +38,7 @@ swiftc -swift-version 5 -o "$WORK/harness" \
   "$REPO/ios/ScreenshotVault/Data/ContentExportFile.swift" \
   "$REPO/ios/ScreenshotVault/Data/Cleanup.swift" \
   "$REPO/ios/ScreenshotVault/Data/SearchSelect.swift" \
+  "$REPO/ios/ScreenshotVault/Data/RecentSearches.swift" \
   "$REPO/ios/Harness/main.swift" \
   -lsqlite3
 

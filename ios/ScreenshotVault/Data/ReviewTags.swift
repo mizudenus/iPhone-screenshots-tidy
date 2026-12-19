@@ -126,33 +126,14 @@ enum ReviewChipFiltering {
         _ candidates: [CleanupCandidate], sort: ReviewSort
     ) -> [CleanupCandidate] {
         candidates.sorted { lhs, rhs in
-            switch sort {
-            case .newest:
-                if let order = candidateDateOrder(lhs, rhs) { return order }
-            case .oldest:
-                if let order = candidateDateOrder(rhs, lhs) { return order }
-            case .suggested:
-                let lhsBand = lhs.band?.sortRank ?? 3
-                let rhsBand = rhs.band?.sortRank ?? 3
-                if lhsBand != rhsBand { return lhsBand < rhsBand }
-                let lhsScore = lhs.score ?? -1
-                let rhsScore = rhs.score ?? -1
-                if lhsScore != rhsScore { return lhsScore > rhsScore }
-                if let order = candidateDateOrder(lhs, rhs) { return order }
+            // The paged grid historically places undated tiles first in oldest order.
+            if sort == .oldest, (lhs.createdAt == nil) != (rhs.createdAt == nil) {
+                return lhs.createdAt == nil
             }
-            return lhs.assetID < rhs.assetID
-        }
-    }
-
-    /// Newest-first date order, or nil when the dates tie or are both absent.
-    private static func candidateDateOrder(
-        _ lhs: CleanupCandidate, _ rhs: CleanupCandidate
-    ) -> Bool? {
-        switch (lhs.createdAt, rhs.createdAt) {
-        case let (l?, r?): return l == r ? nil : l > r
-        case (nil, nil): return nil
-        case (nil, _): return false
-        case (_, nil): return true
+            return ReviewSorting.order(
+                sort: sort, lhsDate: lhs.createdAt, rhsDate: rhs.createdAt,
+                lhsScore: lhs.score, rhsScore: rhs.score
+            ) ?? (lhs.assetID < rhs.assetID)
         }
     }
 }

@@ -522,3 +522,24 @@ with `.snappy(0.22)` on `selectMode`. Evidence: harness 1326/1326 (+4 cardCaptio
 checks), typecheck 0 errors (iPhoneSimulator27.2 SDK), sim gate PASS (23/23, 0
 failed, 939 lines, 23 hits, 20 keys, `backupExcluded` true); browse and select
 previews show 4 columns / more rows per screen. Nothing committed.
+
+### 18.3 Recent search cache (2026-12-19)
+
+Product-owner ask: keep the top five previous searches and let them be reused with one
+tap, via a editable local cache. Rules live in `Data/RecentSearches.swift` (pure, no
+I/O): recording trims, ignores blanks, moves a case-insensitive duplicate to the front,
+and caps the list at 5; manual edits trim, drop blanks and case-insensitive duplicates,
+and cap at 5. `AppModel` persists the list in the app's own `UserDefaults` under
+`search.recentSearches.v1` (local only — no network, schema change, log line, or
+evidence field). A settled query is recorded when the keyboard Search is submitted or
+when the user opens a result, enters select mode, or reuses a chip. With an empty
+search field the Library shows a "Recent searches" section under the search bar: up
+to five tappable chips (tap runs the search immediately) and an **Edit** button that
+opens a sheet to rename inline, remove a row, or clear the list. Queries are only ever
+shown in the app UI; the harness and evidence use synthetic strings.
+Evidence: harness **1333/0** (+11), typecheck 0 errors (iPhoneSimulator27.2 SDK), sim
+gate **PASS** (23/23, 0 failed, 939 lines, 23 hits, 20 keys, `backupExcluded` true).
+Preview screens verified: `library-recents.png` (chips under the search bar) and
+`library-recents-edit.png` (edit sheet with fields and remove buttons). NOT INSPECTABLE
+by bots: chip taps, keyboard submit, inline editing, remove/save taps, persistence
+across relaunch on device, VoiceOver, Dynamic Type.

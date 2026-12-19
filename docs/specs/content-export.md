@@ -165,3 +165,21 @@ sheet. Image/PDF/ZIP export is not implemented pending a privacy review. Identif
 unchanged plus `content.export.subtitle`, `content.export.what`, `content.export.format`,
 `content.export.destination`, `content.export.optionsNote`. Harness 1322/0; preview
 verified; share handoff NOT INSPECTABLE by bots. See `docs/specs/search-ux.md` §17.
+
+## 10. Plain-text-only export (2026-12-15)
+
+Product-owner refinement: the combined export now contains only the recognized text
+from each selected screenshot. `ContentExport.plainText` emits each screenshot's
+non-blank OCR lines in stored order, joins screenshots with one blank line, skips
+screenshots with no text, and adds a trailing newline; no headings, dates, source app,
+counts, saved cards, or Markdown escaping are added. File extension is now `.txt`
+(`screenshot-vault-contents-YYYY-MM-DD.txt`); the sheet shows What to export = Text,
+Format = Plain text (.txt), drops the Saved cards summary row and "· N cards" caption,
+and preview note reads "contains only the recognized text". `ContentExportItem.hasContent`
+now requires OCR text only. X0 escaping/allowlist still untouched for card exports; no
+identifier, filename, or path enters the output. Evidence: harness 1322/1322 (rewritten
+text-only fixture checks: exact output, blank-line block separation, no metadata/cards,
+preview cap, 50 allowed/51 rejected, empty rejected), typecheck 0 errors
+(iPhoneSimulator27.2 SDK), sim gate PASS (23/23, 0 failed, 939 lines, 23 hits, 20 keys,
+`backupExcluded` true); `previews/search-export.png` shows Text / Plain text tiles.
+Share handoff remains NOT INSPECTABLE by bots. Nothing committed.

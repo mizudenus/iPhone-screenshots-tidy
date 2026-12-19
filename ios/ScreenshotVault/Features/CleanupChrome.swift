@@ -269,7 +269,7 @@ struct ReviewSelectionBar: View {
             .frame(minHeight: 44)
             .disabled(!exportEnabled)
             .accessibilityIdentifier("cleanup.bottombar.export")
-            .accessibilityHint("Exports the selected screenshots' text and saved cards as one file. Nothing is deleted.")
+            .accessibilityHint("Exports the selected screenshots' recognized text as one file. Nothing is deleted.")
     }
 
     private var reviewButton: some View {

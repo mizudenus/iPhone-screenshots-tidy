@@ -7,6 +7,7 @@ import UIKit
 struct LibraryView: View {
     @EnvironmentObject private var model: AppModel
     @State private var selectedID: String?
+    @State private var editingRecents = false
 
     private let columns = [GridItem(.adaptive(minimum: 104), spacing: 10)]
 
@@ -36,6 +37,19 @@ struct LibraryView: View {
                 guard !Task.isCancelled else { return }
                 model.search(model.query)
             }
+            .onSubmit(of: .search) {
+                model.recordRecentSearch(model.query)
+            }
+            .sheet(isPresented: $editingRecents) {
+                RecentSearchesEditSheet()
+            }
+            #if DEBUG
+            .task {
+                if ProcessInfo.processInfo.arguments.contains("-library-recents-edit-preview") {
+                    editingRecents = true
+                }
+            }
+            #endif
             // One VoiceOver announcement per settled, non-failed, non-empty search.
             .onChange(of: model.isSearching) { _, isSearching in
                 guard !isSearching,
@@ -66,6 +80,7 @@ struct LibraryView: View {
     private var libraryScroll: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
+                if !model.recentSearches.isEmpty { recentSearchesSection }
                 header
                 if showsStatusPill { statusPill }
                 if model.isScanning { scanBanner }
@@ -75,6 +90,65 @@ struct LibraryView: View {
             .padding(.bottom, 24)
         }
         .background(Color(.systemGroupedBackground))
+    }
+
+    /// Top-five cached searches under the search bar; tapping one runs it
+    /// immediately. Edit opens the manual edit sheet (rename, remove, clear).
+    private var recentSearchesSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(RecentSearchesCopy.title)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button(RecentSearchesCopy.edit) {
+                    editingRecents = true
+                }
+                .font(.caption.weight(.semibold))
+                .frame(minHeight: 44)
+                .accessibilityIdentifier("library.recents.edit")
+                .accessibilityHint("Change or remove your recent searches.")
+            }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(model.recentSearches, id: \.self) { text in
+                        Button {
+                            UIApplication.shared.sendAction(
+                                #selector(UIResponder.resignFirstResponder),
+                                to: nil, from: nil, for: nil
+                            )
+                            model.useRecentSearch(text)
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "clock.arrow.circlepath")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                Text(text)
+                                    .font(.subheadline)
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .frame(minHeight: 44)
+                            .background(
+                                Color(.secondarySystemGroupedBackground),
+                                in: Capsule()
+                            )
+                            .overlay {
+                                Capsule()
+                                    .strokeBorder(Color(.separator).opacity(0.4), lineWidth: 1)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("library.recents.chip")
+                        .accessibilityHint(RecentSearchesCopy.chipHint)
+                    }
+                }
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("library.recents")
     }
 
     private var header: some View {
@@ -267,5 +341,80 @@ private struct LibraryCell: View {
             Image(systemName: "clock.fill")
                 .foregroundStyle(.white, .orange)
         }
+    }
+}
+
+/// Manual edit sheet for the cached recent searches: rename inline, remove a
+/// row, or clear the list. Saving trims, drops blanks/duplicates, and caps at
+/// five; everything stays on this iPhone.
+struct RecentSearchesEditSheet: View {
+    @EnvironmentObject private var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var drafts: [Draft] = []
+
+    private struct Draft: Identifiable, Equatable {
+        let id = UUID()
+        var text: String
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if drafts.isEmpty {
+                    Text(RecentSearchesCopy.empty)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.vertical, 8)
+                        .accessibilityIdentifier("recents.edit.empty")
+                } else {
+                    Section {
+                        ForEach($drafts) { $draft in
+                            HStack(spacing: 8) {
+                                TextField(RecentSearchesCopy.fieldPlaceholder, text: $draft.text)
+                                    .textInputAutocapitalization(.never)
+                                    .autocorrectionDisabled()
+                                    .submitLabel(.done)
+                                    .accessibilityIdentifier("recents.edit.field")
+                                Button(role: .destructive) {
+                                    drafts.removeAll { $0.id == draft.id }
+                                } label: {
+                                    Image(systemName: "minus.circle.fill")
+                                        .foregroundStyle(.red)
+                                        .frame(width: 44, height: 44)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel(RecentSearchesCopy.removeLabel)
+                                .accessibilityIdentifier("recents.edit.remove")
+                            }
+                            .frame(minHeight: 44)
+                        }
+                    } footer: {
+                        Text(RecentSearchesCopy.footer)
+                    }
+                }
+            }
+            .navigationTitle(RecentSearchesCopy.title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(RecentSearchesCopy.cancel) { dismiss() }
+                        .accessibilityIdentifier("recents.edit.cancel")
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(RecentSearchesCopy.done) {
+                        model.applyRecentSearchEdits(drafts.map(\.text))
+                        dismiss()
+                    }
+                    .font(.body.weight(.semibold))
+                    .accessibilityIdentifier("recents.edit.done")
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .onAppear {
+            drafts = model.recentSearches.map { Draft(text: $0) }
+        }
+        .accessibilityIdentifier("recents.edit.sheet")
     }
 }

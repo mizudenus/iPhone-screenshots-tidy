@@ -55,6 +55,9 @@ final class AppModel: ObservableObject {
     @Published var assets: [VaultAsset] = []
     @Published var searchResults: [SearchHit] = []
     @Published var query = ""
+    /// Top five previous searches, newest first. Plain user-entered text kept
+    /// in this app's own defaults; never logged, synced, or sent anywhere.
+    @Published var recentSearches: [String] = []
     @Published var isSearching = false
     /// True only once a search has run for 150 ms without finishing (S1).
     @Published var showsSearchProgress = false
@@ -230,6 +233,17 @@ final class AppModel: ObservableObject {
         #endif
 
         authorization = PhotoLibrary.authorizationStatus
+        recentSearches = RecentSearches.applyEdit(
+            UserDefaults.standard.stringArray(forKey: Self.recentSearchesStorageKey) ?? []
+        )
+        #if DEBUG
+        // UI-evidence helper: synthetic recent searches, in memory only, never
+        // persisted over the real list.
+        if ProcessInfo.processInfo.arguments.contains("-library-recents-preview")
+            || ProcessInfo.processInfo.arguments.contains("-library-recents-edit-preview") {
+            recentSearches = ["duolingo", "streak", "translation"]
+        }
+        #endif
         do {
             database = try VaultDatabase()
         } catch {
@@ -436,6 +450,44 @@ final class AppModel: ObservableObject {
             }
         }
         requestAccessAndScan()
+    }
+
+    private static let recentSearchesStorageKey = "search.recentSearches.v1"
+
+    /// Records a settled query as the newest recent search (deduped, capped 5)
+    /// and persists the list to this app's own defaults.
+    func recordRecentSearch(_ text: String) {
+        let updated = RecentSearches.recording(text, into: recentSearches)
+        guard updated != recentSearches else { return }
+        persistRecentSearches(updated)
+    }
+
+    /// Applies the manual edit sheet's rows: trimmed, blanks and duplicates
+    /// dropped, capped at 5.
+    func applyRecentSearchEdits(_ edited: [String]) {
+        persistRecentSearches(RecentSearches.applyEdit(edited))
+    }
+
+    func removeRecentSearch(_ text: String) {
+        persistRecentSearches(RecentSearches.removing(text, from: recentSearches))
+    }
+
+    /// Tapping a cached search moves it to the front and runs it immediately.
+    func useRecentSearch(_ text: String) {
+        let trimmed = RecentSearches.normalized(text)
+        guard !trimmed.isEmpty else { return }
+        recordRecentSearch(trimmed)
+        query = trimmed
+        search(trimmed)
+    }
+
+    private func persistRecentSearches(_ list: [String]) {
+        recentSearches = list
+        if list.isEmpty {
+            UserDefaults.standard.removeObject(forKey: Self.recentSearchesStorageKey)
+        } else {
+            UserDefaults.standard.set(list, forKey: Self.recentSearchesStorageKey)
+        }
     }
 
     func search(_ query: String) {
